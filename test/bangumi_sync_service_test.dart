@@ -6,6 +6,11 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
+import 'package:kazumi/modules/bangumi/bangumi_collection.dart';
+import 'package:kazumi/modules/bangumi/bangumi_collection_type.dart';
+import 'package:kazumi/modules/bangumi/bangumi_item.dart';
+import 'package:kazumi/modules/collect/collect_module.dart';
+import 'package:kazumi/modules/collect/collect_type.dart';
 import 'package:kazumi/pages/collect/collect_controller.dart';
 import 'package:kazumi/repositories/collect_crud_repository.dart';
 import 'package:kazumi/request/clients/bangumi_client.dart';
@@ -13,6 +18,7 @@ import 'package:kazumi/request/core/dio_factory.dart';
 import 'package:kazumi/request/core/network_exception.dart';
 import 'package:kazumi/services/storage/storage.dart';
 import 'package:kazumi/services/sync/bangumi_sync_service.dart';
+import 'package:kazumi/services/sync/bangumi_web_session.dart';
 import 'package:logger/logger.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 
@@ -34,6 +40,8 @@ void main() {
   setUp(() async {
     bangumi.resetForTesting();
     await GStorage.putSetting(SettingsKeys.bangumiAccessToken, 'saved-token');
+    await GStorage.putSetting(SettingsKeys.bangumiVerifiedTokenAccount, '');
+    await GStorage.putSetting(SettingsKeys.bangumiWebCookie, '');
     await GStorage.putSetting(SettingsKeys.bangumiSyncEnable, true);
     await GStorage.putSetting(SettingsKeys.enableBangumiProxy, false);
     await GStorage.collectibles.clear();
@@ -50,35 +58,41 @@ void main() {
     PathProviderPlatform.instance = originalPathProvider;
     final testRoot = directory.absolute.path;
     expect(testRoot.startsWith(Directory.systemTemp.absolute.path), isTrue);
-    expect(directory.uri.pathSegments.where((part) => part.isNotEmpty).last,
-        startsWith('kazumi_bangumi_test_'));
+    expect(
+      directory.uri.pathSegments.where((part) => part.isNotEmpty).last,
+      startsWith('kazumi_bangumi_test_'),
+    );
     await directory.delete(recursive: true);
   });
 
-  test('startup connection failure preserves enabled preference and can retry',
-      () async {
-    adapter.respond = (request) => throw DioException(
-          requestOptions: request,
-          type: DioExceptionType.connectionTimeout,
-        );
-    await expectLater(bangumi.ping(), throwsA(isA<NetworkException>()));
-    expect(GStorage.getSetting(SettingsKeys.bangumiSyncEnable), isTrue);
-    expect(bangumi.initialized, isFalse);
-    expect(bangumi.isConnecting, isFalse);
-    expect(bangumi.lastError, contains('超时'));
+  test(
+    'startup connection failure preserves enabled preference and can retry',
+    () async {
+      adapter.respond = (request) => throw DioException(
+        requestOptions: request,
+        type: DioExceptionType.connectionTimeout,
+      );
+      await expectLater(bangumi.ping(), throwsA(isA<NetworkException>()));
+      expect(GStorage.getSetting(SettingsKeys.bangumiSyncEnable), isTrue);
+      expect(bangumi.initialized, isFalse);
+      expect(bangumi.isConnecting, isFalse);
+      expect(bangumi.lastError, contains('超时'));
 
-    adapter.respond = (_) async => _user();
-    await bangumi.ping();
-    expect(bangumi.initialized, isTrue);
-    expect(bangumi.username, 'saved-user');
-    expect(bangumi.lastError, isNull);
-  });
+      adapter.respond = (_) async => _user();
+      await bangumi.ping();
+      expect(bangumi.initialized, isTrue);
+      expect(bangumi.username, 'saved-user');
+      expect(bangumi.lastError, isNull);
+    },
+  );
 
   test('enabling sends authorization while sync is disabled', () async {
     await GStorage.putSetting(SettingsKeys.bangumiSyncEnable, false);
     await bangumi.setEnabled(true);
     expect(
-        adapter.requests.single.headers['Authorization'], 'Bearer saved-token');
+      adapter.requests.single.headers['Authorization'],
+      'Bearer saved-token',
+    );
     expect(GStorage.getSetting(SettingsKeys.bangumiSyncEnable), isTrue);
   });
 
@@ -112,20 +126,29 @@ void main() {
     }
   });
 
-  test('failed draft validation preserves credentials and connected account',
-      () async {
-    await bangumi.ping();
-    adapter.respond = (_) async => _json({}, status: 401);
-    await expectLater(
-        bangumi.saveToken('invalid-draft'), throwsA(isA<NetworkException>()));
-    expect(
-        adapter.requests.last.headers['Authorization'], 'Bearer invalid-draft');
-    expect(GStorage.getSetting(SettingsKeys.bangumiAccessToken), 'saved-token');
-    expect(GStorage.getSetting(SettingsKeys.bangumiSyncEnable), isTrue);
-    expect(bangumi.initialized, isTrue);
-    expect(bangumi.username, 'saved-user');
-    expect(bangumi.isConnecting, isFalse);
-  });
+  test(
+    'failed draft validation preserves credentials and connected account',
+    () async {
+      await bangumi.ping();
+      adapter.respond = (_) async => _json({}, status: 401);
+      await expectLater(
+        bangumi.saveToken('invalid-draft'),
+        throwsA(isA<NetworkException>()),
+      );
+      expect(
+        adapter.requests.last.headers['Authorization'],
+        'Bearer invalid-draft',
+      );
+      expect(
+        GStorage.getSetting(SettingsKeys.bangumiAccessToken),
+        'saved-token',
+      );
+      expect(GStorage.getSetting(SettingsKeys.bangumiSyncEnable), isTrue);
+      expect(bangumi.initialized, isTrue);
+      expect(bangumi.username, 'saved-user');
+      expect(bangumi.isConnecting, isFalse);
+    },
+  );
 
   test('draft validation is isolated and only commits after success', () async {
     final response = Completer<ResponseBody>();
@@ -146,23 +169,32 @@ void main() {
     expect(adapter.requests.last.headers['Authorization'], isNull);
     response.complete(_user('replacement-user'));
     await saving;
-    expect(GStorage.getSetting(SettingsKeys.bangumiAccessToken),
-        'replacement-token');
+    expect(
+      GStorage.getSetting(SettingsKeys.bangumiAccessToken),
+      'replacement-token',
+    );
     expect(bangumi.username, 'replacement-user');
     expect(GStorage.getSetting(SettingsKeys.bangumiSyncEnable), isTrue);
   });
 
-  test('revalidating an expired saved token updates status without disabling',
-      () async {
-    await bangumi.ping();
-    adapter.respond = (_) async => _json({}, status: 401);
-    await expectLater(
-        bangumi.saveToken('saved-token'), throwsA(isA<NetworkException>()));
-    expect(bangumi.initialized, isFalse);
-    expect(bangumi.lastError, contains('无效或已过期'));
-    expect(GStorage.getSetting(SettingsKeys.bangumiAccessToken), 'saved-token');
-    expect(GStorage.getSetting(SettingsKeys.bangumiSyncEnable), isTrue);
-  });
+  test(
+    'revalidating an expired saved token updates status without disabling',
+    () async {
+      await bangumi.ping();
+      adapter.respond = (_) async => _json({}, status: 401);
+      await expectLater(
+        bangumi.saveToken('saved-token'),
+        throwsA(isA<NetworkException>()),
+      );
+      expect(bangumi.initialized, isFalse);
+      expect(bangumi.lastError, contains('无效或已过期'));
+      expect(
+        GStorage.getSetting(SettingsKeys.bangumiAccessToken),
+        'saved-token',
+      );
+      expect(GStorage.getSetting(SettingsKeys.bangumiSyncEnable), isTrue);
+    },
+  );
 
   test('saving a token while disabled does not enable sync', () async {
     await GStorage.putSetting(SettingsKeys.bangumiSyncEnable, false);
@@ -179,20 +211,23 @@ void main() {
   });
 
   for (final status in [401, 403, 429, 503]) {
-    test('HTTP $status leaves a persistent actionable connection error',
-        () async {
-      adapter.respond = (_) async => _json({}, status: status);
-      await expectLater(bangumi.ping(), throwsA(isA<NetworkException>()));
-      expect(GStorage.getSetting(SettingsKeys.bangumiSyncEnable), isTrue);
-      expect(
+    test(
+      'HTTP $status leaves a persistent actionable connection error',
+      () async {
+        adapter.respond = (_) async => _json({}, status: status);
+        await expectLater(bangumi.ping(), throwsA(isA<NetworkException>()));
+        expect(GStorage.getSetting(SettingsKeys.bangumiSyncEnable), isTrue);
+        expect(
           bangumi.lastError,
           contains(switch (status) {
             401 => '无效或已过期',
             403 => '拒绝访问',
             429 => '请求过于频繁',
             _ => 'HTTP 503',
-          }));
-    });
+          }),
+        );
+      },
+    );
   }
 
   test('malformed user response does not enable sync', () async {
@@ -203,51 +238,339 @@ void main() {
     expect(GStorage.getSetting(SettingsKeys.bangumiSyncEnable), isFalse);
   });
 
-  test('busy connection checks serialize without clearing a valid session',
-      () async {
-    await bangumi.ping();
-    final response = Completer<void>();
-    final started = Completer<void>();
-    adapter.respond = (_) async {
-      if (!started.isCompleted) started.complete();
-      await response.future;
-      return _user();
-    };
-    final first = bangumi.ping();
-    await started.future;
-    final second = bangumi.ping();
-    expect(bangumi.initialized, isTrue);
-    expect(bangumi.username, 'saved-user');
-    response.complete();
-    await Future.wait([first, second]);
-    expect(bangumi.initialized, isTrue);
-  });
+  test(
+    'busy connection checks serialize without clearing a valid session',
+    () async {
+      await bangumi.ping();
+      final response = Completer<void>();
+      final started = Completer<void>();
+      adapter.respond = (_) async {
+        if (!started.isCompleted) started.complete();
+        await response.future;
+        return _user();
+      };
+      final first = bangumi.ping();
+      await started.future;
+      final second = bangumi.ping();
+      expect(bangumi.initialized, isTrue);
+      expect(bangumi.username, 'saved-user');
+      response.complete();
+      await Future.wait([first, second]);
+      expect(bangumi.initialized, isTrue);
+    },
+  );
 
   test('immediate sync reconnects after initialization failure', () async {
     adapter.respond = (_) async => _json({}, status: 503);
     await expectLater(bangumi.ping(), throwsA(isA<NetworkException>()));
-    adapter.respond =
-        (request) async => request.method == 'POST' ? _json({}) : _user();
+    adapter.respond = (request) async =>
+        request.method == 'POST' ? _json({}) : _user();
     expect(await bangumi.syncCollectibleWhenIdle(123, 1), isTrue);
     expect(adapter.requests.last.method, 'POST');
     expect(bangumi.initialized, isTrue);
     expect(bangumi.lastError, isNull);
   });
 
-  test('manual collection sync reconnects instead of rejecting uninitialized',
+  test(
+    'saves a new collection locally when token validation returns 401',
+    () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      adapter.respond = (_) async => _json({}, status: 401);
+      final controller = CollectController(CollectCrudRepository());
+      final item = _subject();
+
+      await controller.addCollect(item, type: CollectType.watching.value);
+
+      expect(controller.getCollectType(item), CollectType.watching.value);
+      expect(controller.collectibles.single.bangumiItem.id, item.id);
+      expect(adapter.requests.map((request) => request.method), ['GET']);
+    },
+  );
+
+  for (final status in [403, 503]) {
+    test(
+      'does not change the local collection when the write returns $status',
       () async {
-    adapter.respond = (request) async => request.uri.path == '/v0/me'
-        ? _user()
-        : _json({'data': [], 'total': 0, 'limit': 50});
-    final errors = <String>[];
-    final controller = CollectController(CollectCrudRepository());
+        TestWidgetsFlutterBinding.ensureInitialized();
+        final repository = CollectCrudRepository();
+        final controller = CollectController(repository);
+        final item = _subject();
+        await repository.addCollectible(item, CollectType.watching.value);
+        await bangumi.ping();
+        adapter.respond = (_) async => _json({}, status: status);
+
+        await controller.addCollect(item, type: CollectType.watched.value);
+
+        expect(controller.getCollectType(item), CollectType.watching.value);
+        expect(adapter.requests.last.method, 'POST');
+      },
+    );
+  }
+
+  test(
+    'valid Token updates the collection without trying the web session',
+    () async {
+      await GStorage.putSetting(SettingsKeys.bangumiWebCookie, 'test-cookie');
+      final web = _mockWeb();
+      final sync = BangumiSyncService.forTesting(web.session);
+      adapter.respond = (request) async =>
+          request.method == 'GET' ? _user() : _json({});
+
+      expect(
+        await sync.syncCollectibleWithFallback(456, CollectType.watched.value),
+        BangumiCollectSyncResult.token,
+      );
+      expect(adapter.requests.map((request) => request.method), [
+        'GET',
+        'POST',
+      ]);
+      expect(web.adapter.requests, isEmpty);
+    },
+  );
+
+  test(
+    'write 401 uses the same web account and preserves other form fields',
+    () async {
+      await GStorage.putSetting(SettingsKeys.bangumiWebCookie, 'test-cookie');
+      final web = _mockWeb();
+      final sync = BangumiSyncService.forTesting(web.session);
+      await sync.ping();
+      adapter.respond = (_) async => _json({}, status: 401);
+      var interest = 3;
+      web.adapter.respond = (request) async {
+        if (request.uri.path == '/subject/1') {
+          return _html(_uidPage(123));
+        }
+        if (request.method == 'POST') {
+          final payload = Uri.splitQueryString(web.adapter.payloads.last!);
+          interest = int.parse(payload['interest']!);
+          return _html('', status: 302);
+        }
+        return _html(_webForm(interest: interest));
+      };
+
+      expect(
+        await sync.syncCollectibleWithFallback(456, CollectType.watched.value),
+        BangumiCollectSyncResult.cookie,
+      );
+      expect(adapter.requests.last.method, 'POST');
+      expect(sync.initialized, isFalse);
+      expect(web.adapter.requests.map((request) => request.method), [
+        'GET',
+        'GET',
+        'POST',
+        'GET',
+      ]);
+      final post = web.adapter.requests[2];
+      expect(post.uri.host, 'bgm.tv');
+      expect(post.uri.path, '/subject/456/interest/update');
+      expect(post.uri.queryParameters['gh'], 'deadbeef');
+      expect(post.contentType, Headers.formUrlEncodedContentType);
+      final payload = Uri.splitQueryString(web.adapter.payloads[2]!);
+      expect(payload, {
+        'referer': 'subject',
+        'interest': '2',
+        'tags': '科幻 & 日常',
+        'comment': '喜欢 & 推荐',
+        'rating': '8',
+        'privacy': '1',
+        'update': '保存',
+      });
+    },
+  );
+
+  test(
+    'bound UID survives restart but cannot be reused by a different Token',
+    () async {
+      await bangumi.ping();
+      final web = _mockWeb();
+      final sync = BangumiSyncService.forTesting(web.session);
+      await GStorage.putSetting(SettingsKeys.bangumiWebCookie, 'test-cookie');
+      adapter.respond = (_) async => _json({}, status: 401);
+      web.adapter.respond = (request) async => request.uri.path == '/subject/1'
+          ? _html(_uidPage(123))
+          : _html(_webForm(interest: 2));
+
+      expect(
+        await sync.syncCollectibleWithFallback(456, CollectType.watched.value),
+        BangumiCollectSyncResult.cookie,
+      );
+      expect(web.adapter.requests.map((request) => request.method), [
+        'GET',
+        'GET',
+      ]);
+
+      web.adapter.respond = (request) async => request.uri.path == '/subject/1'
+          ? _html(_uidPage(999))
+          : _html(_webForm(interest: 2));
+      expect(
+        await sync.syncCollectibleWithFallback(456, CollectType.watched.value),
+        BangumiCollectSyncResult.localOnly,
+      );
+      expect(web.adapter.requests, hasLength(3));
+    },
+  );
+
+  for (final uid in [0, 456]) {
+    test('expired Token does not write with web UID $uid', () async {
+      await bangumi.ping();
+      await GStorage.putSetting(SettingsKeys.bangumiWebCookie, 'test-cookie');
+      adapter.respond = (_) async => _json({}, status: 401);
+      final web = _mockWeb(uid: uid);
+      web.adapter.respond = (request) async => request.uri.path == '/subject/1'
+          ? _html(_uidPage(uid))
+          : _html(_webForm(uid: uid));
+
+      expect(
+        await BangumiSyncService.forTesting(
+          web.session,
+        ).syncCollectibleWithFallback(456, CollectType.watched.value),
+        BangumiCollectSyncResult.localOnly,
+      );
+      expect(web.adapter.requests.map((request) => request.method), ['GET']);
+    });
+  }
+
+  test(
+    'a rejected or unchanged web update does not report remote success',
+    () async {
+      await bangumi.ping();
+      await GStorage.putSetting(SettingsKeys.bangumiWebCookie, 'test-cookie');
+      adapter.respond = (_) async => _json({}, status: 401);
+      final web = _mockWeb();
+      web.adapter.respond = (request) async {
+        if (request.uri.path == '/subject/1') return _html(_uidPage(123));
+        return request.method == 'POST'
+            ? _html('', status: 302)
+            : _html(_webForm());
+      };
+
+      expect(
+        await BangumiSyncService.forTesting(
+          web.session,
+        ).syncCollectibleWithFallback(456, CollectType.watched.value),
+        BangumiCollectSyncResult.localOnly,
+      );
+      expect(web.adapter.requests.map((request) => request.method), [
+        'GET',
+        'GET',
+        'POST',
+        'GET',
+      ]);
+    },
+  );
+
+  test('ignores a collection form action on any other host', () async {
+    await bangumi.ping();
+    await GStorage.putSetting(SettingsKeys.bangumiWebCookie, 'test-cookie');
+    adapter.respond = (_) async => _json({}, status: 401);
+    final web = _mockWeb();
+    web.adapter.respond = (request) async => request.uri.path == '/subject/1'
+        ? _html(_uidPage(123))
+        : _html(_webForm(actionOrigin: 'https://example.invalid'));
     expect(
-        await controller.syncCollectiblesBangumi(
-            onProgress: (message, current, total) {}, onError: errors.add),
-        isTrue);
-    expect(errors, isEmpty);
-    expect(bangumi.initialized, isTrue);
+      await BangumiSyncService.forTesting(
+        web.session,
+      ).syncCollectibleWithFallback(456, CollectType.watched.value),
+      BangumiCollectSyncResult.localOnly,
+    );
+    expect(web.adapter.requests.map((request) => request.method), [
+      'GET',
+      'GET',
+    ]);
   });
+
+  test(
+    'an authenticated web form can add a new collection without a prior status',
+    () async {
+      await bangumi.ping();
+      await GStorage.putSetting(SettingsKeys.bangumiWebCookie, 'test-cookie');
+      adapter.respond = (_) async => _json({}, status: 401);
+      final web = _mockWeb();
+      var interest = 0;
+      web.adapter.respond = (request) async {
+        if (request.uri.path == '/subject/1') return _html(_uidPage(123));
+        if (request.method == 'POST') {
+          interest = int.parse(
+            Uri.splitQueryString(web.adapter.payloads.last!)['interest']!,
+          );
+          return _html('', status: 302);
+        }
+        return _html(_webForm(interest: interest));
+      };
+
+      expect(
+        await BangumiSyncService.forTesting(
+          web.session,
+        ).syncCollectibleWithFallback(456, CollectType.watching.value),
+        BangumiCollectSyncResult.cookie,
+      );
+      expect(interest, 3);
+      expect(web.adapter.requests.map((request) => request.method), [
+        'GET',
+        'GET',
+        'POST',
+        'GET',
+      ]);
+    },
+  );
+
+  test('does not use a web form fetched before the Cookie changed', () async {
+    await bangumi.ping();
+    await GStorage.putSetting(SettingsKeys.bangumiWebCookie, 'test-cookie');
+    adapter.respond = (_) async => _json({}, status: 401);
+    final web = _mockWeb();
+    web.adapter.respond = (request) async {
+      await GStorage.putSetting(SettingsKeys.bangumiWebCookie, 'new-cookie');
+      return request.uri.path == '/subject/1'
+          ? _html(_uidPage(123))
+          : _html(_webForm());
+    };
+
+    expect(
+      await BangumiSyncService.forTesting(
+        web.session,
+      ).syncCollectibleWithFallback(456, CollectType.watched.value),
+      BangumiCollectSyncResult.localOnly,
+    );
+    expect(web.adapter.requests.map((request) => request.method), ['GET']);
+  });
+
+  test('write 401 without Cookie still updates the local collection', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final repository = CollectCrudRepository();
+    final controller = CollectController(repository);
+    final item = _subject();
+    await repository.addCollectible(item, CollectType.watching.value);
+    await bangumi.ping();
+    adapter.respond = (_) async => _json({}, status: 401);
+
+    await controller.addCollect(item, type: CollectType.watched.value);
+
+    expect(controller.getCollectType(item), CollectType.watched.value);
+    expect(controller.collectibles.single.type, CollectType.watched.value);
+    expect(adapter.requests.last.method, 'POST');
+  });
+
+  test(
+    'manual collection sync reconnects instead of rejecting uninitialized',
+    () async {
+      adapter.respond = (request) async => request.uri.path == '/v0/me'
+          ? _user()
+          : _json({'data': [], 'total': 0, 'limit': 50});
+      final errors = <String>[];
+      final controller = CollectController(CollectCrudRepository());
+      expect(
+        await controller.syncCollectiblesBangumi(
+          onProgress: (message, current, total) {},
+          onError: errors.add,
+        ),
+        isTrue,
+      );
+      expect(errors, isEmpty);
+      expect(bangumi.initialized, isTrue);
+    },
+  );
 
   test('queued disable prevents subsequent full sync requests', () async {
     final response = Completer<ResponseBody>();
@@ -265,30 +588,478 @@ void main() {
     expect(GStorage.getSetting(SettingsKeys.bangumiSyncEnable), isFalse);
     expect(adapter.requests, hasLength(1));
   });
-}
 
-ResponseBody _json(Object data, {int status = 200}) => ResponseBody.fromString(
-      jsonEncode(data),
-      status,
-      headers: {
-        Headers.contentTypeHeader: [Headers.jsonContentType]
+  group('credential routing and web probes', () {
+    test(
+      'connectForSync without a Token uses the web UID and binds it',
+      () async {
+        await GStorage.putSetting(SettingsKeys.bangumiAccessToken, '');
+        await GStorage.putSetting(SettingsKeys.bangumiWebCookie, 'web-cookie');
+        final web = _mockWeb(uid: kMeasuredWebUid);
+        web.adapter.respond = (_) async => _html(_uidPage(kMeasuredWebUid));
+        final sync = BangumiSyncService.forTesting(web.session);
+
+        await sync.connectForSync();
+
+        expect(adapter.requests, isEmpty);
+        expect(web.adapter.requests.single.uri.path, '/subject/1');
+        expect(sync.hasSyncCredentials, isTrue);
+        expect(sync.usingWebSession, isTrue);
+        expect(sync.lastError, isNull);
       },
     );
 
-ResponseBody _user([String username = 'saved-user']) => _json({
-      'id': 123,
-      'username': username,
-      'avatar': <String, String>{},
+    test('a web UID mismatch is refused after a Token is replaced', () async {
+      await bangumi.ping();
+      await GStorage.putSetting(SettingsKeys.bangumiWebCookie, 'web-cookie');
+      adapter.respond = (_) async => _json({}, status: 401);
+      final web = _mockWeb(uid: kMeasuredWebUid + 1);
+      web.adapter.respond = (_) async => _html(_uidPage(kMeasuredWebUid + 1));
+      final sync = BangumiSyncService.forTesting(web.session);
+
+      await expectLater(sync.connectForSync(), throwsA(isA<StateError>()));
+      expect(sync.usingWebSession, isFalse);
+      expect(sync.lastError, contains('不一致'));
+      expect(web.adapter.requests.map((r) => r.uri.path), ['/subject/1']);
     });
+
+    test(
+      'connectForSync with an empty Token and no Cookie fails without HTTP',
+      () async {
+        await GStorage.putSetting(SettingsKeys.bangumiAccessToken, '');
+        final web = _mockWeb();
+        final sync = BangumiSyncService.forTesting(web.session);
+
+        await expectLater(sync.connectForSync(), throwsStateError);
+        expect(sync.hasSyncCredentials, isFalse);
+        expect(sync.usingWebSession, isFalse);
+        expect(adapter.requests, isEmpty);
+        expect(web.adapter.requests, isEmpty);
+      },
+    );
+
+    test(
+      'connectForSync with an empty Token and a 401 probe does not bind',
+      () async {
+        await GStorage.putSetting(SettingsKeys.bangumiAccessToken, '');
+        await GStorage.putSetting(SettingsKeys.bangumiWebCookie, 'web-cookie');
+        final web = _mockWeb();
+        web.adapter.respond = (_) async => _html('', status: 401);
+        final sync = BangumiSyncService.forTesting(web.session);
+
+        await expectLater(sync.connectForSync(), throwsA(isA<Exception>()));
+        expect(sync.usingWebSession, isFalse);
+        expect(web.adapter.requests.map((r) => r.uri.path), ['/subject/1']);
+      },
+    );
+
+    for (final status in [403, 0]) {
+      test(
+        'Token $status keeps Token priority and does not switch channel',
+        () async {
+          final web = _mockWeb(uid: kMeasuredWebUid);
+          web.adapter.respond = (_) async => _html(_uidPage(kMeasuredWebUid));
+          final sync = BangumiSyncService.forTesting(web.session);
+          await GStorage.putSetting(
+            SettingsKeys.bangumiWebCookie,
+            'web-cookie',
+          );
+          adapter.respond = (request) async {
+            if (request.method == 'POST') {
+              if (status == 0) {
+                throw DioException(
+                  requestOptions: request,
+                  type: DioExceptionType.connectionTimeout,
+                );
+              }
+              return _json({}, status: 403);
+            }
+            return _user();
+          };
+
+          final result = await sync.syncCollectibleWithFallback(
+            1,
+            CollectType.watched.value,
+          );
+          expect(result, isNot(BangumiCollectSyncResult.cookie));
+          expect(adapter.requests.map((r) => r.method), ['GET', 'POST']);
+          expect(web.adapter.requests, isEmpty);
+          expect(sync.usingWebSession, isFalse);
+        },
+      );
+    }
+
+    test('webCredentialsChanged drops a verified web session', () async {
+      await GStorage.putSetting(SettingsKeys.bangumiAccessToken, '');
+      await GStorage.putSetting(SettingsKeys.bangumiWebCookie, 'web-cookie');
+      final web = _mockWeb(uid: kMeasuredWebUid);
+      web.adapter.respond = (_) async => _html(_uidPage(kMeasuredWebUid));
+      final sync = BangumiSyncService.forTesting(web.session);
+      await sync.connectForSync();
+      expect(sync.usingWebSession, isTrue);
+
+      sync.webCredentialsChanged();
+      expect(sync.usingWebSession, isFalse);
+    });
+
+    test(
+      'replacing the Token cannot reuse a verified web Cookie binding',
+      () async {
+        await GStorage.putSetting(SettingsKeys.bangumiAccessToken, '');
+        await GStorage.putSetting(SettingsKeys.bangumiWebCookie, 'web-cookie');
+        final web = _mockWeb(uid: kMeasuredWebUid);
+        web.adapter.respond = (_) async => _html(_uidPage(kMeasuredWebUid));
+        final sync = BangumiSyncService.forTesting(web.session);
+        await sync.connectForSync();
+        expect(sync.usingWebSession, isTrue);
+
+        await GStorage.putSetting(
+          SettingsKeys.bangumiAccessToken,
+          'next-token',
+        );
+        expect(sync.usingWebSession, isFalse);
+        expect(web.adapter.requests, hasLength(1));
+      },
+    );
+
+    test(
+      'empty Token with a valid Cookie writes via the measured web UID',
+      () async {
+        await GStorage.putSetting(SettingsKeys.bangumiAccessToken, '');
+        await GStorage.putSetting(SettingsKeys.bangumiWebCookie, 'web-cookie');
+        final web = _mockWeb(uid: kMeasuredWebUid);
+        var interest = 3;
+        web.adapter.respond = (request) async {
+          if (request.uri.path == '/subject/1') {
+            return _html(_uidPage(kMeasuredWebUid));
+          }
+          if (request.method == 'POST') {
+            interest = int.parse(
+              Uri.splitQueryString(web.adapter.payloads.last!)['interest']!,
+            );
+            return _html('', status: 302);
+          }
+          return _html(_webForm(uid: kMeasuredWebUid, interest: interest));
+        };
+        final sync = BangumiSyncService.forTesting(web.session);
+
+        expect(
+          await sync.syncCollectibleWithFallback(
+            456,
+            CollectType.watched.value,
+          ),
+          BangumiCollectSyncResult.cookie,
+        );
+        expect(adapter.requests, isEmpty);
+        expect(web.adapter.requests.map((r) => r.uri.path), [
+          '/subject/1',
+          '/subject/456',
+          '/subject/456/interest/update',
+          '/subject/456',
+        ]);
+      },
+    );
+  });
+
+  group('batch sync via web session', () {
+    test('reads via readCollections and writes a local-only item', () async {
+      await GStorage.putSetting(SettingsKeys.bangumiAccessToken, '');
+      await GStorage.putSetting(SettingsKeys.bangumiWebCookie, 'web-cookie');
+      final item = _subject();
+      await GStorage.putCollectible(
+        CollectedBangumi(
+          item,
+          DateTime.utc(2026, 1, 1),
+          CollectType.watched.value,
+        ),
+      );
+      final web = _mockWeb(uid: kMeasuredWebUid);
+      final fake = _FakeWebSession(uid: kMeasuredWebUid);
+      final progress = <String>[];
+      final sync = BangumiSyncService.forTesting(fake);
+      fake.onRead = (expectedUid, report) {
+        report?.call('收藏', 0, 0);
+        return <BangumiCollection>[];
+      };
+
+      await sync.syncCollectibles(onProgress: (m, c, t) => progress.add(m));
+
+      expect(fake.probes, [kMeasuredWebUid]);
+      expect(fake.readUids, [kMeasuredWebUid]);
+      expect(fake.updates, [
+        (456, kMeasuredWebUid, 0, BangumiCollectionType.watched.value),
+      ]);
+      expect(
+        progress.any((m) => m.contains('网页登录') && m.contains('正在读取')),
+        isTrue,
+      );
+      expect(adapter.requests, isEmpty);
+      expect(web.adapter.requests, isEmpty);
+    });
+
+    test('a read failure writes nothing and clears the web session', () async {
+      await GStorage.putSetting(SettingsKeys.bangumiAccessToken, '');
+      await GStorage.putSetting(SettingsKeys.bangumiWebCookie, 'web-cookie');
+      await GStorage.putCollectible(
+        CollectedBangumi(
+          _subject(),
+          DateTime.utc(2026, 1, 1),
+          CollectType.watched.value,
+        ),
+      );
+      final fake = _FakeWebSession(uid: kMeasuredWebUid)
+        ..onRead = (expectedUid, report) =>
+            throw const BangumiWebCollectionException('read failed');
+      final sync = BangumiSyncService.forTesting(fake);
+
+      await expectLater(sync.syncCollectibles(), throwsA(isA<Exception>()));
+      expect(fake.updates, isEmpty);
+      expect(fake.readUids, [kMeasuredWebUid]);
+      expect(sync.usingWebSession, isFalse);
+      expect(GStorage.collectibles.length, 1);
+    });
+
+    test('a failed web write is not reported as success', () async {
+      await GStorage.putSetting(SettingsKeys.bangumiAccessToken, '');
+      await GStorage.putSetting(SettingsKeys.bangumiWebCookie, 'web-cookie');
+      await GStorage.putCollectible(
+        CollectedBangumi(
+          _subject(),
+          DateTime.utc(2026, 1, 1),
+          CollectType.watched.value,
+        ),
+      );
+      final fake = _FakeWebSession(uid: kMeasuredWebUid);
+      fake.onRead = (expectedUid, report) => <BangumiCollection>[];
+      fake.onUpdate = (id, uid, previous, interest) => false;
+      final sync = BangumiSyncService.forTesting(fake);
+
+      await expectLater(sync.syncCollectibles(), throwsA(isA<StateError>()));
+      expect(fake.updates, hasLength(1));
+      expect(sync.usingWebSession, isFalse);
+    });
+
+    test('a Token 401 while reading falls back to a full web read', () async {
+      await GStorage.putSetting(SettingsKeys.bangumiWebCookie, 'web-cookie');
+      await GStorage.putCollectible(
+        CollectedBangumi(
+          _subject(),
+          DateTime.utc(2026, 1, 1),
+          CollectType.watched.value,
+        ),
+      );
+      final fake = _FakeWebSession(uid: 123);
+      fake.onRead = (expectedUid, report) => <BangumiCollection>[];
+      fake.onUpdate = (id, uid, previous, interest) => true;
+      final sync = BangumiSyncService.forTesting(fake);
+      var reads = 0;
+      adapter.respond = (request) async {
+        if (request.uri.path == '/v0/me' || request.method == 'GET') {
+          return reads++ == 0
+              ? _user()
+              : _json({'data': [], 'total': 0, 'limit': 50}, status: 401);
+        }
+        return _json({});
+      };
+
+      await sync.syncCollectibles();
+
+      expect(fake.probes, [123]);
+      expect(fake.readUids, [123]);
+      expect(fake.updates, hasLength(1));
+      expect(sync.usingWebSession, isTrue);
+    });
+
+    test(
+      'a later failure keeps the confirmed item and requires re-read',
+      () async {
+        await GStorage.putSetting(SettingsKeys.bangumiAccessToken, '');
+        await GStorage.putSetting(SettingsKeys.bangumiWebCookie, 'web-cookie');
+        final first = _subject();
+        final second = BangumiItem.fromJson({
+          'id': 789,
+          'name': 'Second subject',
+          'rating': <String, Object>{},
+          'images': <String, String>{},
+        });
+        await GStorage.putCollectible(
+          CollectedBangumi(
+            first,
+            DateTime.utc(2026, 1, 1),
+            CollectType.watched.value,
+          ),
+        );
+        await GStorage.putCollectible(
+          CollectedBangumi(
+            second,
+            DateTime.utc(2026, 1, 1),
+            CollectType.watched.value,
+          ),
+        );
+        final fake = _FakeWebSession(uid: kMeasuredWebUid);
+        fake.onRead = (expectedUid, report) => <BangumiCollection>[];
+        fake.onUpdate = (id, uid, previous, interest) => id == 456;
+        final sync = BangumiSyncService.forTesting(fake);
+
+        await expectLater(sync.syncCollectibles(), throwsA(isA<StateError>()));
+        expect(fake.readUids, [kMeasuredWebUid]);
+        expect(fake.updates.map((u) => u.$1), [456, 789]);
+        expect(sync.usingWebSession, isFalse);
+
+        fake.onRead = (expectedUid, report) => [
+          _collection(456, BangumiCollectionType.watched),
+        ];
+        fake.onUpdate = (id, uid, previous, interest) => true;
+        fake.updates.clear();
+        await sync.syncCollectibles();
+
+        expect(fake.readUids, [kMeasuredWebUid, kMeasuredWebUid]);
+        expect(fake.updates.map((u) => u.$1), [789]);
+      },
+    );
+  });
+}
+
+const int kMeasuredWebUid = 42;
+
+String _uidPage(int uid) => '<script>var CHOBITS_UID = $uid;</script>';
+
+typedef _ReadHook =
+    List<BangumiCollection> Function(
+      int expectedUid,
+      void Function(String, int, int)? onProgress,
+    );
+
+class _FakeWebSession extends BangumiWebSession {
+  _FakeWebSession({required this.uid})
+    : super(dio: Dio(BaseOptions(baseUrl: 'https://bgm.tv')));
+
+  @override
+  final int uid;
+  final probes = <int>[];
+  final readUids = <int>[];
+  final updates = <(int id, int uid, int previousInterest, int interest)>[];
+  _ReadHook? onRead;
+  bool Function(int id, int uid, int previousInterest, int interest)? onUpdate;
+
+  @override
+  Future<int> verifyCollectionUid() async {
+    probes.add(uid);
+    return uid;
+  }
+
+  @override
+  Future<List<BangumiCollection>> readCollections({
+    required int expectedUid,
+    void Function(String, int, int)? onProgress,
+  }) async {
+    readUids.add(expectedUid);
+    final hook = onRead;
+    if (hook == null) throw const BangumiWebCollectionException('not stubbed');
+    return hook(expectedUid, onProgress);
+  }
+
+  @override
+  Future<bool> updateCollectionStatus(
+    int subjectId, {
+    required int expectedUid,
+    required int interest,
+    int? previousInterest,
+  }) async {
+    updates.add((subjectId, expectedUid, previousInterest ?? 0, interest));
+    final hook = onUpdate;
+    return hook == null ||
+        hook(subjectId, expectedUid, previousInterest ?? 0, interest);
+  }
+}
+
+ResponseBody _json(Object data, {int status = 200}) => ResponseBody.fromString(
+  jsonEncode(data),
+  status,
+  headers: {
+    Headers.contentTypeHeader: [Headers.jsonContentType],
+  },
+);
+
+ResponseBody _user([String username = 'saved-user']) =>
+    _json({'id': 123, 'username': username, 'avatar': <String, String>{}});
+
+BangumiItem _subject() => BangumiItem.fromJson({
+  'id': 456,
+  'name': 'Test subject',
+  'rating': <String, Object>{},
+  'images': <String, String>{},
+});
+
+BangumiCollection _collection(int id, BangumiCollectionType type) =>
+    BangumiCollection(
+      id,
+      '2026-01-01',
+      DateTime.utc(2026, 1, 1),
+      type,
+      'Subject $id',
+      '',
+      '',
+      0,
+      0,
+      const <String, String>{},
+      const <Map<String, dynamic>>[],
+    );
+
+({BangumiWebSession session, _BangumiAdapter adapter}) _mockWeb({int? uid}) {
+  final adapter = _BangumiAdapter();
+  final dio = Dio(
+    BaseOptions(
+      baseUrl: 'https://bgm.tv',
+      followRedirects: false,
+      responseType: ResponseType.plain,
+      validateStatus: (_) => true,
+    ),
+  );
+  dio.httpClientAdapter.close();
+  dio.httpClientAdapter = adapter;
+  addTearDown(() => dio.close(force: true));
+  return (session: BangumiWebSession(dio: dio), adapter: adapter);
+}
+
+ResponseBody _html(String value, {int status = 200}) => ResponseBody.fromString(
+  value,
+  status,
+  headers: {
+    Headers.contentTypeHeader: ['text/html; charset=utf-8'],
+    if (status == 302) 'location': ['/subject/456'],
+  },
+);
+
+String _webForm({int uid = 123, int interest = 3, String actionOrigin = ''}) =>
+    '''<script>var CHOBITS_UID = $uid;</script>
+<form method="post" action="$actionOrigin/subject/456/interest/update?gh=deadbeef">
+<input type="hidden" name="referer" value="subject">
+${[for (var i = 1; i <= 5; i++) '<input type="radio" name="interest" value="$i" ${i == interest ? 'checked' : ''}>'].join('\n')}
+<input name="tags" value="科幻 &amp; 日常">
+<textarea name="comment">喜欢 &amp; 推荐</textarea>
+<input type="radio" name="rating" value="8" checked>
+<input type="checkbox" name="privacy" value="1" checked>
+<input type="submit" name="update" value="保存">
+</form>''';
 
 class _BangumiAdapter implements HttpClientAdapter {
   final requests = <RequestOptions>[];
+  final payloads = <String?>[];
   Future<ResponseBody> Function(RequestOptions) respond = (_) async => _user();
 
   @override
-  Future<ResponseBody> fetch(RequestOptions options,
-      Stream<Uint8List>? requestStream, Future<void>? cancelFuture) {
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
     requests.add(options);
+    payloads.add(
+      requestStream == null
+          ? null
+          : await utf8.decoder.bind(requestStream).join(),
+    );
     return respond(options);
   }
 

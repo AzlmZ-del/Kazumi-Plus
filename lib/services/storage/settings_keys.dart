@@ -648,6 +648,11 @@ class SettingsKeys {
     '',
     group: SettingGroup.bangumi,
   );
+  static const bangumiVerifiedTokenAccount = SettingKey<String>(
+    'bangumiVerifiedTokenAccount',
+    '',
+    group: SettingGroup.bangumi,
+  );
   static const bangumiSyncPriority = SettingKey<int>(
     _SettingBoxKey.bangumiSyncPriority,
     0,
@@ -872,6 +877,7 @@ class SettingsKeys {
     onboardingCompleted,
     bangumiSyncEnable,
     bangumiAccessToken,
+    bangumiVerifiedTokenAccount,
     bangumiSyncPriority,
     bangumiImmediateSyncToastEnable,
     bangumiWebCookie,

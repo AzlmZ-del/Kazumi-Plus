@@ -214,6 +214,96 @@ void main() {
       expect(plan.conflictLocalUpdates.map((u) => u.collectible.bangumiItem.id), [2]);
       expect(plan.conflictLocalUpdates.single.collectible.type, CollectType.watched.value);
     });
+
+    test('webCalendarDays compares UTC+8 calendar day and favors local on the same day', () {
+      // 本机 2026-01-02 04:00（东八区），网页 2026-01-02 08:00（东八区）：
+      // 绝对时间网页更晚，但同属东八区 1 月 2 日 → 同日一律以本机为准。
+      final local = _collectAt(1, CollectType.watching, DateTime.utc(2026, 1, 1, 20, 0));
+      final remote = _remoteAt(1, BangumiCollectionType.watched, DateTime.utc(2026, 1, 2, 0, 0));
+
+      final webPlan = CollectSyncMerger.planBangumi(
+        localCollectibles: [local],
+        remoteCollections: [remote],
+        priority: BangumiSyncPriority.timeFirst,
+        webCalendarDays: true,
+      );
+      expect(webPlan.conflictUploads.map((u) => u.bangumiId), [1]);
+      expect(webPlan.conflictLocalUpdates, isEmpty);
+
+      // 不带 webCalendarDays 时仍按绝对时间：网页更晚 → 回写本地。
+      final instantPlan = CollectSyncMerger.planBangumi(
+        localCollectibles: [local],
+        remoteCollections: [remote],
+        priority: BangumiSyncPriority.timeFirst,
+      );
+      expect(instantPlan.conflictLocalUpdates.map((u) => u.collectible.bangumiItem.id), [1]);
+      expect(instantPlan.conflictUploads, isEmpty);
+    });
+
+    test('webCalendarDays decides by calendar day when local is strictly earlier or later', () {
+      // 本机东八区 1 月 1 日 18:00，网页东八区 1 月 2 日 04:00 → 网页日期更新。
+      final olderLocal = _collectAt(1, CollectType.watching, DateTime.utc(2026, 1, 1, 10, 0));
+      final newerRemote = _remoteAt(1, BangumiCollectionType.watched, DateTime.utc(2026, 1, 1, 20, 0));
+      // 本机东八区 1 月 3 日 09:00，网页东八区 1 月 2 日 23:59 → 本机日期更新。
+      final newerLocal = _collectAt(2, CollectType.watched, DateTime.utc(2026, 1, 3, 1, 0));
+      final olderRemote = _remoteAt(2, BangumiCollectionType.watching, DateTime.utc(2026, 1, 2, 15, 59));
+
+      final plan = CollectSyncMerger.planBangumi(
+        localCollectibles: [olderLocal, newerLocal],
+        remoteCollections: [newerRemote, olderRemote],
+        priority: BangumiSyncPriority.timeFirst,
+        webCalendarDays: true,
+      );
+
+      expect(plan.conflictUploads.map((u) => u.bangumiId), [2]);
+      expect(plan.conflictLocalUpdates.map((u) => u.collectible.bangumiItem.id), [1]);
+    });
+
+    test('webCalendarDays is ignored when priority is not timeFirst', () {
+      final local = _collectAt(1, CollectType.watching, DateTime.utc(2026, 1, 1, 20, 0));
+      final remote = _remoteAt(1, BangumiCollectionType.watched, DateTime.utc(2026, 1, 2, 0, 0));
+
+      final localFirst = CollectSyncMerger.planBangumi(
+        localCollectibles: [local],
+        remoteCollections: [remote],
+        priority: BangumiSyncPriority.localFirst,
+        webCalendarDays: true,
+      );
+      expect(localFirst.conflictUploads.map((u) => u.bangumiId), [1]);
+
+      final bangumiFirst = CollectSyncMerger.planBangumi(
+        localCollectibles: [local],
+        remoteCollections: [remote],
+        priority: BangumiSyncPriority.bangumiFirst,
+        webCalendarDays: true,
+      );
+      expect(bangumiFirst.conflictLocalUpdates.map((u) => u.collectible.bangumiItem.id), [1]);
+    });
+
+    test('web conflict local update keeps local bangumiItem detail metadata', () {
+      final localItem = _item(1)
+        ..nameCn = '本机中文名'
+        ..summary = '本机简介';
+      final local = CollectedBangumi(
+        localItem,
+        DateTime.utc(2026, 1, 1, 10, 0),
+        CollectType.watching.value,
+      );
+      final remote = _remoteAt(1, BangumiCollectionType.watched, DateTime.utc(2026, 1, 1, 20, 0));
+
+      final plan = CollectSyncMerger.planBangumi(
+        localCollectibles: [local],
+        remoteCollections: [remote],
+        priority: BangumiSyncPriority.timeFirst,
+        webCalendarDays: true,
+      );
+
+      final updated = plan.conflictLocalUpdates.single.collectible;
+      expect(updated.bangumiItem.nameCn, '本机中文名');
+      expect(updated.bangumiItem.summary, '本机简介');
+      expect(updated.type, CollectType.watched.value);
+      expect(updated.time, DateTime.utc(2026, 1, 1, 20, 0));
+    });
   });
 
   group('BangumiSyncPriority', () {
@@ -354,6 +444,36 @@ CollectedBangumi _collect(int id, CollectType type, int timestamp) {
     _item(id),
     DateTime.fromMillisecondsSinceEpoch(timestamp * 1000),
     type.value,
+  );
+}
+
+CollectedBangumi _collectAt(int id, CollectType type, DateTime time) {
+  return CollectedBangumi(_item(id), time, type.value);
+}
+
+BangumiCollection _remoteAt(
+  int id,
+  BangumiCollectionType type,
+  DateTime time,
+) {
+  return BangumiCollection(
+    id,
+    '2026-01-01',
+    time,
+    type,
+    'subject $id',
+    '条目 $id',
+    '',
+    0,
+    0,
+    const {
+      'large': '',
+      'common': '',
+      'medium': '',
+      'small': '',
+      'grid': '',
+    },
+    const [],
   );
 }
 

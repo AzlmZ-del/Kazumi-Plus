@@ -21,6 +21,8 @@ enum _BangumiDeleteSyncAction {
   cancel,
 }
 
+enum _BangumiCollectSyncResult { proceed, cookie, localOnly, cancelled }
+
 class CollectController = _CollectController with _$CollectController;
 
 abstract class _CollectController with Store {
@@ -48,11 +50,20 @@ abstract class _CollectController with Store {
       return;
     }
 
-    final bool syncSucceeded = await _syncBangumiCollectIfEnabled(
+    await _saveCollectStatus(bangumiItem, type, allowLocalFallback: true);
+  }
+
+  Future<void> _saveCollectStatus(
+    BangumiItem bangumiItem,
+    int type, {
+    required bool allowLocalFallback,
+  }) async {
+    final syncResult = await _syncBangumiCollectIfEnabled(
       bangumiItem.id,
       type,
+      allowLocalFallback: allowLocalFallback,
     );
-    if (!syncSucceeded) {
+    if (syncResult == _BangumiCollectSyncResult.cancelled) {
       return;
     }
 
@@ -66,6 +77,13 @@ abstract class _CollectController with Store {
       type: type,
     );
     loadCollectibles();
+    if (syncResult == _BangumiCollectSyncResult.cookie) {
+      KazumiDialog.showToast(message: '已通过网页登录同步到 Bangumi');
+    } else if (syncResult == _BangumiCollectSyncResult.localOnly) {
+      KazumiDialog.showToast(
+        message: '本次已保存到本地，未确认同步到 Bangumi',
+      );
+    }
   }
 
   @action
@@ -103,7 +121,11 @@ abstract class _CollectController with Store {
     final action = await _resolveBangumiDeleteSyncAction(bangumiItem);
     switch (action) {
       case _BangumiDeleteSyncAction.markAbandoned:
-        await addCollect(bangumiItem, type: CollectType.abandoned.value);
+        await _saveCollectStatus(
+          bangumiItem,
+          CollectType.abandoned.value,
+          allowLocalFallback: false,
+        );
         return;
 
       case _BangumiDeleteSyncAction.openWeb:
@@ -198,17 +220,18 @@ abstract class _CollectController with Store {
     KazumiDialog.showToast(message: '无法打开 Bangumi 网页');
   }
 
-  Future<bool> _syncBangumiCollectIfEnabled(
+  Future<_BangumiCollectSyncResult> _syncBangumiCollectIfEnabled(
     int bangumiId,
-    int localType,
-  ) async {
+    int localType, {
+    required bool allowLocalFallback,
+  }) async {
     final bool syncEnable = GStorage.getSetting(SettingsKeys.bangumiSyncEnable);
     final bool showImmediateSyncToast = GStorage.getSetting(
       SettingsKeys.bangumiImmediateSyncToastEnable,
     );
 
     if (!syncEnable) {
-      return true;
+      return _BangumiCollectSyncResult.proceed;
     }
 
     final bangumi = BangumiSyncService();
@@ -216,21 +239,35 @@ abstract class _CollectController with Store {
       if (showImmediateSyncToast) {
         KazumiDialog.showToast(message: '正在同步到 Bangumi...');
       }
-      final bool synced = await bangumi.syncCollectibleWhenIdle(
-        bangumiId,
-        localType,
-      );
-      if (synced && showImmediateSyncToast) {
-        KazumiDialog.showToast(message: '已同步到 Bangumi');
-        return true;
-      } else if (!synced) {
+      final BangumiCollectSyncResult result;
+      if (allowLocalFallback) {
+        result = await bangumi.syncCollectibleWithFallback(bangumiId, localType);
+      } else {
+        final synced = await bangumi.syncCollectibleWhenIdle(
+          bangumiId,
+          localType,
+        );
+        result = synced
+            ? BangumiCollectSyncResult.token
+            : BangumiCollectSyncResult.failed;
+      }
+      if (result == BangumiCollectSyncResult.localOnly) {
+        return _BangumiCollectSyncResult.localOnly;
+      }
+      if (result == BangumiCollectSyncResult.cookie) {
+        return _BangumiCollectSyncResult.cookie;
+      }
+      if (result == BangumiCollectSyncResult.failed) {
         KazumiDialog.showToast(message: '同步到 Bangumi 失败，已取消本次状态修改');
         KazumiLogger().w(
           'Bangumi: immediate collect sync did not complete. bangumiId=$bangumiId, type=$localType',
         );
-        return false;
+        return _BangumiCollectSyncResult.cancelled;
       }
-      return true;
+      if (showImmediateSyncToast) {
+        KazumiDialog.showToast(message: '已同步到 Bangumi');
+      }
+      return _BangumiCollectSyncResult.proceed;
     } catch (e, stackTrace) {
       KazumiDialog.showToast(
         message:
@@ -241,7 +278,7 @@ abstract class _CollectController with Store {
         error: e,
         stackTrace: stackTrace,
       );
-      return false;
+      return _BangumiCollectSyncResult.cancelled;
     }
   }
 

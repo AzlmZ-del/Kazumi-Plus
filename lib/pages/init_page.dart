@@ -192,7 +192,7 @@ class _InitPageState extends State<InitPage> {
       final bangumi = BangumiSyncService();
       KazumiLogger().i('Bangumi: Starting Bangumi initialization');
       try {
-        await bangumi.ping();
+        await bangumi.connectForSync();
       } catch (e) {
         KazumiLogger().w(
           'Bangumi: initialization failed; keeping sync enabled for retry',

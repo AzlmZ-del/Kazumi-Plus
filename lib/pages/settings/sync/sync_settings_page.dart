@@ -42,10 +42,7 @@ class _SyncSettingsPageState extends State<SyncSettingsPage> {
           listenable: BangumiSyncService(),
           builder: (context, _) {
             final bangumi = BangumiSyncService();
-            final hasToken =
-                GStorage.getSetting(SettingsKeys.bangumiAccessToken)
-                    .trim()
-                    .isNotEmpty;
+            final hasCredentials = bangumi.hasSyncCredentials;
             final bangumiEnabled =
                 GStorage.getSetting(SettingsKeys.bangumiSyncEnable);
             final hasServer =
@@ -70,12 +67,12 @@ class _SyncSettingsPageState extends State<SyncSettingsPage> {
                     ? _SyncStatus.connecting
                     : bangumi.lastError != null
                         ? _SyncStatus.connectionError
-                        : !hasToken
+                        : !hasCredentials
                             ? _SyncStatus.unconnected
                             : bangumiEnabled
                                 ? _SyncStatus.enabled
                                 : _SyncStatus.disabled,
-                action: hasToken ? '管理追番同步' : '连接 Bangumi',
+                action: hasCredentials ? '管理追番同步' : '连接 Bangumi',
                 onPressed: () => _open('/settings/bangumi/'),
               ),
               _SyncServiceCard(

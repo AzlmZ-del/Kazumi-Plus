@@ -186,7 +186,11 @@ class _BangumiSyncPageState extends State<BangumiSyncPage> {
       );
       progressToast?.dismiss();
       progressToast = null;
-      KazumiDialog.showToast(message: '追番状态已同步');
+      KazumiDialog.showToast(
+        message: _bangumi.usingWebSession
+            ? '追番状态已通过网页登录同步'
+            : '追番状态已通过 Token 同步',
+      );
     } catch (e) {
       KazumiLogger().w('Bangumi settings sync failed', error: e);
       progressToast?.dismiss();
@@ -202,9 +206,10 @@ class _BangumiSyncPageState extends State<BangumiSyncPage> {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: _bangumi,
     builder: (context, _) {
-      final configured = GStorage.getSetting(
+      final tokenConfigured = GStorage.getSetting(
         SettingsKeys.bangumiAccessToken,
       ).trim().isNotEmpty;
+      final configured = _bangumi.hasSyncCredentials;
       final enabled = GStorage.getSetting(SettingsKeys.bangumiSyncEnable);
       final priority = BangumiSyncPriority.fromValue(
         GStorage.getSetting(SettingsKeys.bangumiSyncPriority),
@@ -229,7 +234,7 @@ class _BangumiSyncPageState extends State<BangumiSyncPage> {
                 title: 'Bangumi',
                 description: '同步想看、在看、看过等追番状态。',
               ),
-              _accountCard(configured),
+              _accountCard(tokenConfigured),
               // 连接/授权类错误归「Bangumi 账号」卡管，紧贴其下展示，
               // 不再落到「自动同步追番」与「同步偏好」之间。
               if (message != null)
@@ -297,7 +302,7 @@ class _BangumiSyncPageState extends State<BangumiSyncPage> {
                                   BangumiSyncPriority.bangumiFirst =>
                                     '用 Bangumi 状态更新本机',
                                   BangumiSyncPriority.timeFirst =>
-                                    '比较两边的更新时间',
+                                    '网页同步按日期比较，同一天以本机为准',
                                 },
                                 // 与卡片头部副标题同款：12sp + 置灰，
                                 // 盖掉 `ListTile` 默认的 14sp 同色。
@@ -344,14 +349,18 @@ class _BangumiSyncPageState extends State<BangumiSyncPage> {
       leading: const Icon(Icons.sync_rounded),
       title: const SyncCardTitle('自动同步追番'),
       subtitle: SyncCardSubtitle(
-        configured ? '修改追番状态时同步到 Bangumi' : '请先连接 Bangumi 账号',
+        configured
+            ? '修改追番状态时同步到 Bangumi'
+            : enabled
+            ? '凭据已移除，可关闭开关'
+            : '请先配置 Token 或网页登录',
       ),
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           Switch(
             value: enabled,
-            onChanged: configured && !_busy
+            onChanged: (configured || enabled) && !_busy
                 ? (value) => _connect(() => _bangumi.setEnabled(value))
                 : null,
             padding: EdgeInsets.zero,
@@ -420,7 +429,11 @@ class _BangumiSyncPageState extends State<BangumiSyncPage> {
             : _bangumi.initialized
             ? '已连接 · ${_bangumi.username}'
             : configured
-            ? '已保存授权信息'
+            ? _bangumi.usingWebSession
+                ? 'Token 无效或已过期，当前使用网页登录'
+                : _bangumi.lastError != null
+                ? 'Token 待重新验证'
+                : '已保存 Token，待验证'
             : '使用 Access Token 授权',
       ),
       children: [

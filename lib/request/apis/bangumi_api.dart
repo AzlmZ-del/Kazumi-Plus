@@ -654,11 +654,12 @@ class BangumiApi {
       BangumiCollectionType.abandoned,
     ],
     required String username,
+    String? accessToken,
     int limit = 50,
     void Function(String message, int current, int total)? onProgress,
   }) async {
     final List<BangumiCollection> bangumiCollection = [];
-    int failedItemCount = 0;
+    final seen = <int>{};
     int progressCurrent = 0;
     int progressTotal = 0;
 
@@ -675,6 +676,7 @@ class BangumiApi {
         final jsonData = await _client.get(
           url,
           requiresAuth: true,
+          accessToken: accessToken,
         );
         if (jsonData is! Map || jsonData['data'] is! List) {
           KazumiLogger().e(
@@ -689,20 +691,12 @@ class BangumiApi {
       List<BangumiCollection> parsePageItems(List<dynamic> jsonList) {
         final List<BangumiCollection> items = [];
         for (dynamic jsonItem in jsonList) {
-          if (jsonItem is Map) {
-            try {
-              final collection = BangumiCollection.fromJson(jsonItem);
-              if (includeBangumiTypes.contains(collection.type)) {
-                items.add(collection);
-              }
-            } catch (e) {
-              KazumiLogger().e(
-                'BangumiApi: parse collection item failed: ${e.toString()}',
-                error: e,
-              );
-              failedItemCount++;
-            }
+          if (jsonItem is! Map) throw const FormatException('无效的收藏条目');
+          final collection = BangumiCollection.fromJson(jsonItem);
+          if (!seen.add(collection.bangumiId) || collection.type == BangumiCollectionType.unknown) {
+            throw const FormatException('收藏列表重复或状态不明');
           }
+          if (includeBangumiTypes.contains(collection.type)) items.add(collection);
         }
         return items;
       }
@@ -728,12 +722,12 @@ class BangumiApi {
       bangumiCollection.addAll(firstPageItems);
       progressCurrent += firstPageList.length;
 
-      if (total > 0 && firstPageReceivedCount == 0) {
+      if (total < 0 || firstPageReceivedCount != total.clamp(0, effectiveLimit)) {
         KazumiLogger().e(
-          'BangumiApi: received empty data on first page while total > 0 (total=$total)',
+          'BangumiApi: inconsistent first collection page (total=$total)',
         );
         throw const FormatException(
-            'BangumiApi: received empty data on first page while total > 0');
+            'BangumiApi: inconsistent collection page size');
       }
       progressTotal = total;
       onProgress?.call(
@@ -745,7 +739,6 @@ class BangumiApi {
       if (total == 0 || firstPageReceivedCount >= total) {
         KazumiLogger()
             .d('get Bangumi collection count: ${bangumiCollection.length}');
-        KazumiLogger().d('get item failed count: $failedItemCount');
         return bangumiCollection;
       }
 
@@ -762,6 +755,10 @@ class BangumiApi {
           final offset = offsetsQueue.removeAt(0);
           final pageJson = await fetchPageData(offset, effectiveLimit);
           final List<dynamic> jsonList = pageJson['data'] as List<dynamic>;
+          if (pageJson['total'] != total || (pageJson['offset'] ?? offset) != offset ||
+              jsonList.length != (total - offset).clamp(0, effectiveLimit)) {
+            throw const FormatException('收藏分页数量已变化，请重试');
+          }
           final items = parsePageItems(jsonList);
           pageResults[offset] = items;
 
@@ -785,17 +782,8 @@ class BangumiApi {
           : concurrency;
       await Future.wait(List.generate(workerCount, (_) => worker()));
 
-      final Set<int> seenBangumiIds =
-          bangumiCollection.map((e) => e.bangumiId).toSet();
       for (final offset in remainingOffsets) {
-        final items = pageResults[offset];
-        if (items != null) {
-          for (final item in items) {
-            if (seenBangumiIds.add(item.bangumiId)) {
-              bangumiCollection.add(item);
-            }
-          }
-        }
+        bangumiCollection.addAll(pageResults[offset]!);
       }
     } catch (e) {
       KazumiLogger().e('Network: get bangumi collection failed', error: e);
@@ -803,12 +791,15 @@ class BangumiApi {
     }
     KazumiLogger()
         .d('get Bangumi collection count: ${bangumiCollection.length}');
-    KazumiLogger().d('get item failed count: $failedItemCount');
     return bangumiCollection;
   }
 
   static Future<bool> updateBangumiById(
-      int id, Map<String, dynamic> data) async {
+    int id,
+    Map<String, dynamic> data, {
+    bool propagateUnauthorized = false,
+    String? accessToken,
+  }) async {
     await _writeRateLimiter.acquire();
     try {
       await _client.post(
@@ -818,10 +809,12 @@ class BangumiApi {
             [id]),
         data: data,
         requiresAuth: true,
+        accessToken: accessToken,
       );
       KazumiLogger().d('Update to Bangumi: Id: $id');
       return true;
     } on NetworkException catch (e) {
+      if (propagateUnauthorized && e.statusCode == 401) rethrow;
       String str;
       switch (e.statusCode) {
         case 400:
@@ -844,12 +837,22 @@ class BangumiApi {
     }
   }
 
-  static Future<bool> updateBangumiByType(int id, int localType) async {
+  static Future<bool> updateBangumiByType(
+    int id,
+    int localType, {
+    bool propagateUnauthorized = false,
+    String? accessToken,
+  }) async {
     final type = CollectType.fromValue(localType).toBangumiCollectionType();
     if (type == null) {
       return false;
     }
-    return await updateBangumiById(id, {'type': type.value});
+    return updateBangumiById(
+      id,
+      {'type': type.value},
+      propagateUnauthorized: propagateUnauthorized,
+      accessToken: accessToken,
+    );
   }
 
   static Future<bool> addOrUpdateBangumiEvaluationBySubjectID(

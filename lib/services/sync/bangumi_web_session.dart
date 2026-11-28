@@ -1,8 +1,14 @@
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:html/dom.dart' as html_dom;
+import 'package:html/parser.dart' show parse;
+import 'package:kazumi/modules/bangumi/bangumi_collection.dart';
+import 'package:kazumi/modules/bangumi/bangumi_collection_type.dart';
 import 'package:kazumi/services/logging/logger.dart';
 import 'package:kazumi/services/storage/storage.dart';
+
+part 'bangumi_web_collections.dart';
 
 /// bgm.tv 网页会话（用于「删除收藏」这类 OpenAPI 没有提供的能力）。
 ///
@@ -27,6 +33,22 @@ class BangumiWebSession {
           );
 
   static const String _origin = 'https://bgm.tv';
+
+  /// 收藏表单写入链路的超时，避免异常时长时间挂起。
+  static const Duration _writeTimeout = Duration(seconds: 15);
+
+  /// 写入链路统一选项：禁止自动跳转（避免凭据随 Location 泄漏）、设超时。
+  Options _writeOptions(
+    String referer, {
+    Map<String, String> extra = const {},
+  }) {
+    return Options(
+      headers: _headers({'Referer': referer, ...extra}),
+      followRedirects: false,
+      sendTimeout: _writeTimeout,
+      receiveTimeout: _writeTimeout,
+    );
+  }
 
   /// 网页登录必须装成浏览器，否则站点可能下发不同页面。
   static const String _browserUserAgent =
@@ -536,6 +558,457 @@ class BangumiWebSession {
     return BangumiWebDeleteResult.failed;
   }
 
+  /// Verify the web login by reading a unique positive CHOBITS_UID from a
+  /// same-origin, non-redirected 200 page with a stable credential.
+  Future<int> verifyCollectionUid() async {
+    if (!hasStoredCookie) {
+      throw const BangumiWebCollectionException('网页登录状态不存在');
+    }
+    final storedAuthSnapshot = _storedAuth;
+    final response = await _dio.get<String>(
+      '/subject/1',
+      options: _writeOptions('$_origin/subject/1'),
+    );
+    _absorbCookies(response);
+    if (_storedAuth != storedAuthSnapshot) {
+      throw const BangumiWebCollectionException('网页凭据已更改');
+    }
+    final uid = _readStrictUid(response);
+    _uid = uid;
+    return uid;
+  }
+
+  /// Read exactly one positive CHOBITS_UID from a same-origin 200 page.
+  int _readStrictUid(Response<String> response) {
+    if (response.statusCode != 200 || response.data == null) {
+      throw BangumiWebCollectionException(
+        '网页校验失败：HTTP ${response.statusCode}',
+      );
+    }
+    if (_hasRedirect(response) || response.realUri.origin != _origin) {
+      throw const BangumiWebCollectionException('网页校验被重定向');
+    }
+    final root = parse(response.data!);
+    if (_isLoginPage(root)) throw const BangumiWebCollectionException('请重新登录 Bangumi');
+    final uids = <int>[];
+    for (final script in root.querySelectorAll('script')) {
+      for (final match in _chobitsUidPattern.allMatches(script.text)) {
+        uids.add(int.tryParse(match.group(1)!) ?? 0);
+      }
+    }
+    if (uids.length != 1 || uids.single <= 0) {
+      throw const BangumiWebCollectionException('网页登录标识缺失或重复');
+    }
+    return uids.single;
+  }
+
+  bool _hasRedirect(Response<dynamic> response) {
+    final locations = response.headers.map['location'];
+    return locations != null && locations.isNotEmpty;
+  }
+
+  /// Same-origin GET for list pages: no redirects, with timeout, credential lock.
+  Future<({Response<String> response, bool credentialStable})>
+      _fetchCollectionPage(
+    String path, {
+    required String storedAuthSnapshot,
+    Map<String, String> query = const {},
+  }) async {
+    if (_storedAuth != storedAuthSnapshot) throw const BangumiWebCollectionException('网页凭据已更改');
+    final response = await _dio.get<String>(
+      path,
+      queryParameters: query.isEmpty ? null : query,
+      options: _writeOptions('$_origin$path'),
+    );
+    _absorbCookies(response);
+    return (
+      response: response,
+      credentialStable: _storedAuth == storedAuthSnapshot,
+    );
+  }
+
+  /// Snapshot of the persisted credential for a full-read comparison.
+  String get _credentialSnapshot => _storedAuth;
+
+  /// Whether the page is a login page rather than a collection list.
+  static bool _isLoginPage(html_dom.Document root) {
+    return root.querySelector('form[name="login"]') != null ||
+        root.querySelector('#loginForm') != null ||
+        root.querySelector('form[action*="FollowTheRabbit"]') != null;
+  }
+
+  Future<List<BangumiCollection>> readCollections({
+    required int expectedUid,
+    void Function(String, int, int)? onProgress,
+  }) =>
+      _readWebCollections(
+        this,
+        expectedUid: expectedUid,
+        onProgress: onProgress,
+      );
+
+  /// Fallback write path through the web interest form.
+  /// Only a same-origin form with a verified UID and reliable fields is written;
+  /// previousInterest, when supplied, must match the current form selection.
+  Future<bool> updateCollectionStatus(
+    int subjectId, {
+    required int expectedUid,
+    required int interest,
+    int? previousInterest,
+  }) async {
+    if (subjectId <= 0 ||
+        expectedUid <= 0 ||
+        interest < 1 ||
+        interest > 5 ||
+        (previousInterest != null &&
+            (previousInterest < 0 || previousInterest > 5))) {
+      KazumiLogger().w(
+        'BangumiWeb: update status aborted, invalid arguments. '
+        'subject=$subjectId expectedUid=$expectedUid interest=$interest '
+        'previousInterest=$previousInterest',
+      );
+      return false;
+    }
+    if (!hasStoredCookie) {
+      KazumiLogger().w('BangumiWeb: update status aborted, no stored cookie');
+      return false;
+    }
+    // 写入前锁定凭据：只比较持久 cookie，不做同一瞬间的自比较。
+    final storedAuthSnapshot = _storedAuth;
+
+    final page = await _dio.get<String>(
+      '/subject/$subjectId',
+      options: _writeOptions('$_origin/subject/$subjectId'),
+    );
+    _absorbCookies(page);
+    if (_storedAuth != storedAuthSnapshot) return false;
+    final form = _findInterestForm(page, subjectId, expectedUid);
+    if (form == null) {
+      KazumiLogger().w(
+        'BangumiWeb: update status aborted, no trusted interest form. '
+        'subject=$subjectId',
+      );
+      return false;
+    }
+
+    final action = _interestAction(form, subjectId);
+    if (action == null) return false;
+
+    final fields = _serializeInterestForm(form, interest);
+    if (fields == null) {
+      KazumiLogger().w(
+        'BangumiWeb: update status aborted, unsupported form controls. '
+        'subject=$subjectId',
+      );
+      return false;
+    }
+
+    final current = _currentInterest(form) ?? 0;
+    // The UID-verified GET itself confirms an already-targeted state.
+    if (current == interest) {
+      KazumiLogger().i(
+        'BangumiWeb: update status already at target. subject=$subjectId '
+        'interest=$interest',
+      );
+      return true;
+    }
+    if (previousInterest != null && current != previousInterest) {
+      KazumiLogger().w(
+        'BangumiWeb: update status aborted, previous interest mismatch. '
+        'subject=$subjectId expected=$previousInterest actual=$current',
+      );
+      return false;
+    }
+
+    // Re-check the credential immediately before the write.
+    if (_storedAuth != storedAuthSnapshot || !hasStoredCookie) {
+      KazumiLogger().w(
+        'BangumiWeb: update status aborted, stored cookie changed. '
+        'subject=$subjectId',
+      );
+      return false;
+    }
+
+    final response = await _dio.postUri<String>(
+      action,
+      data: fields,
+      options: _writeOptions(
+        '$_origin/subject/$subjectId',
+        extra: const {'Content-Type': 'application/x-www-form-urlencoded'},
+      ),
+    );
+    _absorbCookies(response);
+    final status = response.statusCode ?? 0;
+    // A 302 is normal on success; the following same-origin GET is the proof.
+    if (status < 200 ||
+        status >= 400 ||
+        _storedAuth != storedAuthSnapshot) {
+      return false;
+    }
+
+    final confirmed = await _confirmCollectionStatus(
+      subjectId,
+      expectedUid: expectedUid,
+      interest: interest,
+    );
+    return _storedAuth == storedAuthSnapshot && confirmed;
+  }
+
+  /// 回读同一条目页：必须同源、UID 一致且当前已选 interest 等于目标。
+  Future<bool> _confirmCollectionStatus(
+    int subjectId, {
+    required int expectedUid,
+    required int interest,
+  }) async {
+    final verify = await _dio.get<String>(
+      '/subject/$subjectId',
+      options: _writeOptions('$_origin/subject/$subjectId'),
+    );
+    _absorbCookies(verify);
+    final form = _findInterestForm(verify, subjectId, expectedUid);
+    if (form == null) {
+      KazumiLogger().w(
+        'BangumiWeb: update verify form missing. subject=$subjectId',
+      );
+      return false;
+    }
+    final current = _currentInterest(form);
+    if (current != interest) {
+      KazumiLogger().w(
+        'BangumiWeb: update verify interest mismatch. '
+        'subject=$subjectId expected=$interest actual=$current',
+      );
+      return false;
+    }
+    return true;
+  }
+
+  html_dom.Element? _findInterestForm(
+    Response<String> page,
+    int subjectId,
+    int expectedUid,
+  ) {
+    if (page.statusCode != 200 || page.data == null || _hasRedirect(page) ||
+        page.realUri.origin != _origin || page.realUri.path != '/subject/$subjectId') {
+      return null;
+    }
+    final root = parse(page.data!);
+    if (_isLoginPage(root)) return null;
+    final uids = [
+      for (final script in root.querySelectorAll('script'))
+        for (final match in _chobitsUidPattern.allMatches(script.text))
+          int.tryParse(match.group(1)!),
+    ];
+    if (uids.length != 1 || uids.single != expectedUid) return null;
+    final forms = root.querySelectorAll('form').where((form) {
+      final method = (form.attributes['method'] ?? '').trim().toLowerCase();
+      return method == 'post' &&
+          _interestAction(form, subjectId) != null &&
+          form.querySelector('[name="interest"]') != null;
+    }).toList();
+    if (forms.length != 1) return null;
+    final form = forms.single;
+    final id = form.id;
+    if (id.isNotEmpty &&
+        root.querySelectorAll('[form]').any((node) => node.attributes['form'] == id)) {
+      return null;
+    }
+    return form;
+  }
+
+  Uri? _interestAction(html_dom.Element form, int subjectId) {
+    final action = form.attributes['action']?.trim();
+    if (action == null || action.isEmpty) return null;
+    final uri = Uri.tryParse(action);
+    if (uri == null) return null;
+    final target = Uri.parse(_origin).resolveUri(uri);
+    if (!target.isScheme('https') || target.origin != _origin ||
+        target.userInfo.isNotEmpty || target.hasFragment ||
+        target.path != '/subject/$subjectId/interest/update') {
+      return null;
+    }
+    // gh 是当前表单 action 中的防伪参数，不从缓存或其他页面拼接。
+    final query = target.queryParametersAll;
+    final values = query['gh'];
+    if (query.length != 1 || values == null || values.length != 1 ||
+        !RegExp(r'^[A-Za-z0-9]+$').hasMatch(values.single)) {
+      return null;
+    }
+    return target;
+  }
+
+  /// 按浏览器成功控件规则序列化表单，只替换 interest。
+  ///
+  /// 只接受可可靠保留的控件；无法确认的编码/值一律返回 null，调用方不写。
+  Map<String, dynamic>? _serializeInterestForm(
+    html_dom.Element form,
+    int interest,
+  ) {
+    // 只支持 application/x-www-form-urlencoded（默认或显式声明）。
+    final enctype = (form.attributes['enctype'] ?? '')
+        .toLowerCase()
+        .trim();
+    if (enctype.isNotEmpty &&
+        enctype != 'application/x-www-form-urlencoded') {
+      return null;
+    }
+
+    final fields = <String, List<String>>{};
+    final interestNodes = <html_dom.Element>[];
+    var interestTargetAvailable = false;
+
+    for (final node in form.querySelectorAll('input, textarea, select, button')) {
+      final tag = node.localName?.toLowerCase() ?? '';
+      final name = node.attributes['name']?.trim() ?? '';
+      if (name.isEmpty && tag != 'button') {
+        continue;
+      }
+      final type = (node.attributes['type'] ?? (tag == 'button' ? 'submit' : ''))
+          .toLowerCase().trim();
+      if (node.attributes.containsKey('form')) return null;
+      if (name == 'interest') {
+        interestNodes.add(node);
+      }
+      if (type == 'reset' || type == 'button' || (type == 'submit' && name.isEmpty)) {
+        continue;
+      }
+      if (type == 'image' || type == 'file') {
+        return null;
+      }
+      if (node.attributes.containsKey('disabled') ||
+          _hasAncestorDisabled(node, form)) {
+        continue;
+      }
+      if (type == 'submit') {
+        if (name != 'update') continue;
+        if (fields.containsKey(name) ||
+            node.attributes.keys.any((key) => '$key'.startsWith('form'))) {
+          return null;
+        }
+        fields[name] = [node.attributes['value'] ?? ''];
+        continue;
+      }
+
+      switch (tag) {
+        case 'textarea':
+          if (name == 'interest') {
+            return null;
+          }
+          fields.putIfAbsent(name, () => []).add(node.text);
+          break;
+        case 'input':
+          if (type == 'radio' || type == 'checkbox') {
+            final value = node.attributes['value'];
+            if (value == null) {
+              return null;
+            }
+            if (name == 'interest') {
+              if (!const {'1', '2', '3', '4', '5'}.contains(value)) return null;
+              if (int.tryParse(value) == interest) {
+                interestTargetAvailable = true;
+              }
+              if (node.attributes.containsKey('checked')) {
+                fields.putIfAbsent(name, () => []).add(interest.toString());
+              }
+            } else if (node.attributes.containsKey('checked')) {
+              fields.putIfAbsent(name, () => []).add(value);
+            }
+          } else if (type.isEmpty || type == 'hidden' || type == 'text') {
+            final value = node.attributes['value'] ?? '';
+            if (name == 'interest') {
+              return null;
+            }
+            fields.putIfAbsent(name, () => []).add(value);
+          } else {
+            return null;
+          }
+          break;
+        case 'select':
+          if (name == 'interest') {
+            return null;
+          }
+          final options = node.querySelectorAll('option');
+          if (options.isEmpty) {
+            return null;
+          }
+          final selected =
+              options.where((o) => o.attributes.containsKey('selected')).toList();
+          if (selected.isEmpty || selected.length > 1) {
+            return null;
+          }
+          fields
+              .putIfAbsent(name, () => [])
+              .add(selected.single.attributes['value'] ?? selected.single.text.trim());
+          break;
+        default:
+          return null;
+      }
+    }
+
+    // radio 组天然有多个同名节点，但它们只提交一个值；其他类型重复则拒绝。
+    final interestRadios = interestNodes.where(
+      (n) =>
+          n.localName?.toLowerCase() == 'input' &&
+          (n.attributes['type'] ?? '').toLowerCase().trim() == 'radio',
+    ).length;
+    if (interestNodes.isEmpty ||
+        interestRadios != interestNodes.length ||
+        !interestTargetAvailable ||
+        (fields['interest']?.length ?? 0) > 1) {
+      return null;
+    }
+    // 关键字段必须来自当前表单，且值可可靠还原。
+    if (fields['tags']?.length != 1 || fields['comment']?.length != 1 ||
+        fields['update']?.length != 1) {
+      return null;
+    }
+    fields['interest'] = [interest.toString()];
+    return fields.map(
+      (key, values) => MapEntry(key, values.length == 1 ? values.single : values),
+    );
+  }
+
+  /// 读取当前表单里已选的 interest，用于免 POST 与回读确认。
+  int? _currentInterest(html_dom.Element form) {
+    for (final node in form.querySelectorAll('[name="interest"]')) {
+      final tag = node.localName?.toLowerCase() ?? '';
+      final type = (node.attributes['type'] ?? '').toLowerCase();
+      String? value;
+      if (tag == 'input' && (type == 'radio' || type == 'checkbox')) {
+        if (!node.attributes.containsKey('checked')) {
+          continue;
+        }
+        value = node.attributes['value'];
+      } else if (tag == 'select') {
+        for (final option in node.querySelectorAll('option')) {
+          if (option.attributes.containsKey('selected')) {
+            value = option.attributes['value'] ?? option.text.trim();
+            break;
+          }
+        }
+      }
+      if (value == null) {
+        continue;
+      }
+      final parsed = int.tryParse(value);
+      if (parsed != null && parsed >= 1 && parsed <= 5) {
+        return parsed;
+      }
+    }
+    return null;
+  }
+
+  static bool _hasAncestorDisabled(html_dom.Element node, html_dom.Element stop) {
+    var parent = node.parent;
+    while (parent != null && parent != stop) {
+      if (parent.attributes.containsKey('disabled')) {
+        return true;
+      }
+      parent = parent.parent;
+    }
+    return false;
+  }
+
   static String _matchGroup(String source, RegExp pattern) {
     final match = pattern.firstMatch(source);
     return match?.group(1) ?? '';
@@ -575,6 +1048,16 @@ enum BangumiWebDeleteResult {
 
 class BangumiWebLoginException implements Exception {
   const BangumiWebLoginException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+/// 网页收藏读取/校验失败（非 200、重定向、字段缺失、账号不符、凭据变更等）。
+class BangumiWebCollectionException implements Exception {
+  const BangumiWebCollectionException(this.message);
 
   final String message;
 

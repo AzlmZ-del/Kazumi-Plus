@@ -133,7 +133,11 @@ class _CollectSyncDialogState extends State<CollectSyncDialog> {
       if (!_active) return;
       setState(() {
         state.status = succeeded ? _StepStatus.succeeded : _StepStatus.failed;
-        state.message = succeeded ? null : failure ?? '请检查网络或同步设置';
+        if (succeeded) {
+          if (state.step != CollectSyncStep.bangumi) state.message = null;
+        } else {
+          state.message = failure ?? '请检查网络或同步设置';
+        }
         state.progress = null;
       });
     }

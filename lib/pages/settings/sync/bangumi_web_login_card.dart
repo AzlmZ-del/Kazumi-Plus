@@ -12,6 +12,7 @@ import 'package:kazumi/services/backup/local_backup_service.dart';
 import 'package:kazumi/request/apis/bangumi_api.dart';
 import 'package:kazumi/services/logging/logger.dart';
 import 'package:kazumi/services/storage/storage.dart';
+import 'package:kazumi/services/sync/bangumi_sync_service.dart';
 import 'package:kazumi/services/sync/bangumi_web_session.dart';
 import 'package:kazumi/services/sync/webdav.dart';
 
@@ -71,10 +72,13 @@ class _BangumiWebLoginCardState extends State<BangumiWebLoginCard> {
     _settingsReloaded = GStorage.settingsReloaded.listen((_) {
       if (!mounted) return;
       setState(_loadFromStorage);
+      _notifyCredentialsChanged();
     });
   }
 
   StreamSubscription<void>? _settingsReloaded;
+
+  void _notifyCredentialsChanged() => BangumiSyncService().webCredentialsChanged();
 
   /// 按存储里的账号信息刷新本卡状态；首帧与「恢复备份后」共用同一条路径。
   void _loadFromStorage() {
@@ -145,6 +149,7 @@ class _BangumiWebLoginCardState extends State<BangumiWebLoginCard> {
   /// 云端同步走 fire-and-forget，不等它——界面该立刻切回登录表单。
   Future<void> _clearExpiredCookie() async {
     await _session.clearInvalidCookie();
+    _notifyCredentialsChanged();
     unawaited(WebDav().syncCredentialsAfterCookieExpired());
   }
 
@@ -198,9 +203,18 @@ class _BangumiWebLoginCardState extends State<BangumiWebLoginCard> {
   Future<void> _loadNickname() async {
     final token = GStorage.getSetting(SettingsKeys.bangumiAccessToken).trim();
     if (token.isEmpty) return;
+    final webUid = _session.uid > 0
+        ? _session.uid
+        : GStorage.getSetting(SettingsKeys.bangumiWebUid);
+    if (webUid <= 0) return;
     try {
       final user = await BangumiApi.getCurrentUser(accessToken: token);
-      final name = user?.nickname.trim() ?? '';
+      if (user == null || user.id != webUid ||
+          GStorage.getSetting(SettingsKeys.bangumiWebUid) != webUid ||
+          !_session.hasStoredCookie) {
+        return;
+      }
+      final name = user.nickname.trim();
       if (name.isEmpty) return;
       // 落盘一份，下次进页面首帧就能直接显示，不用等这次请求。
       await _session.saveNickname(name);
@@ -270,12 +284,14 @@ class _BangumiWebLoginCardState extends State<BangumiWebLoginCard> {
         setState(() {
           _loggedIn = true;
           _expired = false;
+          _nickname = '';
           // 「登录并保存」：账号与密码留在输入框里，不随登录成功清空。
           _captchaController.clear();
           _captcha = null;
         });
         KazumiDialog.showToast(message: '已登录，账号密码已保存');
       }
+      _notifyCredentialsChanged();
       // 登录并保存成功 → 自动备份一次凭据（用户凭据开关开启时）。
       // fire-and-forget：面板收起不等云端上传，失败由服务层弹提示。
       unawaited(WebDav().autoBackupCredentialsAfterSave());
@@ -320,6 +336,7 @@ class _BangumiWebLoginCardState extends State<BangumiWebLoginCard> {
       _emailController.clear();
       _passwordController.clear();
     });
+    _notifyCredentialsChanged();
     KazumiDialog.showToast(message: '已退出网页登录');
     // 云端那份凭据备份跟着更新（还有别的凭据就覆盖，一个不剩就删除）。
     // fire-and-forget：退出动作不等云端往返。
@@ -426,7 +443,7 @@ class _BangumiWebLoginCardState extends State<BangumiWebLoginCard> {
             ? 'Cookie 失效，请重新登录'
             : _checkFailed
             ? '登录状态检查失败，可稍后重试'
-            : '登录后删除收藏可同步到 Bangumi',
+            : '登录后可同步追番状态和删除收藏',
       ),
       children: [
         // 顶部间距统一由 `childrenPadding` 的 12dp 提供，这里不再塞占位。

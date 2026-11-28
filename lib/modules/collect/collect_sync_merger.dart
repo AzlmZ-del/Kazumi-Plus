@@ -119,6 +119,7 @@ class CollectSyncMerger {
     required List<CollectedBangumi> localCollectibles,
     required List<BangumiCollection> remoteCollections,
     required BangumiSyncPriority priority,
+    bool webCalendarDays = false,
   }) {
     final localMap = {
       for (final item in localCollectibles) item.bangumiItem.id: item,
@@ -168,6 +169,15 @@ class CollectSyncMerger {
 
     final conflictUploads = <BangumiUploadMutation>[];
     final conflictLocalUpdates = <BangumiLocalMutation>[];
+    BangumiLocalMutation localUpdate(int id) => BangumiLocalMutation(
+          collectible: webCalendarDays
+              ? _fromBangumiCollectionKeepingLocalItem(
+                    remoteMap[id]!,
+                    localMap[id]!,
+                  )
+              : _fromBangumiCollection(remoteMap[id]!),
+          changeAction: 2,
+        );
     if (priority == BangumiSyncPriority.localFirst) {
       for (final id in mismatchIds) {
         conflictUploads.add(
@@ -176,29 +186,22 @@ class CollectSyncMerger {
       }
     } else if (priority == BangumiSyncPriority.bangumiFirst) {
       for (final id in mismatchIds) {
-        conflictLocalUpdates.add(
-          BangumiLocalMutation(
-            collectible: _fromBangumiCollection(remoteMap[id]!),
-            changeAction: 2,
-          ),
-        );
+        conflictLocalUpdates.add(localUpdate(id));
       }
     } else if (priority == BangumiSyncPriority.timeFirst) {
       for (final id in mismatchIds) {
-        final localTime = localMap[id]!.time;
-        final remoteTime = remoteMap[id]!.updatedAt;
-        if (localTime.isAfter(remoteTime) ||
-            localTime.isAtSameMomentAs(remoteTime)) {
+        final local = localMap[id]!;
+        final remote = remoteMap[id]!;
+        // The website only reports calendar dates in UTC+8.
+        final localWins = webCalendarDays
+            ? _utc8CalendarDay(local.time) >= _utc8CalendarDay(remote.updatedAt)
+            : !local.time.isBefore(remote.updatedAt);
+        if (localWins) {
           conflictUploads.add(
-            BangumiUploadMutation(bangumiId: id, type: localMap[id]!.type),
+            BangumiUploadMutation(bangumiId: id, type: local.type),
           );
         } else {
-          conflictLocalUpdates.add(
-            BangumiLocalMutation(
-              collectible: _fromBangumiCollection(remoteMap[id]!),
-              changeAction: 2,
-            ),
-          );
+          conflictLocalUpdates.add(localUpdate(id));
         }
       }
     }
@@ -218,6 +221,23 @@ class CollectSyncMerger {
       remote.updatedAt,
       localType.value,
     );
+  }
+
+  // Web list rows lack the full metadata already stored locally.
+  static CollectedBangumi _fromBangumiCollectionKeepingLocalItem(
+    BangumiCollection remote,
+    CollectedBangumi local,
+  ) {
+    return CollectedBangumi(
+      local.bangumiItem,
+      remote.updatedAt,
+      remote.type.toCollectType().value,
+    );
+  }
+
+  static int _utc8CalendarDay(DateTime time) {
+    return time.toUtc().add(const Duration(hours: 8)).millisecondsSinceEpoch ~/
+        Duration.millisecondsPerDay;
   }
 
   static CollectedBangumi? _findCollectible(
