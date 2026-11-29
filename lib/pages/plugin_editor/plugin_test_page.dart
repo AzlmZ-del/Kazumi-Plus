@@ -10,6 +10,7 @@ import 'package:kazumi/bean/widget/loading_indicator.dart';
 import 'package:kazumi/modules/bangumi/bangumi_item.dart';
 import 'package:kazumi/modules/roads/road_module.dart';
 import 'package:kazumi/modules/search/plugin_search_module.dart';
+import 'package:kazumi/pages/plugin_editor/plugin_test_error.dart';
 import 'package:kazumi/pages/plugin_editor/rule_management_widgets.dart';
 import 'package:kazumi/pages/video/video_playback_args.dart';
 import 'package:kazumi/pages/webview/internal_browser_page.dart';
@@ -161,9 +162,12 @@ class _PluginTestPageState extends State<PluginTestPage>
       if (!mounted || runId != _runId) return;
       KazumiLogger()
           .e('PluginTest: test failed', error: error, stackTrace: stack);
+      final elapsedMs = stopwatch.elapsedMilliseconds;
+      final message = await pluginTestErrorMessage(error);
+      if (!mounted || runId != _runId) return;
       setState(() {
-        _searchElapsedMs ??= stopwatch.elapsedMilliseconds;
-        errorMsg = error.toString();
+        _searchElapsedMs ??= elapsedMs;
+        errorMsg = message;
       });
     } finally {
       if (mounted && runId == _runId) setState(() => isTesting = false);
