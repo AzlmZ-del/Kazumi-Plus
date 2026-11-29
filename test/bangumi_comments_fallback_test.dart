@@ -7,20 +7,20 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
 import 'package:kazumi/request/apis/bangumi_api.dart';
 import 'package:kazumi/request/core/dio_factory.dart';
-import 'package:kazumi/services/network/bangumi_mirror_signature.dart';
+import 'package:kazumi/request/core/ech_adapter.dart';
+import 'package:kazumi/request/core/network_exception.dart';
 import 'package:kazumi/services/storage/storage.dart';
 import 'package:logger/logger.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 
-/// Records every outgoing URL instead of hitting the network. Swapping the
-/// adapter keeps the real interceptor chain in place, so the recorded host is
-/// exactly what a release build would contact.
+/// Records the final routed request without network access.
 class _RecordingAdapter implements HttpClientAdapter {
   _RecordingAdapter({this.status = 200});
 
   final int status;
   final List<String> urls = [];
   final List<Map<String, dynamic>> headers = [];
+  final List<Map<String, dynamic>> extras = [];
 
   /// Statuses to answer with, in order. Falls back to [status] afterwards.
   List<int> statuses = const [];
@@ -34,10 +34,14 @@ class _RecordingAdapter implements HttpClientAdapter {
     final index = urls.length;
     urls.add(options.uri.toString());
     headers.add(Map<String, dynamic>.from(options.headers));
-    final effective =
-        index < statuses.length ? statuses[index] : status;
+    extras.add(Map<String, dynamic>.from(options.extra));
+    final effective = index < statuses.length ? statuses[index] : status;
     final body = effective == 200
-        ? jsonEncode({'data': [], 'total': 0})
+        ? jsonEncode(
+            options.uri.path.startsWith('/p1/subjects/')
+                ? {'data': [], 'total': 0}
+                : <dynamic>[],
+          )
         : jsonEncode({'error': 'nope'});
     return ResponseBody.fromString(
       body,
@@ -85,65 +89,99 @@ void main() {
     await GStorage.putSetting(SettingsKeys.bangumiSyncEnable, true);
   });
 
-  // The mirror branch only engages when the build carries the signing
-  // credentials, which arrive through --dart-define. Without them the transport
-  // deliberately keeps signed paths on the official host, so these two cases
-  // have nothing to observe.
-  final mirrorSkip = hasBangumiMirrorCredentials
-      ? false
-      : 'requires --dart-define=KAZUMI_APPID/KAZUMI_KEY';
+  final endpoints = <String, Future<dynamic> Function()>{
+    'subject': () => BangumiApi.getBangumiCommentsByID(74435),
+    'episode': () => BangumiApi.getBangumiCommentsByEpisodeID(1027),
+    'character': () => BangumiApi.getCharacterCommentsByCharacterID(1),
+  };
 
-  test('mirror mode sends an ordinary comments request to the mirror', () async {
-    final adapter = install();
+  for (final mode in ['direct', 'ech', 'mirror']) {
+    for (final endpoint in endpoints.entries) {
+      test(
+        '$mode ${endpoint.key} comments use only their own route and credentials',
+        () async {
+          await GStorage.putSetting(SettingsKeys.bangumiAcceleration, mode);
+          final adapter = install();
+          await endpoint.value();
+          expect(adapter.urls, hasLength(1));
+          expect(
+            Uri.parse(adapter.urls.single).host,
+            mode == 'mirror' ? 'api.kazumi.fyi' : 'next.bgm.tv',
+          );
+          expect(
+            adapter.headers.single['Authorization'],
+            mode == 'mirror' ? isNull : 'Bearer tok',
+          );
+          expect(
+            adapter.headers.single['X-Signature'],
+            mode == 'mirror' ? isNotEmpty : isNull,
+          );
+          expect(
+            adapter.extras.single[echExtra.keys.single],
+            mode == 'ech' ? true : isNull,
+          );
+        },
+      );
 
-    await BangumiApi.getBangumiCommentsByID(253);
-
-    expect(adapter.urls, hasLength(1),
-        reason: 'a healthy mirror answer must not be retried');
-    expect(Uri.parse(adapter.urls.single).host, 'api.kazumi.fyi');
-    expect(adapter.headers.single.containsKey('X-Signature'), isTrue,
-        reason: 'the mirror request must be signed');
-  }, skip: mirrorSkip);
-
-  test('a mirror 502 falls back to the official host with the token', () async {
-    final adapter = install(status: 200);
-    // First request (the mirror) fails the way R18 subjects do; the retry
-    // succeeds on the official host.
-    adapter.statuses = const [502, 200];
-
-    await BangumiApi.getBangumiCommentsByID(74435);
-
-    expect(adapter.urls, hasLength(2),
-        reason: 'the mirror failure should be retried once on the official host');
-    expect(Uri.parse(adapter.urls[0]).host, 'api.kazumi.fyi');
-    expect(Uri.parse(adapter.urls[1]).host, 'next.bgm.tv');
-    expect(adapter.headers[1]['Authorization'], 'Bearer tok',
-        reason: 'the retry must authenticate, R18 comments need a token');
-  }, skip: mirrorSkip);
-
-  test('direct mode never touches the mirror', () async {
-    await GStorage.putSetting(SettingsKeys.bangumiAcceleration, 'direct');
-    final adapter = install();
-
-    await BangumiApi.getBangumiCommentsByID(253);
-
-    expect(Uri.parse(adapter.urls.single).host, 'next.bgm.tv');
-    expect(adapter.headers.single['Authorization'], 'Bearer tok');
-  });
-
-  test('without credentials a signed path stays on the official host', () async {
-    if (hasBangumiMirrorCredentials) {
-      // Covered by the mirror cases above; keep the assertion meaningful only
-      // for the credential-less build this test exists for.
-      return;
+      for (final status in [401, 403, 502]) {
+        test(
+          '$mode ${endpoint.key} comments HTTP $status never changes route',
+          () async {
+            await GStorage.putSetting(SettingsKeys.bangumiAcceleration, mode);
+            final adapter = install(status: status);
+            await expectLater(
+              endpoint.value(),
+              throwsA(
+                isA<NetworkException>().having(
+                  (error) => error.statusCode,
+                  'statusCode',
+                  status,
+                ),
+              ),
+            );
+            final expectedRequests = status == 401 && mode != 'mirror' ? 2 : 1;
+            expect(adapter.urls, hasLength(expectedRequests));
+            for (var index = 0; index < adapter.urls.length; index++) {
+              expect(
+                Uri.parse(adapter.urls[index]).host,
+                mode == 'mirror' ? 'api.kazumi.fyi' : 'next.bgm.tv',
+              );
+              expect(
+                adapter.extras[index][echExtra.keys.single],
+                mode == 'ech' ? true : isNull,
+              );
+              expect(
+                adapter.headers[index]['Authorization'],
+                mode == 'mirror' || index > 0 ? isNull : 'Bearer tok',
+              );
+            }
+            expect(GStorage.getSetting(SettingsKeys.bangumiAcceleration), mode);
+          },
+        );
+      }
     }
-    final adapter = install();
 
-    await BangumiApi.getBangumiCommentsByID(253);
-
-    expect(Uri.parse(adapter.urls.single).host, 'next.bgm.tv',
-        reason: 'an unsigned mirror request would answer 401');
-  });
+    if (mode != 'mirror') {
+      test(
+        '$mode rejected token retries public comments anonymously on the same route',
+        () async {
+          await GStorage.putSetting(SettingsKeys.bangumiAcceleration, mode);
+          final adapter = install()..statuses = const [401, 200];
+          await BangumiApi.getBangumiCommentsByID(253);
+          expect(adapter.urls, hasLength(2));
+          expect(adapter.headers.first['Authorization'], 'Bearer tok');
+          expect(adapter.headers.last['Authorization'], isNull);
+          for (var index = 0; index < adapter.urls.length; index++) {
+            expect(Uri.parse(adapter.urls[index]).host, 'next.bgm.tv');
+            expect(
+              adapter.extras[index][echExtra.keys.single],
+              mode == 'ech' ? true : isNull,
+            );
+          }
+        },
+      );
+    }
+  }
 }
 
 class _TestPaths extends PathProviderPlatform {

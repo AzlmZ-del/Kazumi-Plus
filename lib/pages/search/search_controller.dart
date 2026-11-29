@@ -19,16 +19,16 @@ abstract class _SearchPageController with Store {
   static const int _searchPageSize = 20;
   static const int _maxPagesPerSearch = 3;
 
-  _SearchPageController(
-    this._collectRepository,
-    this._searchHistoryRepository,
-  );
+  _SearchPageController(this._collectRepository, this._searchHistoryRepository);
 
   final ICollectRepository _collectRepository;
   final ISearchHistoryRepository _searchHistoryRepository;
 
   int _searchOffset = 0;
   int _searchGeneration = 0;
+
+  final _searchAuthError = Observable<BangumiSearchAuthError?>(null);
+  BangumiSearchAuthError? get searchAuthError => _searchAuthError.value;
 
   bool hasMoreSearchResults = true;
 
@@ -72,6 +72,7 @@ abstract class _SearchPageController with Store {
     final generation = type == 'add' ? _searchGeneration : ++_searchGeneration;
     isLoading = true;
     isTimeOut = false;
+    _searchAuthError.value = null;
     if (type != 'add') {
       bangumiList.clear();
       _searchOffset = 0;
@@ -101,26 +102,34 @@ abstract class _SearchPageController with Store {
     }
     var pagesFetched = 0;
     do {
-      final page = await BangumiApi.bangumiSearch(filterState.keyword,
-          tags: filterState.tags,
-          limit: _searchPageSize,
-          offset: _searchOffset,
-          sort: filterState.sort,
-          dateRange: filterState.effectiveDateRange,
-          rankRange: filterState.rankRange,
-          scoreRange: filterState.scoreRange,
-          weekdays: filterState.weekdays);
+      final page = await BangumiApi.bangumiSearch(
+        filterState.keyword,
+        tags: filterState.tags,
+        limit: _searchPageSize,
+        offset: _searchOffset,
+        sort: filterState.sort,
+        dateRange: filterState.effectiveDateRange,
+        rankRange: filterState.rankRange,
+        scoreRange: filterState.scoreRange,
+        weekdays: filterState.weekdays,
+      );
       // 先丢掉过期响应，再去改动当前搜索结果。
       if (generation != _searchGeneration) return;
       if (page == null) {
+        break;
+      }
+      if (page.authError != null) {
+        _searchAuthError.value = page.authError;
+        hasMoreSearchResults = false;
         break;
       }
       pagesFetched++;
       _searchOffset += page.rawCount;
       hasMoreSearchResults = page.rawCount == _searchPageSize;
       final existingIds = bangumiList.map((item) => item.id).toSet();
-      final newItems =
-          page.items.where((item) => existingIds.add(item.id)).toList();
+      final newItems = page.items
+          .where((item) => existingIds.add(item.id))
+          .toList();
       if (newItems.isNotEmpty) {
         bangumiList.addAll(newItems);
         break;
@@ -128,7 +137,9 @@ abstract class _SearchPageController with Store {
     } while (hasMoreSearchResults && pagesFetched < _maxPagesPerSearch);
     isLoading = false;
     isTimeOut =
-        bangumiList.isEmpty && (pagesFetched == 0 || !hasMoreSearchResults);
+        searchAuthError == null &&
+        bangumiList.isEmpty &&
+        (pagesFetched == 0 || !hasMoreSearchResults);
   }
 
   @action

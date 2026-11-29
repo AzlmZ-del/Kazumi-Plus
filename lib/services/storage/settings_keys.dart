@@ -587,18 +587,14 @@ class SettingsKeys {
     group: SettingGroup.interface,
   );
 
-  // 需手动开启的 R18 搜索。要求已存 Bangumi 访问令牌；没有令牌时
-  // 接口会静默忽略 nsfw 过滤，该设置等于无效。
   static const bangumiShowR18 = SettingKey<bool>(
     'bangumiShowR18',
     false,
     group: SettingGroup.interface,
   );
-  // 以前没有中文标题的搜索结果会被静默丢掉。默认保持这一行为不变，
-  // 同时让用户可以选择保留未翻译条目，而不是直接丢失。
   static const bangumiShowUntranslated = SettingKey<bool>(
     'bangumiShowUntranslated',
-    false,
+    true,
     group: SettingGroup.interface,
   );
   static const downloadParallelEpisodes = SettingKey<int>(

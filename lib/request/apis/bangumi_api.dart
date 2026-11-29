@@ -17,15 +17,27 @@ import 'package:kazumi/modules/comments/comment_item.dart';
 import 'package:kazumi/utils/search_parser.dart';
 import 'package:kazumi/utils/async_rate_limiter.dart';
 import 'package:kazumi/services/storage/storage.dart';
+import 'package:kazumi/services/network/bangumi_acceleration.dart';
+
+enum BangumiSearchAuthError {
+  unauthorized('Bangumi 拒绝了搜索请求（401），请稍后重试。'),
+  accessDenied('Bangumi 拒绝访问，请检查账号和 Token 权限。');
+
+  const BangumiSearchAuthError(this.message);
+
+  final String message;
+}
 
 class BangumiSearchPage {
   const BangumiSearchPage({
     required this.items,
     required this.rawCount,
+    this.authError,
   });
 
   final List<BangumiItem> items;
   final int rawCount;
+  final BangumiSearchAuthError? authError;
 }
 
 class BangumiApi {
@@ -349,8 +361,9 @@ class BangumiApi {
       SearchDoubleRange? scoreRange,
       List<int> weekdays = const []}) async {
     List<BangumiItem> bangumiList = [];
+    final showR18 = GStorage.getSetting(SettingsKeys.bangumiShowR18);
+    final isMirror = BangumiAcceleration.current == BangumiAcceleration.mirror;
 
-    final wantNsfw = GStorage.getSetting(SettingsKeys.bangumiShowR18);
     final params = buildBangumiSearchParams(
       keyword,
       tags: tags,
@@ -359,27 +372,20 @@ class BangumiApi {
       rankRange: rankRange,
       scoreRange: scoreRange,
       weekdays: weekdays,
-      nsfw: wantNsfw,
+      nsfw: showR18,
     );
 
     try {
       final url = ApiEndpoints.formatUrl(
           ApiEndpoints.bangumiAPIDomain + ApiEndpoints.bangumiRankSearch,
           [limit, offset]);
-      // nsfw filtering only applies to authenticated requests. If the stored token has expired,
-      // the API returns 401 — fall back to anonymous instead of failing the whole search.
-      final jsonData = wantNsfw
-          ? await _requestWithAuthFallback(
-              (anonymous) => _client.post(url,
-                  data: params,
-                  anonymous: anonymous,
-                  // nsfw filtering applies only to authenticated callers, so request the token
-                  // explicitly instead of relying on the sync toggle happening to be on.
-                  requiresAuth: !anonymous),
-            )
-          : await _client.post(url, data: params);
+      final jsonData = await _client.post(
+        url,
+        data: params,
+        optionalAuth: true,
+        retryAnonymouslyOnUnauthorized: true,
+      );
       final jsonList = jsonData['data'];
-      // Untranslated entries are still dropped by default, but the setting lets users show them.
       final showUntranslated =
           GStorage.getSetting(SettingsKeys.bangumiShowUntranslated);
       for (dynamic jsonItem in jsonList) {
@@ -399,17 +405,34 @@ class BangumiApi {
         items: bangumiList,
         rawCount: jsonList.length,
       );
+    } on NetworkException catch (e) {
+      final authError = switch (isMirror ? null : e.statusCode) {
+        401 => BangumiSearchAuthError.unauthorized,
+        403 => BangumiSearchAuthError.accessDenied,
+        _ => null,
+      };
+      if (authError != null) {
+        return BangumiSearchPage(
+          items: const [],
+          rawCount: 0,
+          authError: authError,
+        );
+      }
+      KazumiLogger().e('Network: search failed', error: e);
+      return null;
     } catch (e) {
       KazumiLogger().e('Network: unknown search problem', error: e);
       return null;
     }
   }
 
-  /// Runs [request] with stored credentials, then retries anonymously once if the server rejects (401).
-  /// Other failures are rethrown unchanged.
+  // Mirror authentication uses an app signature, so retrying without a user token cannot help.
   static Future<dynamic> _requestWithAuthFallback(
     Future<dynamic> Function(bool anonymous) request,
   ) async {
+    if (BangumiAcceleration.current == BangumiAcceleration.mirror) {
+      return request(true);
+    }
     try {
       return await request(false);
     } on NetworkException catch (e) {
@@ -508,8 +531,7 @@ class BangumiApi {
           'offset': offset,
           'limit': limit,
         };
-        // R18 episode lists are available only on the official host and only to authenticated callers;
-        // mirrors allow anonymous access. Send the token first, then fall back to anonymous.
+        // A rejected token can retry anonymously without changing the selected route.
         final jsonData = await _requestWithAuthFallback(
           (anonymous) => _client.get(
             ApiEndpoints.bangumiAPIDomain + ApiEndpoints.bangumiEpisodeByID,
@@ -538,7 +560,7 @@ class BangumiApi {
 
   static Future<CommentResponse> getBangumiCommentsByID(int id,
       {int offset = 0}) async {
-    final jsonData = await _getCommentsWithFallback(
+    final jsonData = await _getComments(
       ApiEndpoints.formatUrl(
           ApiEndpoints.bangumiAPINextDomain +
               ApiEndpoints.bangumiCommentsByIDNext,
@@ -549,7 +571,7 @@ class BangumiApi {
 
   static Future<EpisodeCommentResponse> getBangumiCommentsByEpisodeID(
       int id) async {
-    final jsonData = await _getCommentsWithFallback(
+    final jsonData = await _getComments(
       ApiEndpoints.formatUrl(
           ApiEndpoints.bangumiAPINextDomain +
               ApiEndpoints.bangumiEpisodeCommentsByIDNext,
@@ -560,7 +582,7 @@ class BangumiApi {
 
   static Future<CharacterCommentResponse> getCharacterCommentsByCharacterID(
       int id) async {
-    final jsonData = await _getCommentsWithFallback(
+    final jsonData = await _getComments(
       ApiEndpoints.formatUrl(
           ApiEndpoints.bangumiAPINextDomain +
               ApiEndpoints.bangumiCharacterCommentsByIDNext,
@@ -569,28 +591,13 @@ class BangumiApi {
     return CharacterCommentResponse.fromJson(jsonData);
   }
 
-  /// Fetches a page of comments, falling back to the official host if the configured mirror fails.
-  ///
-  /// Mirrors forward `/p1/.../comments` without credentials, so subjects requiring auth
-  /// (including R18) return an upstream error. Retrying the official host with the stored token fixes that;
-  /// other subjects work anonymously, so a rejected token can still degrade gracefully.
-  static Future<dynamic> _getCommentsWithFallback(String url) async {
-    try {
-      return await _client.get(url);
-    } on NetworkException catch (e) {
-      if (e.statusCode == null) rethrow;
-      KazumiLogger().w(
-          'Network: comments failed (${e.statusCode}), retrying on the official host');
-    }
-    return _requestWithAuthFallback(
-      (anonymous) => _client.get(
-        url,
-        anonymous: anonymous,
-        requiresAuth: !anonymous,
-        extra: const {BangumiClient.forceOfficialKey: true},
-      ),
-    );
-  }
+  static Future<dynamic> _getComments(String url) => _requestWithAuthFallback(
+    (anonymous) => _client.get(
+      url,
+      anonymous: anonymous,
+      requiresAuth: !anonymous,
+    ),
+  );
 
   static Future<StaffResponse> getBangumiStaffByID(int id) async {
     final jsonData = await _client.get(

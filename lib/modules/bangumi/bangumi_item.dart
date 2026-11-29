@@ -41,7 +41,7 @@ class BangumiItem {
   final List<String> metaTags;
   BangumiInterest? interest;
 
-  /// 是否为成人内容。只有 API 会返回（/p1 条目接口与搜索结果带这个字段），不落库。
+  /// Raw access restriction; age classification also uses subject tags.
   final bool nsfw;
 
   BangumiItem({
@@ -64,6 +64,22 @@ class BangumiItem {
     this.interest,
     this.nsfw = false,
   });
+
+  /// Mirrors omit `nsfw`, and legacy official entries can mark R18 only in tags.
+  bool get isAdultContent {
+    bool isAdultTag(String name) => const {
+      'r18',
+      'r-18',
+      '18禁',
+      '18x',
+      '里番',
+      '裏番',
+    }.contains(name.trim().toLowerCase());
+
+    return nsfw ||
+        metaTags.any(isAdultTag) ||
+        tags.any((tag) => isAdultTag(tag.name));
+  }
 
   factory BangumiItem.fromJson(Map<String, dynamic> json) {
     List<String> parseBangumiAliases(Map<String, dynamic> jsonData) {
@@ -130,14 +146,18 @@ class BangumiItem {
 
     final rawTags = json['tags'] as List? ?? [];
     final tagList = rawTags.map((tag) => BangumiTag.fromJson(tag)).toList();
-    final rawMetaTags = json['metaTags'];
+    final rawMetaTags = [
+      if (json['metaTags'] is List) ...(json['metaTags'] as List),
+      if (json['meta_tags'] is List) ...(json['meta_tags'] as List),
+    ];
     BangumiInterest? interest;
     final interestRaw = json['interest'];
     if (interestRaw is Map<String, dynamic>) {
       interest = BangumiInterest.fromJson(interestRaw);
     } else if (interestRaw is Map) {
-      interest =
-          BangumiInterest.fromJson(Map<String, dynamic>.from(interestRaw));
+      interest = BangumiInterest.fromJson(
+        Map<String, dynamic>.from(interestRaw),
+      );
     }
     return BangumiItem(
       id: json['id'],
@@ -148,8 +168,9 @@ class BangumiItem {
           : json['name_cn'],
       summary: json['summary'] ?? '',
       airDate: airDateStr,
-      airWeekday:
-          dateStringToWeekday(airDateStr.isEmpty ? '2000-11-11' : airDateStr),
+      airWeekday: dateStringToWeekday(
+        airDateStr.isEmpty ? '2000-11-11' : airDateStr,
+      ),
       rank: json['rating']['rank'] ?? 0,
       images: Map<String, String>.from(
         json['images'] ??
@@ -158,24 +179,23 @@ class BangumiItem {
               "common": "",
               "medium": "",
               "small": "",
-              "grid": ""
+              "grid": "",
             },
       ),
       tags: tagList,
       alias: parseBangumiAliases(json),
       ratingScore: double.parse(
-          (json['rating']['score'] ?? 0.0).toDouble().toStringAsFixed(1)),
+        (json['rating']['score'] ?? 0.0).toDouble().toStringAsFixed(1),
+      ),
       votes: json['rating']['total'] ?? 0,
       votesCount: parseBangumiVoteCount(json),
       info: json['info'] ?? '',
-      metaTags: rawMetaTags is List
-          ? rawMetaTags
-              .whereType<String>()
-              .map((name) => name.trim())
-              .where((name) => name.isNotEmpty)
-              .toSet()
-              .toList()
-          : const [],
+      metaTags: rawMetaTags
+          .whereType<String>()
+          .map((name) => name.trim())
+          .where((name) => name.isNotEmpty)
+          .toSet()
+          .toList(),
       interest: interest,
       nsfw: json['nsfw'] == true,
     );

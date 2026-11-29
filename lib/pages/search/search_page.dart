@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -44,6 +45,8 @@ class _SearchPageState extends State<SearchPage> {
   final _searchHeaderKey = GlobalKey();
   String? _submittedQuery;
   bool _managingHistory = false;
+  late bool _showR18;
+  StreamSubscription<void>? _r18SettingSubscription;
 
   SearchPageController get _controller => widget.controller;
   bool get _hasSearched => _submittedQuery != null;
@@ -51,6 +54,17 @@ class _SearchPageState extends State<SearchPage> {
   @override
   void initState() {
     super.initState();
+    _showR18 = GStorage.getSetting(SettingsKeys.bangumiShowR18);
+    _r18SettingSubscription =
+        GStorage.watchSettings([SettingsKeys.bangumiShowR18]).listen((_) {
+      final showR18 = GStorage.getSetting(SettingsKeys.bangumiShowR18);
+      if (!mounted || showR18 == _showR18) return;
+      setState(() => _showR18 = showR18);
+      final query = _submittedQuery;
+      if (query != null && !SearchParser(query).toFilterState().isIdSearch) {
+        unawaited(_submit(query));
+      }
+    });
     _scroll.addListener(_loadMoreOnScroll);
     _controller.loadSearchHistories();
     if (widget.initialQuery.isNotEmpty) {
@@ -62,6 +76,7 @@ class _SearchPageState extends State<SearchPage> {
 
   @override
   void dispose() {
+    _r18SettingSubscription?.cancel();
     _input.dispose();
     _inputFocus.dispose();
     _scroll.dispose();
@@ -84,6 +99,17 @@ class _SearchPageState extends State<SearchPage> {
     final request = _controller.searchBangumi(query, type: 'init');
     if (_scroll.hasClients) _scroll.jumpTo(0);
     await request;
+  }
+
+  Future<void> _openBangumiAccount() async {
+    final token = GStorage.getSetting(SettingsKeys.bangumiAccessToken);
+    await context.pushNamed('/settings/bangumi/');
+    if (!mounted ||
+        token == GStorage.getSetting(SettingsKeys.bangumiAccessToken)) {
+      return;
+    }
+    final query = _submittedQuery;
+    if (query != null) await _submit(query);
   }
 
   Future<void> _applyFilters(SearchFilterState filters) =>
@@ -258,10 +284,13 @@ class _SearchPageState extends State<SearchPage> {
         : <int>{};
     final items = allItems
         .where((item) =>
-            !watched.contains(item.id) && !abandoned.contains(item.id))
+            (_showR18 || !item.isAdultContent) &&
+            !watched.contains(item.id) &&
+            !abandoned.contains(item.id))
         .toList();
     final busy = _controller.isLoading;
     final failed = _controller.isTimeOut;
+    final authError = _controller.searchAuthError;
     final submitted = SearchParser(_submittedQuery!).toFilterState();
     final summary = _filterSummary(submitted);
 
@@ -310,39 +339,61 @@ class _SearchPageState extends State<SearchPage> {
           ],
         ]),
       )),
+      if (authError != null && !busy)
+        SliverToBoxAdapter(
+          child: GeneralEmptyState(
+            icon: Icons.lock_outline_rounded,
+            title: authError.message,
+            compact: allItems.isNotEmpty,
+            actions: [
+              StateActionButton(
+                onPressed: _openBangumiAccount,
+                icon: Icons.person_outline_rounded,
+                text: 'Bangumi 账号',
+              ),
+              StateActionButton.tonal(
+                onPressed: () => _submit(_submittedQuery!),
+                icon: Icons.refresh_rounded,
+                text: '重试',
+              ),
+            ],
+          ),
+        ),
       if (busy && allItems.isEmpty)
         const SliverToBoxAdapter(child: _SearchLoadingState())
-      else if (allItems.isEmpty)
+      else if (allItems.isEmpty && authError == null)
         const SliverToBoxAdapter(
           child: GeneralEmptyState(
             icon: Icons.search_off_rounded,
             title: '没有找到番剧',
           ),
         )
-      else if (items.isEmpty)
+      else if (allItems.isNotEmpty && items.isEmpty)
         SliverToBoxAdapter(
             child: GeneralEmptyState(
           icon: Icons.filter_alt_off_rounded,
           title: '这些番剧被筛选隐藏了',
           actions: [
-            StateActionButton.tonal(
-              onPressed: () async {
-                await _controller.setNotShowWatchedBangumis(false);
-                await _controller.setNotShowAbandonedBangumis(false);
-              },
-              icon: Icons.visibility_outlined,
-              text: '显示全部',
-            ),
+            if (_controller.notShowWatchedBangumis ||
+                _controller.notShowAbandonedBangumis)
+              StateActionButton.tonal(
+                onPressed: () async {
+                  await _controller.setNotShowWatchedBangumis(false);
+                  await _controller.setNotShowAbandonedBangumis(false);
+                },
+                icon: Icons.visibility_outlined,
+                text: '显示全部',
+              ),
           ],
         ))
-      else
+      else if (items.isNotEmpty)
         _SearchResultGrid(
           items: items,
           width: width,
           showRating: GStorage.getSetting(SettingsKeys.showRating),
           collectedIds: _controller.loadCollectedBangumiIds(),
         ),
-      if (allItems.isNotEmpty || !failed)
+      if (authError == null && (allItems.isNotEmpty || !failed))
         SliverToBoxAdapter(
             child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 24),

@@ -1,0 +1,15 @@
+[
+  {"id":43368,"name_cn":"黑兽～被白浊沾污的高傲圣女～","tags":[{"name":"里番"},{"name":"18禁"},{"name":"R18"}],"expectedAdult":true},
+  {"id":332043,"name_cn":"黑兽2","tags":[{"name":"里番"},{"name":"R18"}],"expectedAdult":true},
+  {"id":33504,"name_cn":"鬼父","tags":[{"name":"里番"},{"name":"18X"},{"name":"R18"}],"expectedAdult":true},
+  {"id":70295,"name_cn":"对魔忍阿莎姬","tags":[{"name":"里番"},{"name":"对魔忍"},{"name":"OVA"}],"expectedAdult":true},
+  {"id":38432,"name_cn":"黑暗圣经","tags":[{"name":"里番"},{"name":"18X"},{"name":"R18"}],"expectedAdult":true},
+  {"id":30238,"name_cn":"乐园之扉","tags":[{"name":"里番"},{"name":"18X"},{"name":"R18"}],"expectedAdult":true},
+  {"id":37994,"name_cn":"夜勤病栋","nsfw":false,"meta_tags":["R18","OVA","游戏改"],"tags":[{"name":"里番"},{"name":"18X"},{"name":"R18"}],"expectedAdult":true},
+  {"id":112944,"name_cn":"Free Friend ～制服堕天使的课外授业～","tags":[{"name":"里番"},{"name":"18禁"}],"expectedAdult":true},
+  {"id":268790,"name_cn":"催眠性指导","tags":[{"name":"里番"},{"name":"R18"}],"expectedAdult":true},
+  {"id":400602,"name_cn":"葬送的芙莉莲","nsfw":false,"meta_tags":["TV","日本","奇幻","漫画改"],"tags":[{"name":"治愈"},{"name":"公路片"},{"name":"奇幻"}],"expectedAdult":false},
+  {"id":55770,"name_cn":"进击的巨人","nsfw":false,"meta_tags":["TV","日本","奇幻","漫画改","战斗"],"tags":[{"name":"进击的巨人"},{"name":"热血"},{"name":"战斗"}],"expectedAdult":false},
+  {"id":36119,"name_cn":"木偶奇遇记","tags":[{"name":"欧美"},{"name":"迪士尼"},{"name":"童年"}],"expectedAdult":false},
+  {"id":285482,"name_cn":"异种族风俗娘评鉴指南","nsfw":false,"meta_tags":["TV","日本","奇幻","漫画改"],"tags":[{"name":"卖肉"},{"name":"搞笑"},{"name":"TV"}],"expectedAdult":false}
+]

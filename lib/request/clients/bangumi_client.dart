@@ -16,11 +16,6 @@ class BangumiClient {
 
   static final BangumiClient instance = BangumiClient._();
 
-  /// Request extra that forces a request onto the official host, bypassing
-  /// mirror routing. Mirrors forward without credentials, so R18-scoped data
-  /// (comments, item details) comes back as an upstream error there.
-  static const forceOfficialKey = 'bangumiForceOfficial';
-
   Future<dynamic> get(
     String url, {
     Map<String, dynamic>? queryParameters,
@@ -29,118 +24,144 @@ class BangumiClient {
     String? accessToken,
     CancelToken? cancelToken,
     Map<String, dynamic>? extra,
-  }) async {
-    try {
-      final response = await DioFactory.bangumiDio.get(
-        url,
-        queryParameters: queryParameters,
-        options: Options(
-          headers: _headers(
-            requiresAuth: requiresAuth,
-            anonymous: anonymous,
-            accessToken: accessToken,
-            url: url,
-            method: 'GET',
-          ),
-          extra: extra,
-        ),
-        cancelToken: cancelToken,
-      );
-      return response.data;
-    } on DioException catch (e) {
-      throw await NetworkErrorMapper.mapException(e);
-    }
-  }
+  }) => _request(
+    'GET',
+    url,
+    queryParameters: queryParameters,
+    requiresAuth: requiresAuth,
+    anonymous: anonymous,
+    accessToken: accessToken,
+    cancelToken: cancelToken,
+    extra: extra,
+  );
 
+  /// Optional auth is limited to official HTTPS routes; a 401 retry stays on the original route.
   Future<dynamic> post(
     String url, {
     Object? data,
     Map<String, dynamic>? queryParameters,
     bool requiresAuth = false,
+    bool optionalAuth = false,
+    bool retryAnonymouslyOnUnauthorized = false,
     bool anonymous = false,
+    String? accessToken,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? extra,
+  }) => _request(
+    'POST',
+    url,
+    data: data,
+    queryParameters: queryParameters,
+    requiresAuth: requiresAuth,
+    optionalAuth: optionalAuth,
+    retryAnonymouslyOnUnauthorized: retryAnonymouslyOnUnauthorized,
+    anonymous: anonymous,
+    accessToken: accessToken,
+    cancelToken: cancelToken,
+    extra: extra,
+  );
+
+  Future<dynamic> _request(
+    String method,
+    String url, {
+    Object? data,
+    Map<String, dynamic>? queryParameters,
+    required bool requiresAuth,
+    required bool anonymous,
+    bool optionalAuth = false,
+    bool retryAnonymouslyOnUnauthorized = false,
     String? accessToken,
     CancelToken? cancelToken,
     Map<String, dynamic>? extra,
   }) async {
     final uri = Uri.parse(url);
-    final route = _route(uri, requiresAuth, extra);
+    final route = _route(uri);
+    // Caller metadata must not override the user's selected transport.
+    final requestExtra = <String, dynamic>{...?extra}
+      ..removeWhere((key, _) => echExtra.containsKey(key));
+    if (route == BangumiAcceleration.ech) requestExtra.addAll(echExtra);
     try {
-      final response = await DioFactory.bangumiDio.post(
-        route == BangumiAcceleration.mirror
-            ? ApiEndpoints.bangumiMirrorDomain +
-                  uri.path +
-                  (uri.hasQuery ? '?${uri.query}' : '')
-            : url,
+      final dio = DioFactory.bangumiDio;
+      final requestUrl = route == BangumiAcceleration.mirror
+          ? ApiEndpoints.bangumiMirrorDomain +
+                uri.path +
+                (uri.hasQuery ? '?${uri.query}' : '')
+          : url;
+      final headers = _headers(
+        route: route,
+        requiresAuth:
+            (requiresAuth || optionalAuth) &&
+            route != BangumiAcceleration.mirror &&
+            uri.scheme == 'https' &&
+            uri.port == 443 &&
+            ApiEndpoints.bangumiPublicApiHosts.contains(uri.host),
+        anonymous: anonymous,
+        accessToken: accessToken,
+        method: method,
+        path: uri.path,
         data: data,
-        queryParameters: route == BangumiAcceleration.mirror
-            ? null
-            : queryParameters,
-        options: Options(
-          headers: _headers(
-            route: route,
-            requiresAuth: requiresAuth,
-            anonymous: anonymous,
-            accessToken: accessToken,
-            url: url,
-            method: 'POST',
-            path: uri.path,
-            data: data,
-          ),
-          extra: route == BangumiAcceleration.ech ? echExtra : extra,
-        ),
-        cancelToken: cancelToken,
       );
-      return response.data;
+      Future<Response<dynamic>> send(Map<String, dynamic> requestHeaders) =>
+          dio.request(
+            requestUrl,
+            data: data,
+            queryParameters: queryParameters,
+            options: Options(
+              method: method,
+              headers: requestHeaders,
+              extra: requestExtra,
+            ),
+            cancelToken: cancelToken,
+          );
+
+      try {
+        return (await send(headers)).data;
+      } on DioException catch (e) {
+        if (!retryAnonymouslyOnUnauthorized ||
+            e.response?.statusCode != 401 ||
+            !headers.containsKey('Authorization')) {
+          rethrow;
+        }
+        return (await send({...headers}..remove('Authorization'))).data;
+      }
     } on DioException catch (e) {
       throw await NetworkErrorMapper.mapException(e);
     }
   }
 
-  /// User-scoped requests always reach the official API over ECH, unless the
-  /// caller explicitly forces the official host for an unauthenticated retry.
-  BangumiAcceleration _route(
-    Uri uri,
-    bool requiresAuth,
-    Map<String, dynamic>? extra,
-  ) {
-    if (extra?[forceOfficialKey] == true) return BangumiAcceleration.direct;
+  BangumiAcceleration _route(Uri uri) {
     if (!ApiEndpoints.bangumiPublicApiHosts.contains(uri.host)) {
       return BangumiAcceleration.direct;
     }
-    return requiresAuth ? BangumiAcceleration.ech : BangumiAcceleration.current;
+    return BangumiAcceleration.current;
   }
 
   Map<String, dynamic> _headers({
-    BangumiAcceleration? route,
+    required BangumiAcceleration route,
     required bool requiresAuth,
     bool anonymous = false,
     String? accessToken,
-    required String url,
     required String method,
-    String? path,
+    required String path,
     Object? data,
   }) {
     final headers = <String, dynamic>{...bangumiHTTPHeader};
-    final token =
-        (accessToken ??
-                GStorage.getSetting<String>(SettingsKeys.bangumiAccessToken))
-            .trim();
-    // Only send the token where the API actually needs it. `bangumiSyncEnable`
-    // is deliberately not consulted: it used to attach the token to every
-    // request, so an expired token turned public endpoints (`next.bgm.tv` p1
-    // series) into 401 and blanked the whole browse UI. `anonymous` lets the
-    // auth fallback retry without the credentials the server just rejected.
-    if (requiresAuth && !anonymous && token.isNotEmpty) {
-      headers['Authorization'] = 'Bearer $token';
+    if (requiresAuth && !anonymous) {
+      final token =
+          (accessToken ??
+                  GStorage.getSetting<String>(SettingsKeys.bangumiAccessToken))
+              .trim();
+      if (token.isNotEmpty) headers['Authorization'] = 'Bearer $token';
     }
-    if (_shouldSignProtectedMirrorRequest(url, method)) {
+    if (route == BangumiAcceleration.mirror &&
+        _isProtectedMirrorPath(method, path)) {
       final timestamp = DateTime.now().millisecondsSinceEpoch ~/ 1000;
       final body = data == null ? '' : jsonEncode(data);
       headers['X-AppId'] = bangumiMirrorCredentials['id'];
       headers['X-Timestamp'] = timestamp;
       headers['X-Signature'] = generateBangumiMirrorSearchSignature(
         method: method,
-        path: Uri.parse(url).path,
+        path: path,
         body: body,
         timestamp: timestamp,
       );
@@ -148,13 +169,7 @@ class BangumiClient {
     return headers;
   }
 
-  bool _shouldSignProtectedMirrorRequest(String url, String method) {
-    final uri = Uri.parse(url);
-    if (BangumiAcceleration.current != BangumiAcceleration.mirror ||
-        !ApiEndpoints.bangumiPublicApiHosts.contains(uri.host)) {
-      return false;
-    }
-    final path = uri.path;
+  bool _isProtectedMirrorPath(String method, String path) {
     if (method == 'POST' && path == '/v0/search/subjects') {
       return true;
     }

@@ -15,6 +15,7 @@ import 'package:kazumi/pages/collect/collect_controller.dart';
 import 'package:kazumi/repositories/collect_crud_repository.dart';
 import 'package:kazumi/request/clients/bangumi_client.dart';
 import 'package:kazumi/request/core/dio_factory.dart';
+import 'package:kazumi/request/core/ech_adapter.dart';
 import 'package:kazumi/request/core/network_exception.dart';
 import 'package:kazumi/services/storage/storage.dart';
 import 'package:kazumi/services/sync/bangumi_sync_service.dart';
@@ -124,6 +125,101 @@ void main() {
         Uri.parse(url).replace(host: 'api.kazumi.fyi'),
       );
     }
+  });
+
+  group('Bangumi request routing', () {
+    setUp(() async {
+      final before = GStorage.getSetting(SettingsKeys.bangumiAcceleration);
+      addTearDown(
+        () => GStorage.putSetting(SettingsKeys.bangumiAcceleration, before),
+      );
+      await GStorage.putSetting(SettingsKeys.bangumiAcceleration, 'mirror');
+    });
+
+    for (final method in ['GET', 'POST']) {
+      test(
+        '$method signs only the mirror request and preserves its parameters',
+        () async {
+          final isGet = method == 'GET';
+          final path = isGet
+              ? '/p1/subjects/1/comments'
+              : '/v0/search/subjects';
+          final url = 'https://next.bgm.tv$path?limit=5';
+          final client = BangumiClient.instance;
+          final query = {'offset': '2'};
+          if (isGet) {
+            await client.get(url, queryParameters: query);
+          } else {
+            await client.post(
+              url,
+              data: {'keyword': 'test'},
+              queryParameters: query,
+            );
+          }
+          final request = adapter.requests.single;
+          expect(request.method, method);
+          expect(request.uri.host, 'api.kazumi.fyi');
+          expect(request.uri.path, path);
+          expect(request.uri.queryParameters, {'limit': '5', 'offset': '2'});
+          expect(request.headers['Authorization'], isNull);
+          expect(request.headers['X-Signature'], isNotEmpty);
+        },
+      );
+    }
+
+    for (final mode in ['direct', 'ech', 'mirror']) {
+      test(
+        'authenticated GET stays on $mode with isolated credentials',
+        () async {
+          await GStorage.putSetting(SettingsKeys.bangumiAcceleration, mode);
+          await BangumiClient.instance.get(
+            'https://next.bgm.tv/p1/subjects/1/comments',
+            requiresAuth: true,
+            accessToken: 'pinned-token',
+            extra: {'caller': 'test'},
+          );
+          final request = adapter.requests.single;
+          expect(
+            request.uri.host,
+            mode == 'mirror' ? 'api.kazumi.fyi' : 'next.bgm.tv',
+          );
+          expect(request.extra, containsPair('caller', 'test'));
+          expect(
+            request.extra[echExtra.keys.single],
+            mode == 'ech' ? true : isNull,
+          );
+          expect(
+            request.headers['Authorization'],
+            mode == 'mirror' ? isNull : 'Bearer pinned-token',
+          );
+          expect(
+            request.headers['X-Signature'],
+            mode == 'mirror' ? isNotEmpty : isNull,
+          );
+        },
+      );
+    }
+
+    test('anonymous mirror requests retain only mirror credentials', () async {
+      await BangumiClient.instance.get(
+        'https://next.bgm.tv/p1/subjects/1/comments',
+        anonymous: true,
+        requiresAuth: true,
+      );
+      final request = adapter.requests.single;
+      expect(request.uri.host, 'api.kazumi.fyi');
+      expect(request.headers['Authorization'], isNull);
+      expect(request.headers['X-Signature'], isNotEmpty);
+      expect(request.extra[echExtra.keys.single], isNull);
+    });
+
+    test('explicit mirror URL never gets the saved token', () async {
+      await BangumiClient.instance.get(
+        'https://api.kazumi.fyi/v0/subjects/1',
+        requiresAuth: true,
+      );
+      expect(adapter.requests.single.headers['Authorization'], isNull);
+    });
   });
 
   test(

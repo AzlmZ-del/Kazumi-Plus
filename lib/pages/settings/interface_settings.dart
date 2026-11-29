@@ -128,12 +128,8 @@ class _InterfaceSettingsPageState extends State<InterfaceSettingsPage> {
                 setState(() {});
               },
               title: const Text('显示 R18 内容'),
-              description: Text(
-                  GStorage.getSetting(SettingsKeys.bangumiAccessToken)
-                          .trim()
-                          .isEmpty
-                      ? '搜索时包含 R18 条目，需要先在追番同步中登录 Bangumi'
-                      : '搜索时包含 R18 条目'),
+              description:
+                  const Text('关闭后按 Bangumi 过滤条件及成人标签隐藏搜索条目'),
               initialValue: showR18,
             ),
             SettingsTile.switchTile(
