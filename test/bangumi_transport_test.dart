@@ -56,7 +56,7 @@ void main() {
       for (final method in ['GET', 'POST']) {
         for (final authenticated in [false, true]) {
           test(
-            '$mode $method $host auth=$authenticated preserves the selected route',
+            '$mode $method $host auth=$authenticated uses the expected route',
             () async {
               await GStorage.putSetting(SettingsKeys.bangumiAcceleration, mode);
               final url = 'https://$host/v0/me?limit=5';
@@ -78,7 +78,7 @@ void main() {
               expect(request.method, method);
               expect(
                 request.uri.host,
-                mode == 'mirror' ? 'api.kazumi.fyi' : host,
+                !authenticated && mode == 'mirror' ? 'api.kazumi.fyi' : host,
               );
               expect(request.uri.path, '/v0/me');
               expect(request.uri.queryParameters, {
@@ -88,13 +88,11 @@ void main() {
               if (method == 'POST') expect(request.data, {'test': 'body'});
               expect(
                 request.extra[echExtra.keys.single],
-                mode == 'ech' ? true : isNull,
+                authenticated || mode == 'ech' ? true : isNull,
               );
               expect(
                 request.headers['Authorization'],
-                authenticated && mode != 'mirror'
-                    ? 'Bearer test-token'
-                    : isNull,
+                authenticated ? 'Bearer test-token' : isNull,
               );
               expect(request.headers['X-Signature'], isNull);
               expect(
@@ -108,7 +106,7 @@ void main() {
     }
 
     test(
-      '$mode owns transport selection despite conflicting caller metadata',
+      '$mode caller metadata cannot redirect authenticated requests',
       () async {
         await GStorage.putSetting(SettingsKeys.bangumiAcceleration, mode);
         await client.get(
@@ -120,21 +118,15 @@ void main() {
           },
         );
         final request = adapter.requests.single;
-        expect(
-          request.uri.host,
-          mode == 'mirror' ? 'api.kazumi.fyi' : 'api.bgm.tv',
-        );
+        expect(request.uri.host, 'api.bgm.tv');
         expect(request.extra['caller'], 'test');
-        expect(
-          request.extra[echExtra.keys.single],
-          mode == 'ech' ? true : isNull,
-        );
+        expect(request.extra[echExtra.keys.single], isTrue);
       },
     );
 
     for (final status in [401, 403, 502]) {
       test(
-        '$mode HTTP $status never sends a request to another route',
+        '$mode HTTP $status keeps authenticated requests on official ECH',
         () async {
           await GStorage.putSetting(SettingsKeys.bangumiAcceleration, mode);
           adapter.status = status;
@@ -149,20 +141,14 @@ void main() {
             ),
           );
           final request = adapter.requests.single;
-          expect(
-            request.uri.host,
-            mode == 'mirror' ? 'api.kazumi.fyi' : 'next.bgm.tv',
-          );
-          expect(
-            request.extra[echExtra.keys.single],
-            mode == 'ech' ? true : isNull,
-          );
+          expect(request.uri.host, 'next.bgm.tv');
+          expect(request.extra[echExtra.keys.single], isTrue);
           expect(GStorage.getSetting(SettingsKeys.bangumiAcceleration), mode);
         },
       );
     }
 
-    test('$mode connection failure never switches route', () async {
+    test('$mode connection failure never switches from official ECH', () async {
       await GStorage.putSetting(SettingsKeys.bangumiAcceleration, mode);
       adapter.connectionFailure = true;
       await expectLater(
@@ -170,14 +156,8 @@ void main() {
         throwsA(isA<NetworkException>()),
       );
       final request = adapter.requests.single;
-      expect(
-        request.uri.host,
-        mode == 'mirror' ? 'api.kazumi.fyi' : 'api.bgm.tv',
-      );
-      expect(
-        request.extra[echExtra.keys.single],
-        mode == 'ech' ? true : isNull,
-      );
+      expect(request.uri.host, 'api.bgm.tv');
+      expect(request.extra[echExtra.keys.single], isTrue);
     });
 
     for (final url in [

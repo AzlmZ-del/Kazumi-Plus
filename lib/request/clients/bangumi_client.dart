@@ -75,8 +75,8 @@ class BangumiClient {
     Map<String, dynamic>? extra,
   }) async {
     final uri = Uri.parse(url);
-    final route = _route(uri);
-    // Caller metadata must not override the user's selected transport.
+    final route = _route(uri, requiresAuth);
+    // Caller metadata must not override the resolved transport.
     final requestExtra = <String, dynamic>{...?extra}
       ..removeWhere((key, _) => echExtra.containsKey(key));
     if (route == BangumiAcceleration.ech) requestExtra.addAll(echExtra);
@@ -129,11 +129,12 @@ class BangumiClient {
     }
   }
 
-  BangumiAcceleration _route(Uri uri) {
+  /// User-scoped requests always reach the official API over ECH.
+  BangumiAcceleration _route(Uri uri, bool requiresAuth) {
     if (!ApiEndpoints.bangumiPublicApiHosts.contains(uri.host)) {
       return BangumiAcceleration.direct;
     }
-    return BangumiAcceleration.current;
+    return requiresAuth ? BangumiAcceleration.ech : BangumiAcceleration.current;
   }
 
   Map<String, dynamic> _headers({

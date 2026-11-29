@@ -168,50 +168,59 @@ void main() {
     }
 
     for (final mode in ['direct', 'ech', 'mirror']) {
-      test(
-        'authenticated GET stays on $mode with isolated credentials',
-        () async {
-          await GStorage.putSetting(SettingsKeys.bangumiAcceleration, mode);
-          await BangumiClient.instance.get(
-            'https://next.bgm.tv/p1/subjects/1/comments',
-            requiresAuth: true,
-            accessToken: 'pinned-token',
-            extra: {'caller': 'test'},
-          );
-          final request = adapter.requests.single;
-          expect(
-            request.uri.host,
-            mode == 'mirror' ? 'api.kazumi.fyi' : 'next.bgm.tv',
-          );
-          expect(request.extra, containsPair('caller', 'test'));
-          expect(
-            request.extra[echExtra.keys.single],
-            mode == 'ech' ? true : isNull,
-          );
-          expect(
-            request.headers['Authorization'],
-            mode == 'mirror' ? isNull : 'Bearer pinned-token',
-          );
-          expect(
-            request.headers['X-Signature'],
-            mode == 'mirror' ? isNotEmpty : isNull,
-          );
-        },
-      );
+      test('token validation uses official ECH in $mode mode', () async {
+        await GStorage.putSetting(SettingsKeys.bangumiAcceleration, mode);
+        adapter.respond = (request) async =>
+            request.uri.host == 'api.bgm.tv' ? _user() : _json({}, status: 404);
+
+        await bangumi.saveToken('draft-token');
+
+        final request = adapter.requests.single;
+        expect(request.uri, Uri.parse('https://api.bgm.tv/v0/me'));
+        expect(request.extra[echExtra.keys.single], isTrue);
+        expect(request.headers['Authorization'], 'Bearer draft-token');
+        expect(request.headers['X-Signature'], isNull);
+        expect(bangumi.initialized, isTrue);
+        expect(bangumi.username, 'saved-user');
+        expect(
+          GStorage.getSetting(SettingsKeys.bangumiAccessToken),
+          'draft-token',
+        );
+        expect(GStorage.getSetting(SettingsKeys.bangumiAcceleration), mode);
+      });
+
+      test('authenticated GET uses official ECH in $mode mode', () async {
+        await GStorage.putSetting(SettingsKeys.bangumiAcceleration, mode);
+        await BangumiClient.instance.get(
+          'https://next.bgm.tv/p1/subjects/1/comments',
+          requiresAuth: true,
+          accessToken: 'pinned-token',
+          extra: {'caller': 'test'},
+        );
+        final request = adapter.requests.single;
+        expect(request.uri.host, 'next.bgm.tv');
+        expect(request.extra, containsPair('caller', 'test'));
+        expect(request.extra[echExtra.keys.single], isTrue);
+        expect(request.headers['Authorization'], 'Bearer pinned-token');
+        expect(request.headers['X-Signature'], isNull);
+      });
     }
 
-    test('anonymous mirror requests retain only mirror credentials', () async {
-      await BangumiClient.instance.get(
-        'https://next.bgm.tv/p1/subjects/1/comments',
-        anonymous: true,
-        requiresAuth: true,
-      );
-      final request = adapter.requests.single;
-      expect(request.uri.host, 'api.kazumi.fyi');
-      expect(request.headers['Authorization'], isNull);
-      expect(request.headers['X-Signature'], isNotEmpty);
-      expect(request.extra[echExtra.keys.single], isNull);
-    });
+    test(
+      'anonymous authenticated requests use ECH without credentials',
+      () async {
+        await BangumiClient.instance.get(
+          'https://next.bgm.tv/p1/subjects/1/comments',
+          anonymous: true,
+          requiresAuth: true,
+        );
+        final request = adapter.requests.single;
+        expect(request.uri.host, 'next.bgm.tv');
+        expect(request.headers['Authorization'], isNull);
+        expect(request.headers['X-Signature'], isNull);
+        expect(request.extra[echExtra.keys.single], isTrue);
+      },
+    );
 
     test('explicit mirror URL never gets the saved token', () async {
       await BangumiClient.instance.get(

@@ -98,7 +98,7 @@ void main() {
   for (final mode in ['direct', 'ech', 'mirror']) {
     for (final endpoint in endpoints.entries) {
       test(
-        '$mode ${endpoint.key} comments use only their own route and credentials',
+        '$mode ${endpoint.key} comments keep authentication off the mirror',
         () async {
           await GStorage.putSetting(SettingsKeys.bangumiAcceleration, mode);
           final adapter = install();
@@ -118,14 +118,14 @@ void main() {
           );
           expect(
             adapter.extras.single[echExtra.keys.single],
-            mode == 'ech' ? true : isNull,
+            mode != 'mirror' ? true : isNull,
           );
         },
       );
 
       for (final status in [401, 403, 502]) {
         test(
-          '$mode ${endpoint.key} comments HTTP $status never changes route',
+          '$mode ${endpoint.key} comments HTTP $status preserves credential isolation',
           () async {
             await GStorage.putSetting(SettingsKeys.bangumiAcceleration, mode);
             final adapter = install(status: status);
@@ -142,17 +142,18 @@ void main() {
             final expectedRequests = status == 401 && mode != 'mirror' ? 2 : 1;
             expect(adapter.urls, hasLength(expectedRequests));
             for (var index = 0; index < adapter.urls.length; index++) {
+              final authenticated = mode != 'mirror' && index == 0;
               expect(
                 Uri.parse(adapter.urls[index]).host,
                 mode == 'mirror' ? 'api.kazumi.fyi' : 'next.bgm.tv',
               );
               expect(
                 adapter.extras[index][echExtra.keys.single],
-                mode == 'ech' ? true : isNull,
+                authenticated || mode == 'ech' ? true : isNull,
               );
               expect(
                 adapter.headers[index]['Authorization'],
-                mode == 'mirror' || index > 0 ? isNull : 'Bearer tok',
+                authenticated ? 'Bearer tok' : isNull,
               );
             }
             expect(GStorage.getSetting(SettingsKeys.bangumiAcceleration), mode);
@@ -163,7 +164,7 @@ void main() {
 
     if (mode != 'mirror') {
       test(
-        '$mode rejected token retries public comments anonymously on the same route',
+        '$mode rejected token retries public comments on the selected transport',
         () async {
           await GStorage.putSetting(SettingsKeys.bangumiAcceleration, mode);
           final adapter = install()..statuses = const [401, 200];
@@ -175,7 +176,7 @@ void main() {
             expect(Uri.parse(adapter.urls[index]).host, 'next.bgm.tv');
             expect(
               adapter.extras[index][echExtra.keys.single],
-              mode == 'ech' ? true : isNull,
+              index == 0 || mode == 'ech' ? true : isNull,
             );
           }
         },
