@@ -90,7 +90,8 @@ class _InfoPageState extends State<InfoPage>
   bool get _isShowingBangumiInfoSkeleton =>
       infoController.isLoading || _showBangumiInfoSkeleton;
 
-  bool _needsBangumiInfoRefresh(BangumiItem bangumiItem) {    final votesCount = bangumiItem.votesCount;
+  bool _needsBangumiInfoSkeleton(BangumiItem bangumiItem) {
+    final votesCount = bangumiItem.votesCount;
     final missingVoteDistribution =
         votesCount.isEmpty || bangumiItem.votes <= 0 || votesCount.length < 10;
     return bangumiItem.summary == '' || missingVoteDistribution;
@@ -239,10 +240,9 @@ class _InfoPageState extends State<InfoPage>
     infoController.staffList.clear();
     infoController.clearRelations();
     infoController.pluginSearchResponseList.clear();
-    if (_needsBangumiInfoRefresh(infoController.bangumiItem)) {
-      _showBangumiInfoSkeleton = true;
-      _loadBangumiInfo();
-    }
+    _showBangumiInfoSkeleton =
+        _needsBangumiInfoSkeleton(infoController.bangumiItem);
+    _loadBangumiInfo();
     infoTabController = TabController(length: _infoTabs.length, vsync: this);
     showRating = GStorage.getSetting(SettingsKeys.showRating);
     infoTabController.addListener(onInfoTabChanged);
@@ -312,18 +312,24 @@ class _InfoPageState extends State<InfoPage>
   }
 
   Future<void> _loadBangumiInfo() async {
+    final showSkeleton = _showBangumiInfoSkeleton;
     final loadingStartedAt = DateTime.now();
     try {
-      // Attach metadata without replacing rendered image URLs.
-      await infoController.queryBangumiInfoByID(
-        infoController.bangumiItem.id,
-        type: 'attach',
-      );
+      if (showSkeleton) {
+        // Attach metadata without replacing rendered image URLs.
+        await infoController.queryBangumiInfoByID(
+          infoController.bangumiItem.id,
+          type: 'attach',
+        );
+      } else {
+        await infoController
+            .refreshBangumiInfoByID(infoController.bangumiItem.id);
+      }
     } catch (e) {
       KazumiLogger()
           .e('InfoPage: failed to query bangumi info by ID', error: e);
     } finally {
-      if (mounted) {
+      if (showSkeleton && mounted) {
         await _waitForMinimumBangumiInfoLoadingDuration(loadingStartedAt);
       }
       if (mounted) {
