@@ -88,3 +88,6 @@ android/build/reports/problems/
 
 # agent 临时文件（会话产物，勿提交）
 /tmp/
+
+# DSH 会话目录（handoffs 等运行时产物）
+/.dsh/
