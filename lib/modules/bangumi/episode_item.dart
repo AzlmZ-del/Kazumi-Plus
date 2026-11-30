@@ -40,7 +40,8 @@ class EpisodeInfo {
         name: json['name'] ?? '',
         nameCn: json['name_cn'] ?? '',
         airDate: json['airdate'] ?? '',
-        desc: json['desc'] ?? '',
+        // The mirror names the synopsis `description` and omits `comment`.
+        desc: json['desc'] ?? json['description'] ?? '',
         duration: json['duration'] ?? '',
         durationSeconds: json['duration_seconds'] ?? 0,
         commentCount: json['comment'] ?? 0);

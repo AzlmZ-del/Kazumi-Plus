@@ -303,8 +303,6 @@ class _EpisodeRowState extends State<_EpisodeRow>
     });
   }
 
-  bool get _hasComments => widget.episode.commentCount > 0;
-
   /// Discussions get their own page: dozens of replies inline would stretch the
   /// episode list.
   void _openComments() {
@@ -388,14 +386,12 @@ class _EpisodeRowState extends State<_EpisodeRow>
                             ),
                           ),
                         ],
-                        if (_hasComments) ...[
-                          const SizedBox(height: 4),
-                          _CommentToggle(
-                            count: episode.commentCount,
-                            color: upcoming ? faded : colors.primary,
-                            onTap: _openComments,
-                          ),
-                        ],
+                        const SizedBox(height: 4),
+                        _CommentToggle(
+                          count: episode.commentCount,
+                          color: upcoming ? faded : colors.primary,
+                          onTap: _openComments,
+                        ),
                       ],
                     ),
                   ),
@@ -445,7 +441,10 @@ class _EpisodeRowState extends State<_EpisodeRow>
   }
 }
 
-/// In-row "N discussions" entry; tapping it opens that episode's discussion page.
+/// In-row discussion entry; tapping it opens that episode's discussion page.
+///
+/// [count] is 0 when the transport omits the count (the mirror does), in which
+/// case the label drops the number instead of hiding the entry.
 class _CommentToggle extends StatelessWidget {
   const _CommentToggle({
     required this.count,
@@ -460,9 +459,10 @@ class _CommentToggle extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final label = count > 0 ? '$count 条讨论' : '讨论';
     return Semantics(
       button: true,
-      label: '$count 条讨论',
+      label: label,
       excludeSemantics: true,
       child: InkWell(
         onTap: onTap,
@@ -484,7 +484,7 @@ class _CommentToggle extends StatelessWidget {
               ),
               const SizedBox(width: 4),
               Text(
-                '$count 条讨论',
+                label,
                 style: theme.textTheme.bodySmall?.copyWith(color: color),
               ),
               const SizedBox(width: 2),
