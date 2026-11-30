@@ -6,9 +6,10 @@ import 'package:kazumi/modules/bangumi/episode_item.dart';
 import 'package:kazumi/pages/info/episode_comments_page.dart';
 import 'package:skeletonizer/skeletonizer.dart';
 
-/// 详情页「剧集」页签。
+/// The "episodes" tab of the detail page.
 ///
-/// 按类型分组展示各集，点击一行就地展开单集简介，避免误触播放。
+/// Groups episodes by type and expands a single episode's summary in place, so
+/// tapping a row cannot start playback by accident.
 class InfoEpisodesView extends StatelessWidget {
   const InfoEpisodesView({
     super.key,
@@ -23,7 +24,7 @@ class InfoEpisodesView extends StatelessWidget {
 
   static const double _maxWidth = 950;
 
-  /// 分组顺序固定，未知类型统一落到「其他」。
+  /// Group order is fixed; unknown types all land in "other".
   static const List<String> _groupOrder = ['正片', '特别篇', '主题曲', '其他'];
 
   final List<EpisodeInfo> episodes;
@@ -31,10 +32,10 @@ class InfoEpisodesView extends StatelessWidget {
   final bool hasLoaded;
   final bool hasError;
 
-  /// 所属番剧名，传给单集讨论页做上下文提示。
+  /// The subject title, passed to the episode discussion page as context.
   final String subjectTitle;
 
-  /// 直连模式下未登录时，服务端不会返回 R18 条目的剧集。
+  /// On the direct route an anonymous caller gets no episodes for R18 entries.
   final bool requiresLogin;
 
   final Future<void> Function() onRetry;
@@ -115,7 +116,8 @@ class InfoEpisodesView extends StatelessWidget {
 
                 final groups = _groupEpisodes(episodes);
                 final children = <Widget>[];
-                // 只在最近的一集未来剧集上显示倒计时，逐行标注会盖过标题。
+                // Only the nearest upcoming episode shows a countdown; per-row
+                // labels would outshout the titles.
                 final now = DateTime.now();
                 final nearestUpcoming = _nearestUpcoming(episodes, now);
                 for (final entry in groups.entries) {
@@ -153,7 +155,7 @@ class InfoEpisodesView extends StatelessWidget {
     );
   }
 
-  /// 找最近一集尚未播出的剧集；没有未来剧集时返回 null。
+  /// Finds the nearest not-yet-aired episode; null when nothing is upcoming.
   EpisodeInfo? _nearestUpcoming(List<EpisodeInfo> items, DateTime now) {
     EpisodeInfo? nearest;
     DateTime? nearestDate;
@@ -177,7 +179,7 @@ class InfoEpisodesView extends StatelessWidget {
     for (final list in grouped.values) {
       list.sort((a, b) => a.episode.compareTo(b.episode));
     }
-    // 保持固定顺序，避免接口返回顺序影响分组位置。
+    // Keep the fixed order so response ordering cannot move a group.
     final ordered = <String, List<EpisodeInfo>>{};
     for (final name in _groupOrder) {
       final list = grouped.remove(name);
@@ -233,37 +235,78 @@ class _EpisodeRow extends StatefulWidget {
 
   final EpisodeInfo episode;
 
-  /// 点到单集讨论页时带上所属番剧名。
+  /// Carries the subject title into the episode discussion page.
   final String subjectTitle;
 
-  /// 判定「未播出」用的当前时间，由列表统一传入，避免每行各取一次时钟。
+  /// The clock used to decide "not aired yet", passed in once per list build so
+  /// rows do not each read it.
   final DateTime now;
 
-  /// 仅最近一集未来剧集有值，用于显示「还有 N 天」。
+  /// Set only on the nearest upcoming episode, to render "in N days".
   final int? countdownDays;
 
   @override
   State<_EpisodeRow> createState() => _EpisodeRowState();
 }
 
-class _EpisodeRowState extends State<_EpisodeRow> {
+class _EpisodeRowState extends State<_EpisodeRow>
+    with SingleTickerProviderStateMixin {
+  /// Matches `ExpansionTile`: 200ms with `Curves.easeIn` by default.
+  static const Duration _expandDuration = Duration(milliseconds: 200);
+
+  late final AnimationController _expandController;
+  late final CurvedAnimation _heightFactor;
+
   bool _expanded = false;
 
   String get _metaLine => widget.episode.metaLine();
 
   @override
+  void initState() {
+    super.initState();
+    _expandController = AnimationController(
+      duration: _expandDuration,
+      vsync: this,
+    );
+    _heightFactor = CurvedAnimation(
+      parent: _expandController,
+      curve: Curves.easeIn,
+    );
+  }
+
+  @override
+  void dispose() {
+    _heightFactor.dispose();
+    _expandController.dispose();
+    super.dispose();
+  }
+
+  @override
   void didUpdateWidget(covariant _EpisodeRow oldWidget) {
     super.didUpdateWidget(oldWidget);
-    // 行被复用到另一集时，旧的简介展开状态不能跟过来。
+    // A recycled row must not carry the previous episode's expansion over.
     if (oldWidget.episode.id != widget.episode.id ||
         oldWidget.episode.episode != widget.episode.episode) {
       _expanded = false;
+      _expandController.value = 0;
     }
+  }
+
+  void _toggleExpanded() {
+    setState(() {
+      _expanded = !_expanded;
+      if (_expanded) {
+        _expandController.forward();
+      } else {
+        _expandController.reverse();
+      }
+    });
   }
 
   bool get _hasComments => widget.episode.commentCount > 0;
 
-  /// 讨论单独成页：一集可能有几十条回复，内联展开会把剧集列表撑得很长。
+  /// Discussions get their own page: dozens of replies inline would stretch the
+  /// episode list.
   void _openComments() {
     context.pushNamed(
       '/info/episode/comments',
@@ -294,7 +337,7 @@ class _EpisodeRowState extends State<_EpisodeRow> {
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
       child: InkWell(
-        onTap: hasDesc ? () => setState(() => _expanded = !_expanded) : null,
+        onTap: hasDesc ? _toggleExpanded : null,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
           child: Column(
@@ -308,7 +351,7 @@ class _EpisodeRowState extends State<_EpisodeRow> {
                     child: Text(
                       episode.episodeLabel(),
                       style: theme.textTheme.titleMedium?.copyWith(
-                        // 未播出时集数跟着变淡，靠整行淡化区分。
+                        // An unaired episode fades its number along with the row.
                         color: upcoming ? faded : colors.primary,
                         fontWeight: FontWeight.w700,
                       ),
@@ -357,25 +400,43 @@ class _EpisodeRowState extends State<_EpisodeRow> {
                     ),
                   ),
                   if (hasDesc)
-                    Icon(
-                      _expanded
-                          ? Icons.expand_less_rounded
-                          : Icons.expand_more_rounded,
-                      size: 20,
-                      color: metaColor,
+                    AnimatedRotation(
+                      turns: _expanded ? 0.25 : 0,
+                      duration: MediaQuery.disableAnimationsOf(context)
+                          ? Duration.zero
+                          : _expandDuration,
+                      child: Icon(
+                        Icons.chevron_right_rounded,
+                        size: 20,
+                        color: metaColor,
+                      ),
                     ),
                 ],
               ),
-              if (hasDesc && _expanded) ...[
-                const SizedBox(height: 10),
-                Text(
-                  episode.desc,
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: colors.onSurfaceVariant,
-                    height: 1.5,
+              if (hasDesc)
+                ClipRect(
+                  child: AnimatedBuilder(
+                    animation: _heightFactor,
+                    builder: (context, child) => Align(
+                      alignment: Alignment.topCenter,
+                      heightFactor: _heightFactor.value,
+                      child: child,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const SizedBox(height: 10),
+                        Text(
+                          episode.desc,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: colors.onSurfaceVariant,
+                            height: 1.5,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
-              ],
             ],
           ),
         ),
@@ -384,7 +445,7 @@ class _EpisodeRowState extends State<_EpisodeRow> {
   }
 }
 
-/// 行内的「N 条讨论」入口，点一下打开该集的讨论页。
+/// In-row "N discussions" entry; tapping it opens that episode's discussion page.
 class _CommentToggle extends StatelessWidget {
   const _CommentToggle({
     required this.count,
@@ -411,7 +472,8 @@ class _CommentToggle extends StatelessWidget {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              // 两个图标整体下压 1.5px，让图标与「N 条讨论」文字视觉居中对齐。
+              // Nudge both icons down 1.5px so they sit visually centered against
+              // the "N discussions" label.
               Transform.translate(
                 offset: const Offset(0, 1.5),
                 child: Icon(
