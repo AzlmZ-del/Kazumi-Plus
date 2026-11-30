@@ -1,18 +1,39 @@
 import 'package:flutter/material.dart';
 import 'package:kazumi/bean/appbar/sys_app_bar.dart';
 
+class SettingsBackHandler {
+  Object? _owner;
+  bool Function()? _callback;
+
+  void register(Object owner, bool Function() callback) {
+    _owner = owner;
+    _callback = callback;
+  }
+
+  void unregister(Object owner) {
+    if (identical(_owner, owner)) {
+      _owner = null;
+      _callback = null;
+    }
+  }
+
+  bool tryHandle() => _callback?.call() ?? false;
+}
+
 class SettingsPaneScope extends InheritedWidget {
   const SettingsPaneScope({
     super.key,
     required this.embedded,
     required this.showBackButton,
     required this.onBack,
+    required this.backHandler,
     required super.child,
   });
 
   final bool embedded;
   final bool showBackButton;
   final VoidCallback onBack;
+  final SettingsBackHandler backHandler;
 
   static SettingsPaneScope? of(BuildContext context) {
     return context.dependOnInheritedWidgetOfExactType<SettingsPaneScope>();

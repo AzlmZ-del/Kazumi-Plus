@@ -36,6 +36,7 @@ class _PluginViewPageState extends State<PluginViewPage> {
   final Set<String> _selected = {};
   final Set<String> _updatingNames = {};
   bool _selecting = false;
+  SettingsBackHandler? _settingsBackHandler;
   bool _updatesOnly = false;
   bool _updating = false;
   bool _deleting = false;
@@ -48,7 +49,24 @@ class _PluginViewPageState extends State<PluginViewPage> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final handler = SettingsPaneScope.of(context)?.backHandler;
+    if (identical(handler, _settingsBackHandler)) return;
+    _settingsBackHandler?.unregister(this);
+    _settingsBackHandler = handler;
+    _settingsBackHandler?.register(this, _handleBack);
+  }
+
+  bool _handleBack() {
+    if (!_selecting) return false;
+    _leaveSelection();
+    return true;
+  }
+
+  @override
   void dispose() {
+    _settingsBackHandler?.unregister(this);
     _search.dispose();
     super.dispose();
   }
