@@ -139,22 +139,43 @@ void main() {
                 ),
               ),
             );
-            final expectedRequests = status == 401 && mode != 'mirror' ? 2 : 1;
-            expect(adapter.urls, hasLength(expectedRequests));
-            for (var index = 0; index < adapter.urls.length; index++) {
-              final authenticated = mode != 'mirror' && index == 0;
+            if (mode == 'mirror') {
+              // Mirror first, then the same path on the official host over ECH.
+              // A 401 there still retries anonymously, so it costs one more hop.
+              expect(adapter.urls, hasLength(status == 401 ? 3 : 2));
               expect(
-                Uri.parse(adapter.urls[index]).host,
-                mode == 'mirror' ? 'api.kazumi.fyi' : 'next.bgm.tv',
+                Uri.parse(adapter.urls.first).host,
+                'api.kazumi.fyi',
               );
-              expect(
-                adapter.extras[index][echExtra.keys.single],
-                authenticated || mode == 'ech' ? true : isNull,
-              );
-              expect(
-                adapter.headers[index]['Authorization'],
-                authenticated ? 'Bearer tok' : isNull,
-              );
+              expect(adapter.headers.first['Authorization'], isNull);
+              expect(adapter.headers.first['X-Signature'], isNotEmpty);
+              expect(adapter.extras.first[echExtra.keys.single], isNull);
+              for (var index = 1; index < adapter.urls.length; index++) {
+                expect(Uri.parse(adapter.urls[index]).host, 'next.bgm.tv');
+                expect(adapter.extras[index][echExtra.keys.single], isTrue);
+                expect(
+                  adapter.headers[index]['Authorization'],
+                  index == 1 ? 'Bearer tok' : isNull,
+                );
+              }
+            } else {
+              final expectedRequests = status == 401 ? 2 : 1;
+              expect(adapter.urls, hasLength(expectedRequests));
+              for (var index = 0; index < adapter.urls.length; index++) {
+                final authenticated = index == 0;
+                expect(
+                  Uri.parse(adapter.urls[index]).host,
+                  'next.bgm.tv',
+                );
+                expect(
+                  adapter.extras[index][echExtra.keys.single],
+                  authenticated || mode == 'ech' ? true : isNull,
+                );
+                expect(
+                  adapter.headers[index]['Authorization'],
+                  authenticated ? 'Bearer tok' : isNull,
+                );
+              }
             }
             expect(GStorage.getSetting(SettingsKeys.bangumiAcceleration), mode);
           },

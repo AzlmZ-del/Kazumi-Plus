@@ -16,6 +16,12 @@ class BangumiClient {
 
   static final BangumiClient instance = BangumiClient._();
 
+  /// Forces a request onto the official host over ECH, bypassing mirror routing.
+  /// Mirrors forward without credentials, so R18-scoped data (comments among
+  /// them) answers with an upstream error there while the official API serves
+  /// it to authorized callers.
+  static const forceOfficialEchKey = 'bangumiForceOfficialEch';
+
   Future<dynamic> get(
     String url, {
     Map<String, dynamic>? queryParameters,
@@ -75,10 +81,14 @@ class BangumiClient {
     Map<String, dynamic>? extra,
   }) async {
     final uri = Uri.parse(url);
-    final route = _route(uri, requiresAuth);
+    final forceOfficialEch = extra?[forceOfficialEchKey] == true;
+    final route = forceOfficialEch
+        ? BangumiAcceleration.ech
+        : _route(uri, requiresAuth);
     // Caller metadata must not override the resolved transport.
     final requestExtra = <String, dynamic>{...?extra}
-      ..removeWhere((key, _) => echExtra.containsKey(key));
+      ..removeWhere((key, _) => echExtra.containsKey(key))
+      ..remove(forceOfficialEchKey);
     if (route == BangumiAcceleration.ech) requestExtra.addAll(echExtra);
     try {
       final dio = DioFactory.bangumiDio;

@@ -591,13 +591,67 @@ class BangumiApi {
     return CharacterCommentResponse.fromJson(jsonData);
   }
 
-  static Future<dynamic> _getComments(String url) => _requestWithAuthFallback(
-    (anonymous) => _client.get(
+  /// Fetches a comment page, falling back to the official host over ECH when
+  /// the mirror cannot serve it.
+  ///
+  /// The mirror forwards `/p1/.../comments` without credentials, so subjects
+  /// that require authentication (R18 among them) come back as an upstream
+  /// error there. Retrying the same path on the official host with the saved
+  /// token recovers them; an anonymous retry covers the rest, so a rejected
+  /// token still degrades instead of failing the page.
+  static Future<dynamic> _getComments(String url) async {
+    if (BangumiAcceleration.current != BangumiAcceleration.mirror) {
+      return _requestWithAuthFallback(
+        (anonymous) => _client.get(
+          url,
+          anonymous: anonymous,
+          requiresAuth: !anonymous,
+        ),
+      );
+    }
+    try {
+      return await _client.get(url);
+    } on NetworkException catch (e) {
+      if (!_isRetryableOnOfficialHost(e)) rethrow;
+      KazumiLogger().w(
+        'Network: comments failed on the mirror '
+        '(${e.statusCode ?? e.type.name}), retrying on the official host',
+      );
+    }
+    // `_requestWithAuthFallback` short-circuits to anonymous on the mirror, so
+    // the official retry has to attach the token itself: NSFW comments answer
+    // 404 anonymously and only 200 to an authorized caller.
+    Future<dynamic> request(bool anonymous) => _client.get(
       url,
       anonymous: anonymous,
       requiresAuth: !anonymous,
-    ),
-  );
+      extra: const {BangumiClient.forceOfficialEchKey: true},
+    );
+    try {
+      return await request(false);
+    } on NetworkException catch (e) {
+      if (e.statusCode != 401) rethrow;
+      KazumiLogger().w('Network: auth rejected, retrying anonymously');
+      return request(true);
+    }
+  }
+
+  /// Only failures the official host can plausibly answer differently.
+  /// A cancel or a parse error would repeat on the retry as well.
+  static bool _isRetryableOnOfficialHost(NetworkException e) {
+    if (e.statusCode != null) return true;
+    return switch (e.type) {
+      NetworkExceptionType.connectionError ||
+      NetworkExceptionType.connectionTimeout ||
+      NetworkExceptionType.receiveTimeout ||
+      NetworkExceptionType.sendTimeout ||
+      NetworkExceptionType.unknown => true,
+      NetworkExceptionType.badCertificate ||
+      NetworkExceptionType.cancel ||
+      NetworkExceptionType.parseError ||
+      NetworkExceptionType.badResponse => false,
+    };
+  }
 
   static Future<StaffResponse> getBangumiStaffByID(int id) async {
     final jsonData = await _client.get(
