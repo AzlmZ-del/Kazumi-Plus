@@ -804,7 +804,7 @@ class BangumiApi {
   static Future<bool> updateBangumiById(
     int id,
     Map<String, dynamic> data, {
-    bool propagateUnauthorized = false,
+    bool propagateNetworkErrors = false,
     String? accessToken,
   }) async {
     await _writeRateLimiter.acquire();
@@ -821,7 +821,7 @@ class BangumiApi {
       KazumiLogger().d('Update to Bangumi: Id: $id');
       return true;
     } on NetworkException catch (e) {
-      if (propagateUnauthorized && e.statusCode == 401) rethrow;
+      if (propagateNetworkErrors) rethrow;
       String str;
       switch (e.statusCode) {
         case 400:
@@ -847,7 +847,7 @@ class BangumiApi {
   static Future<bool> updateBangumiByType(
     int id,
     int localType, {
-    bool propagateUnauthorized = false,
+    bool propagateNetworkErrors = false,
     String? accessToken,
   }) async {
     final type = CollectType.fromValue(localType).toBangumiCollectionType();
@@ -857,7 +857,7 @@ class BangumiApi {
     return updateBangumiById(
       id,
       {'type': type.value},
-      propagateUnauthorized: propagateUnauthorized,
+      propagateNetworkErrors: propagateNetworkErrors,
       accessToken: accessToken,
     );
   }

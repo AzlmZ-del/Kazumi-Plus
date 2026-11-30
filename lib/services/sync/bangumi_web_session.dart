@@ -10,13 +10,17 @@ import 'package:kazumi/services/storage/storage.dart';
 
 part 'bangumi_web_collections.dart';
 
-/// bgm.tv 网页会话（用于「删除收藏」这类 OpenAPI 没有提供的能力）。
+/// bgm.tv web session, for capabilities the OpenAPI does not expose such as
+/// removing a collection.
 ///
-/// OpenAPI v0 没有删除收藏的接口，只有网页端 `/subject/<id>/remove?gh=<hash>`
-/// 可用。网页端不认 Access Token，只认登录后的 `chii_auth` cookie，所以这里
-/// 用邮箱 + 密码 + 官方验证码走一遍网页登录，拿到 cookie 后自行保存。
+/// OpenAPI v0 has no endpoint for removing a collection; only the web page
+/// `/subject/<id>/remove?gh=<hash>` works. The web side ignores the Access
+/// Token and only honours the `chii_auth` cookie from a signed-in session, so
+/// this class walks the email + password + official captcha web login once and
+/// keeps the resulting cookie.
 ///
-/// 登录必须直连：镜像站点不提供登录，加密 SNI（ECH）通道也不保证能过。
+/// The login must go direct: mirror sites do not serve login, and encrypted SNI
+/// (ECH) tunnels are not guaranteed to pass either.
 class BangumiWebSession {
   BangumiWebSession({Dio? dio})
     : _dio =
@@ -24,7 +28,8 @@ class BangumiWebSession {
           Dio(
             BaseOptions(
               baseUrl: _origin,
-              // 删除接口靠 302 的 Location 判结果，必须自己接管跳转。
+              // The delete endpoint reports its outcome through the 302
+              // Location, so redirects must be handled here.
               followRedirects: false,
               validateStatus: (_) => true,
               responseType: ResponseType.plain,
@@ -34,10 +39,11 @@ class BangumiWebSession {
 
   static const String _origin = 'https://bgm.tv';
 
-  /// 收藏表单写入链路的超时，避免异常时长时间挂起。
+  /// Timeout for the collection form write path so a stall cannot hang for long.
   static const Duration _writeTimeout = Duration(seconds: 15);
 
-  /// 写入链路统一选项：禁止自动跳转（避免凭据随 Location 泄漏）、设超时。
+  /// Shared write-path options: no automatic redirects (so credentials cannot
+  /// leak through Location) and a timeout.
   Options _writeOptions(
     String referer, {
     Map<String, String> extra = const {},
@@ -50,24 +56,27 @@ class BangumiWebSession {
     );
   }
 
-  /// 网页登录必须装成浏览器，否则站点可能下发不同页面。
+  /// The web login must look like a browser, otherwise the site may serve a
+  /// different page.
   static const String _browserUserAgent =
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36';
 
-  /// 登录态判据：条目页里 `CHOBITS_UID` 是当前登录用户 id，0 表示未登录。
+  /// Login check: `CHOBITS_UID` on a subject page is the signed-in user id, 0
+  /// means signed out.
   ///
-  /// 站点把它写在一条合并声明里，形如
-  /// 形如 `var SHOW_ROBOT = '0', CHOBITS_UID = 808296, CHOBITS_USERNAME = '808296', ...`
-  /// —— `var` 只修饰第一个变量，所以匹配时**不能带 `var` 前缀**，否则永远匹配不到。
+  /// The site writes it inside one combined declaration, such as
+  /// `var SHOW_ROBOT = '0', CHOBITS_UID = 808296, CHOBITS_USERNAME = '808296', ...`
+  /// — `var` qualifies only the first variable, so the match **must not include
+  /// a `var` prefix** or it never matches.
   static final RegExp _chobitsUidPattern = RegExp(r'CHOBITS_UID\s*=\s*(\d+)');
 
   final Dio _dio;
 
-  /// 本次运行期间的会话 cookie（chii_sid / chii_sec / chii_sec_id）。
+  /// Session cookies for this run (chii_sid / chii_sec / chii_sec_id).
   final Map<String, String> _cookies = <String, String>{};
 
-  /// 已登录用户的 UID，0 表示未登录。
+  /// UID of the signed-in user; 0 means signed out.
   int _uid = 0;
 
   int get uid => _uid;
@@ -81,7 +90,7 @@ class BangumiWebSession {
     return merged.entries.map((e) => '${e.key}=${e.value}').join('; ');
   }
 
-  /// 组装请求头；没有 cookie 时不要发空的 `Cookie:`。
+  /// Builds request headers; no empty `Cookie:` header is sent without cookies.
   Map<String, String> _headers([Map<String, String> extra = const {}]) {
     final cookie = _cookieHeader;
     return {if (cookie.isNotEmpty) 'Cookie': cookie, ...extra};
@@ -95,13 +104,14 @@ class BangumiWebSession {
     }
   }
 
-  /// 本地是否保存过登录 cookie（不代表仍然有效）。
+  /// Whether a login cookie is stored locally (it may no longer be valid).
   bool get hasStoredCookie => _storedAuth.isNotEmpty;
 
-  /// 上次成功取到的昵称，空字符串表示没记录过。
+  /// Nickname from the last successful fetch; empty means never recorded.
   ///
-  /// 昵称不在登录链路里，要拿 Access Token 单独请求 `/v0/me`；
-  /// 缓存一份到本地，进页面首帧就能显示「昵称 · UID」，不会先闪一下「已登录」。
+  /// The nickname is not part of the login flow and needs a separate `/v0/me`
+  /// request with the Access Token; caching it locally lets the first frame show
+  /// "nickname · UID" instead of flashing "signed in" first.
   String get savedNickname {
     try {
       return GStorage.getSetting(SettingsKeys.bangumiWebNickname).trim();
@@ -110,7 +120,7 @@ class BangumiWebSession {
     }
   }
 
-  /// 记住昵称，供下次进页面直接显示。
+  /// Stores the nickname so the next page visit can show it immediately.
   Future<void> saveNickname(String nickname) async {
     final value = nickname.trim();
     if (value.isEmpty) {
@@ -123,7 +133,7 @@ class BangumiWebSession {
     }
   }
 
-  /// 上次成功登录时记住的账号（用于回填输入框）。
+  /// Account remembered from the last successful login (prefills the input).
   String get savedEmail {
     try {
       return GStorage.getSetting(SettingsKeys.bangumiWebEmail);
@@ -132,7 +142,7 @@ class BangumiWebSession {
     }
   }
 
-  /// 上次成功登录时记住的密码（用于回填输入框）。
+  /// Password remembered from the last successful login (prefills the input).
   String get savedPassword {
     try {
       return GStorage.getSetting(SettingsKeys.bangumiWebPassword);
@@ -141,9 +151,11 @@ class BangumiWebSession {
     }
   }
 
-  /// 上次成功登录拿到 cookie 的时间（毫秒时间戳），0 表示没记录过。
+  /// Time the last successful login obtained the cookie (epoch millis); 0 means
+  /// never recorded.
   ///
-  /// 老版本登录的账号没有这个值，卡片上就不显示时间。
+  /// Accounts signed in by older versions have no such value, so the card shows
+  /// no time for them.
   int get savedLoginAt {
     try {
       return GStorage.getSetting(SettingsKeys.bangumiWebLoginAt);
@@ -152,7 +164,7 @@ class BangumiWebSession {
     }
   }
 
-  /// 记住账号密码，下次打开卡片直接回填。
+  /// Remembers the account and password so the next card open prefills them.
   Future<void> _rememberCredentials(String email, String password) async {
     try {
       await GStorage.putSetting(SettingsKeys.bangumiWebEmail, email);
@@ -168,8 +180,9 @@ class BangumiWebSession {
       return;
     }
     for (final entry in raw) {
-      // 一条 set-cookie 可能塞了多个 cookie，按逗号切要小心 Expires 里的逗号，
-      // 这里只处理属性段之前的主体。
+      // One set-cookie entry may carry several cookies, and splitting on commas
+      // trips over the comma in Expires, so only the body before the attributes
+      // is handled here.
       final body = entry.split(';').first.trim();
       final eq = body.indexOf('=');
       if (eq <= 0) {
@@ -184,9 +197,10 @@ class BangumiWebSession {
     }
   }
 
-  /// 抓一张验证码，同时把会话 cookie 与 formhash 一起带出来。
+  /// Fetches a captcha together with the session cookies and the formhash.
   ///
-  /// 验证码与登录必须使用同一条 cookie 会话，因此要在一次调用里连抓两次。
+  /// The captcha and the login must share one cookie session, so both requests
+  /// happen in a single call.
   Future<BangumiWebCaptcha> fetchCaptcha() async {
     _cookies.clear();
     KazumiLogger().i('BangumiWeb: fetching captcha');
@@ -220,7 +234,7 @@ class BangumiWebSession {
     return BangumiWebCaptcha(image: image, formhash: formhash);
   }
 
-  /// 提交登录。成功时把 `chii_auth` 落盘并记录 uid。
+  /// Submits the login. On success `chii_auth` is persisted and the uid recorded.
   Future<void> login({
     required String email,
     required String password,
@@ -239,14 +253,14 @@ class BangumiWebSession {
         'formhash': formhash,
         'email': email,
         'password': password,
-        // 站点表单里输入框 id 是 captcha，但真正提交的字段名是
-        // captcha_challenge_field；写成 captcha 会被静默忽略，
-        // 返回原登录页且没有任何报错文案，登录必然失败。
+        // The input id in the site form is captcha, but the submitted field is
+        // captcha_challenge_field; sending captcha is silently ignored and
+        // returns the login page with no error text, so the login always fails.
         'captcha_challenge_field': captcha,
-        // 还必须带上提交按钮自身的 name/value。缺了它站点会把
-        // /FollowTheRabbit 当成普通页面渲染，直接返回一张登录页（HTTP 200、
-        // 没有 <p class="text">），同样静默失败 —— 实测少了这一个字段，
-        // 连「验证码错误」的提示都不会出现。
+        // The submit button's own name/value must be included too. Without it
+        // the site renders /FollowTheRabbit as an ordinary page and returns a
+        // login page (HTTP 200, no <p class="text">), failing just as silently —
+        // measured: dropping this field suppresses even the wrong-captcha text.
         'loginsubmit': '登录',
       },
       options: Options(
@@ -286,9 +300,11 @@ class BangumiWebSession {
       throw const BangumiWebLoginException('登录态校验失败，请重试');
     }
     KazumiLogger().i('BangumiWeb: login success. uid=$_uid', forceLog: true);
-    // 刚登录成功 = 刚校验过，顺手把缓存写满，进页面就不用再请求一次。
+    // A fresh login has just been validated, so fill the cache and save the
+    // request made when the page opens.
     await _saveValidation(true);
-    // 记下拿到 cookie 的时间，仅用于卡片上显示「已登录 · 2026-10-25 23:49」。
+    // Record when the cookie was obtained; only used to show the signed-in time
+    // on the card.
     await GStorage.putSetting(
       SettingsKeys.bangumiWebLoginAt,
       DateTime.now().millisecondsSinceEpoch,
@@ -296,7 +312,7 @@ class BangumiWebSession {
     await _rememberCredentials(email, password);
   }
 
-  /// 日志里不写完整邮箱。
+  /// Never log the full email address.
   static String _maskEmail(String email) {
     final at = email.indexOf('@');
     if (at <= 1) {
@@ -305,9 +321,10 @@ class BangumiWebSession {
     return '${email.substring(0, 2)}***${email.substring(at)}';
   }
 
-  /// 把 `set-cookie` 原始条目脱敏成「第几条 / 含哪些 cookie 名」。
+  /// Reduces raw `set-cookie` entries to "index / cookie names they contain".
   ///
-  /// 只打印 cookie 名与段数，绝不打印值，避免把 `chii_auth` 这类凭证写进日志。
+  /// Only names and counts are printed, never values, so credentials such as
+  /// `chii_auth` stay out of the log.
   static String _describeSetCookie(Response<dynamic> response) {
     final raw = response.headers.map['set-cookie'];
     if (raw == null || raw.isEmpty) {
@@ -317,8 +334,8 @@ class BangumiWebSession {
     for (var i = 0; i < raw.length; i++) {
       final entry = raw[i];
       final names = <String>[];
-      // 按「, xxx=」的形式切分合并的多个 cookie；Expires 里的逗号后面不跟
-      // `name=` 形态，因此不会被误切。
+      // Splits merged cookies on the ", xxx=" form; the comma inside Expires is
+      // not followed by a `name=` shape, so it is never split there.
       for (final piece in entry.split(RegExp(r',\s*(?=[^;,\s]+=)'))) {
         final body = piece.split(';').first.trim();
         final eq = body.indexOf('=');
@@ -331,7 +348,8 @@ class BangumiWebSession {
     return parts.join(' ');
   }
 
-  /// 失败页正文开头，压成一行短摘要，供比对站点返回的真实提示。
+  /// Compresses the start of a failure page into one short line, for comparing
+  /// against the real site message.
   static String _bodyHead(String html) {
     final text = html
         .replaceAll(RegExp(r'<script[\s\S]*?</script>'), ' ')
@@ -342,9 +360,11 @@ class BangumiWebSession {
     return text.length <= 120 ? text : '${text.substring(0, 120)}…';
   }
 
-  /// 校验本地 cookie 是否仍有效（用轻量条目页读 CHOBITS_UID）。
+  /// Checks whether the stored cookie is still valid (reads CHOBITS_UID from a
+  /// lightweight subject page).
   ///
-  /// 校验结果会连同时间戳一起落盘，供 [cachedValidation] 在缓存窗口内复用。
+  /// The result is persisted with a timestamp so [cachedValidation] can reuse it
+  /// within the cache window.
   Future<bool> validate() async {
     if (!hasStoredCookie) {
       _uid = 0;
@@ -356,11 +376,12 @@ class BangumiWebSession {
     return ok;
   }
 
-  /// App 启动时预热一次登录状态。
+  /// Warms up the login state once at app start.
   ///
-  /// 判据和进设置页时完全一致：缓存窗口内直接沿用上次结论，过期才真发一次
-  /// `/subject/1`。窗口长度就是「网页登录」卡片里那个检测间隔滑块。
-  /// 没有存过 cookie（从没登录 / 已退出）时直接返回，不发请求。
+  /// The rule matches the settings page: reuse the previous result inside the
+  /// cache window and only issue a real `/subject/1` request once it expires. The
+  /// window length is the check-interval slider on the web login card. With no
+  /// stored cookie (never signed in / signed out) it returns without a request.
   Future<void> warmUpOnStartup() async {
     if (!hasStoredCookie) {
       return;
@@ -376,7 +397,7 @@ class BangumiWebSession {
     }
   }
 
-  /// 检测登录状态的间隔（小时），默认 6，范围 1~24。
+  /// Login check interval in hours; default 6, range 1~24.
   int get _cacheHours {
     try {
       final v = GStorage.getSetting(
@@ -388,10 +409,11 @@ class BangumiWebSession {
     }
   }
 
-  /// 上一次校验的缓存结论。
+  /// Cached outcome of the last validation.
   ///
-  /// 返回 null 表示「没有可用缓存」——从没校验过、或者已经超过检测间隔，
-  /// 这时调用方应该真正发一次请求。缓存只省掉进页面时那次 `/subject/1`。
+  /// null means "no usable cache" — never validated, or past the check interval —
+  /// and the caller should issue a real request. The cache only saves the
+  /// `/subject/1` request made when the page opens.
   bool? get cachedValidation {
     try {
       final at = GStorage.getSetting(SettingsKeys.bangumiWebValidatedAt);
@@ -404,7 +426,8 @@ class BangumiWebSession {
       }
       final ok = GStorage.getSetting(SettingsKeys.bangumiWebValidatedOk);
       if (ok) {
-        // 命中缓存也要把 UID 补回来，副标题才不会退化成「已登录」。
+        // Restore the UID even on a cache hit so the subtitle does not fall back
+        // to a generic signed-in label.
         final cachedUid = GStorage.getSetting(SettingsKeys.bangumiWebUid);
         if (cachedUid > 0) {
           _uid = cachedUid;
@@ -416,7 +439,7 @@ class BangumiWebSession {
     }
   }
 
-  /// 把这次校验的结论与时间一起写盘。
+  /// Persists this validation outcome together with its timestamp.
   Future<void> _saveValidation(bool ok) async {
     try {
       await GStorage.putSetting(
@@ -430,7 +453,7 @@ class BangumiWebSession {
     }
   }
 
-  /// 让缓存立刻作废（退出登录、改密码后调用）。
+  /// Invalidates the cache immediately (called after logout or a password change).
   Future<void> invalidateValidationCache() async {
     try {
       await GStorage.putSetting(SettingsKeys.bangumiWebValidatedAt, 0);
@@ -439,17 +462,20 @@ class BangumiWebSession {
     }
   }
 
-  /// 从备份恢复凭据后调用：丢掉内存里的登录态，让界面按新 cookie 重读。
+  /// Called after credentials are restored from a backup: drops the in-memory
+  /// login state so the UI re-reads the new cookie.
   ///
-  /// 与 [logout] 不同，这里**不写存储**——存储刚被恢复流程覆盖过，再写会把
-  /// 刚恢复的 cookie 抹掉。只清 [uid] 这类进程内缓存。
+  /// Unlike [logout] this **does not write storage** — the restore flow just
+  /// overwrote it, and writing again would wipe the restored cookie. Only
+  /// in-process caches such as [uid] are cleared.
   void reloadAfterRestore() {
     _cookies.clear();
     _uid = 0;
   }
 
   Future<bool> _refreshUid() async {
-    // /subject/1 页面约 57 KB，比首页小得多，够用来读 CHOBITS_UID。
+    // /subject/1 is about 57 KB, far smaller than the home page, and enough to
+    // read CHOBITS_UID.
     final response = await _dio.get<String>(
       '/subject/1',
       options: Options(headers: _headers()),
@@ -464,23 +490,29 @@ class BangumiWebSession {
     _cookies.clear();
     _uid = 0;
     await GStorage.putSetting(SettingsKeys.bangumiWebCookie, '');
-    // 时间戳跟着登录态一起清掉，避免下次登录前还显示上一次的时间。
+    // Clear the timestamp with the login state so the previous time is not
+    // shown before the next login.
     await GStorage.putSetting(SettingsKeys.bangumiWebLoginAt, 0);
-    // 昵称也跟着清，否则下次进页面会先显示上一个账号的昵称。
+    // Clear the nickname too, otherwise the next page visit briefly shows the
+    // previous account's nickname.
     await GStorage.putSetting(SettingsKeys.bangumiWebNickname, '');
-    // 记住的账号密码同样清掉：用户点「退出登录」就是要彻底退干净，
-    // 输入框里留着上一次的邮箱密码等于没退（2026-10-28 用户要求）。
+    // Clear the remembered account and password as well: signing out is meant to
+    // clear everything, and keeping the previous email and password in the inputs
+    // is not signing out (user request, 2026-10-28).
     await GStorage.putSetting(SettingsKeys.bangumiWebEmail, '');
     await GStorage.putSetting(SettingsKeys.bangumiWebPassword, '');
-    // 缓存也跟着作废，否则退出登录后再进页面会先闪一下「已登录」。
+    // Invalidate the cache too, otherwise reopening the page after signing out
+    // flashes the signed-in state first.
     await invalidateValidationCache();
   }
 
-  /// 检测到 cookie 已失效时调用：清掉本地这份过期 cookie。
+  /// Called when the cookie is detected as expired: clears this stale local
+  /// cookie.
   ///
-  /// 与 [logout] 的区别是**只清登录态**：记住的账号密码、检测间隔都保留，
-  /// 用户重新登录时输入框还是回填好的。时间戳/昵称/UID 一并清掉，
-  /// 免得界面上还挂着上一次登录的痕迹。
+  /// Unlike [logout] this **clears only the login state**: the remembered account
+  /// and password and the check interval are kept, so the inputs are still
+  /// prefilled on the next login. Timestamp, nickname and UID are cleared as well
+  /// so no trace of the previous login lingers in the UI.
   Future<void> clearInvalidCookie() async {
     _cookies.clear();
     _uid = 0;
@@ -490,12 +522,13 @@ class BangumiWebSession {
     await invalidateValidationCache();
   }
 
-  /// 删除一条 Bangumi 收藏。
+  /// Removes one Bangumi collection.
   ///
-  /// 判据来自实测：删除请求一律返回 302，只能靠 Location 分辨结果。
-  /// - Location 为空  → 真的删掉了
-  /// - Location `/`   → 本来就没收藏
-  /// - Location `/subject/<id>` → 删除失败（gh 失效或登录失效）
+  /// The rule comes from measurement: delete requests always return 302, so only
+  /// Location distinguishes the outcome.
+  /// - Empty Location → actually removed
+  /// - Location `/` → was not collected in the first place
+  /// - Location `/subject/<id>` → delete failed (stale gh or expired login)
   Future<BangumiWebDeleteResult> deleteCollection(int subjectId) async {
     if (!hasStoredCookie) {
       KazumiLogger().w('BangumiWeb: delete aborted, no stored cookie');
@@ -525,7 +558,8 @@ class BangumiWebSession {
       RegExp(r"eraseSubjectCollect\(\s*\d+\s*,\s*'([a-fA-F0-9]+)'"),
     );
     if (gh.isEmpty) {
-      // 页面里没有 delete 表单，说明这条压根没收藏在 Bangumi。
+      // No delete form on the page means the item is not collected on Bangumi at
+      // all.
       KazumiLogger().i(
         'BangumiWeb: delete skipped, not collected on bangumi. '
         'subject=$subjectId uid=$_uid',
@@ -558,7 +592,7 @@ class BangumiWebSession {
     return BangumiWebDeleteResult.failed;
   }
 
-  /// Verify the web login by reading a unique positive CHOBITS_UID from a
+  /// Verify the web login by reading consistent positive CHOBITS_UID declarations from a
   /// same-origin, non-redirected 200 page with a stable credential.
   Future<int> verifyCollectionUid() async {
     if (!hasStoredCookie) {
@@ -578,28 +612,34 @@ class BangumiWebSession {
     return uid;
   }
 
-  /// Read exactly one positive CHOBITS_UID from a same-origin 200 page.
+  /// Read consistent positive CHOBITS_UID declarations from a same-origin 200 page.
   int _readStrictUid(Response<String> response) {
     if (response.statusCode != 200 || response.data == null) {
-      throw BangumiWebCollectionException(
-        '网页校验失败：HTTP ${response.statusCode}',
-      );
+      throw BangumiWebCollectionException('网页校验失败：HTTP ${response.statusCode}');
     }
     if (_hasRedirect(response) || response.realUri.origin != _origin) {
       throw const BangumiWebCollectionException('网页校验被重定向');
     }
     final root = parse(response.data!);
-    if (_isLoginPage(root)) throw const BangumiWebCollectionException('请重新登录 Bangumi');
-    final uids = <int>[];
-    for (final script in root.querySelectorAll('script')) {
-      for (final match in _chobitsUidPattern.allMatches(script.text)) {
-        uids.add(int.tryParse(match.group(1)!) ?? 0);
-      }
+    if (_isLoginPage(root))
+      throw const BangumiWebCollectionException('请重新登录 Bangumi');
+    final uid = _consistentUid(_uidDeclarations(root));
+    if (uid == null) {
+      throw const BangumiWebCollectionException('网页登录标识缺失、无效或不一致');
     }
-    if (uids.length != 1 || uids.single <= 0) {
-      throw const BangumiWebCollectionException('网页登录标识缺失或重复');
-    }
-    return uids.single;
+    return uid;
+  }
+
+  static List<int> _uidDeclarations(html_dom.Document root) => [
+    for (final script in root.querySelectorAll('script'))
+      for (final match in _chobitsUidPattern.allMatches(script.text))
+        int.tryParse(match.group(1)!) ?? 0,
+  ];
+
+  static int? _consistentUid(List<int> uids) {
+    if (uids.isEmpty || uids.first <= 0) return null;
+    final expected = uids.first;
+    return uids.every((uid) => uid == expected) ? expected : null;
   }
 
   bool _hasRedirect(Response<dynamic> response) {
@@ -609,12 +649,13 @@ class BangumiWebSession {
 
   /// Same-origin GET for list pages: no redirects, with timeout, credential lock.
   Future<({Response<String> response, bool credentialStable})>
-      _fetchCollectionPage(
+  _fetchCollectionPage(
     String path, {
     required String storedAuthSnapshot,
     Map<String, String> query = const {},
   }) async {
-    if (_storedAuth != storedAuthSnapshot) throw const BangumiWebCollectionException('网页凭据已更改');
+    if (_storedAuth != storedAuthSnapshot)
+      throw const BangumiWebCollectionException('网页凭据已更改');
     final response = await _dio.get<String>(
       path,
       queryParameters: query.isEmpty ? null : query,
@@ -640,12 +681,11 @@ class BangumiWebSession {
   Future<List<BangumiCollection>> readCollections({
     required int expectedUid,
     void Function(String, int, int)? onProgress,
-  }) =>
-      _readWebCollections(
-        this,
-        expectedUid: expectedUid,
-        onProgress: onProgress,
-      );
+  }) => _readWebCollections(
+    this,
+    expectedUid: expectedUid,
+    onProgress: onProgress,
+  );
 
   /// Fallback write path through the web interest form.
   /// Only a same-origin form with a verified UID and reliable fields is written;
@@ -673,34 +713,20 @@ class BangumiWebSession {
       KazumiLogger().w('BangumiWeb: update status aborted, no stored cookie');
       return false;
     }
-    // 写入前锁定凭据：只比较持久 cookie，不做同一瞬间的自比较。
+    // Keep the persisted credential stable across the form read and write.
     final storedAuthSnapshot = _storedAuth;
-
-    final page = await _dio.get<String>(
-      '/subject/$subjectId',
-      options: _writeOptions('$_origin/subject/$subjectId'),
+    final form = await _loadInterestForm(
+      subjectId,
+      expectedUid: expectedUid,
+      storedAuthSnapshot: storedAuthSnapshot,
     );
-    _absorbCookies(page);
-    if (_storedAuth != storedAuthSnapshot) return false;
-    final form = _findInterestForm(page, subjectId, expectedUid);
-    if (form == null) {
-      KazumiLogger().w(
-        'BangumiWeb: update status aborted, no trusted interest form. '
-        'subject=$subjectId',
-      );
-      return false;
-    }
 
     final action = _interestAction(form, subjectId);
     if (action == null) return false;
 
     final fields = _serializeInterestForm(form, interest);
     if (fields == null) {
-      KazumiLogger().w(
-        'BangumiWeb: update status aborted, unsupported form controls. '
-        'subject=$subjectId',
-      );
-      return false;
+      throw const BangumiWebCollectionException('网页收藏表单包含无法保留的字段，未提交修改');
     }
 
     final current = _currentInterest(form) ?? 0;
@@ -740,45 +766,97 @@ class BangumiWebSession {
     _absorbCookies(response);
     final status = response.statusCode ?? 0;
     // A 302 is normal on success; the following same-origin GET is the proof.
-    if (status < 200 ||
-        status >= 400 ||
-        _storedAuth != storedAuthSnapshot) {
-      return false;
+    if (_storedAuth != storedAuthSnapshot) {
+      throw const BangumiWebCollectionException('网页凭据已更改，未确认收藏修改');
+    }
+    if (status < 200 || status >= 400) {
+      throw BangumiWebCollectionException('网页收藏提交失败：HTTP $status');
     }
 
     final confirmed = await _confirmCollectionStatus(
       subjectId,
       expectedUid: expectedUid,
       interest: interest,
+      storedAuthSnapshot: storedAuthSnapshot,
     );
     return _storedAuth == storedAuthSnapshot && confirmed;
   }
 
-  /// 回读同一条目页：必须同源、UID 一致且当前已选 interest 等于目标。
+  Future<html_dom.Element> _loadInterestForm(
+    int subjectId, {
+    required int expectedUid,
+    required String storedAuthSnapshot,
+  }) async {
+    if (_storedAuth != storedAuthSnapshot) {
+      throw const BangumiWebCollectionException('网页凭据已更改');
+    }
+    final page = await _dio.get<String>(
+      '/subject/$subjectId',
+      options: _writeOptions('$_origin/subject/$subjectId'),
+    );
+    _absorbCookies(page);
+    if (_storedAuth != storedAuthSnapshot) {
+      throw const BangumiWebCollectionException('网页凭据已更改');
+    }
+    if (page.realUri.path != '/subject/$subjectId' ||
+        _readStrictUid(page) != expectedUid) {
+      throw const BangumiWebCollectionException('条目页账号或地址不匹配');
+    }
+    final inlineForm = _findInterestForm(page, subjectId, expectedUid);
+    if (inlineForm != null) return inlineForm;
+
+    // Bangumi opens its collection editor in a separate same-origin iframe.
+    final root = parse(page.data!);
+    final hasDialogLink = root.querySelectorAll('a[href]').any((link) {
+      final uri = Uri.tryParse(link.attributes['href'] ?? '');
+      if (uri == null) return false;
+      final target = Uri.parse(_origin).resolveUri(uri);
+      return target.isScheme('https') &&
+          target.origin == _origin &&
+          target.userInfo.isEmpty &&
+          !target.hasFragment &&
+          target.path == '/update/$subjectId';
+    });
+    if (!hasDialogLink) {
+      throw const BangumiWebCollectionException('条目页没有可信的收藏表单入口');
+    }
+    final dialog = await _dio.get<String>(
+      '/update/$subjectId',
+      queryParameters: const {'keepThis': 'false'},
+      options: _writeOptions('$_origin/subject/$subjectId'),
+    );
+    _absorbCookies(dialog);
+    if (_storedAuth != storedAuthSnapshot) {
+      throw const BangumiWebCollectionException('网页凭据已更改');
+    }
+    final form = _findInterestForm(
+      dialog,
+      subjectId,
+      expectedUid,
+      verifiedOverview: true,
+    );
+    if (form == null) {
+      throw BangumiWebCollectionException(
+        '网页收藏表单校验失败：HTTP ${dialog.statusCode}',
+      );
+    }
+    return form;
+  }
+
   Future<bool> _confirmCollectionStatus(
     int subjectId, {
     required int expectedUid,
     required int interest,
+    required String storedAuthSnapshot,
   }) async {
-    final verify = await _dio.get<String>(
-      '/subject/$subjectId',
-      options: _writeOptions('$_origin/subject/$subjectId'),
+    final form = await _loadInterestForm(
+      subjectId,
+      expectedUid: expectedUid,
+      storedAuthSnapshot: storedAuthSnapshot,
     );
-    _absorbCookies(verify);
-    final form = _findInterestForm(verify, subjectId, expectedUid);
-    if (form == null) {
-      KazumiLogger().w(
-        'BangumiWeb: update verify form missing. subject=$subjectId',
-      );
-      return false;
-    }
     final current = _currentInterest(form);
     if (current != interest) {
-      KazumiLogger().w(
-        'BangumiWeb: update verify interest mismatch. '
-        'subject=$subjectId expected=$interest actual=$current',
-      );
-      return false;
+      throw const BangumiWebCollectionException('提交后网页收藏状态与目标不一致，请稍后重试');
     }
     return true;
   }
@@ -786,20 +864,26 @@ class BangumiWebSession {
   html_dom.Element? _findInterestForm(
     Response<String> page,
     int subjectId,
-    int expectedUid,
-  ) {
-    if (page.statusCode != 200 || page.data == null || _hasRedirect(page) ||
-        page.realUri.origin != _origin || page.realUri.path != '/subject/$subjectId') {
+    int expectedUid, {
+    bool verifiedOverview = false,
+  }) {
+    final isDialog =
+        verifiedOverview && page.realUri.path == '/update/$subjectId';
+    if (page.statusCode != 200 ||
+        page.data == null ||
+        _hasRedirect(page) ||
+        page.realUri.origin != _origin ||
+        (page.realUri.path != '/subject/$subjectId' && !isDialog)) {
       return null;
     }
     final root = parse(page.data!);
     if (_isLoginPage(root)) return null;
-    final uids = [
-      for (final script in root.querySelectorAll('script'))
-        for (final match in _chobitsUidPattern.allMatches(script.text))
-          int.tryParse(match.group(1)!),
-    ];
-    if (uids.length != 1 || uids.single != expectedUid) return null;
+    final uids = _uidDeclarations(root);
+    if (uids.isEmpty) {
+      if (!isDialog) return null;
+    } else if (_consistentUid(uids) != expectedUid) {
+      return null;
+    }
     final forms = root.querySelectorAll('form').where((form) {
       final method = (form.attributes['method'] ?? '').trim().toLowerCase();
       return method == 'post' &&
@@ -810,7 +894,9 @@ class BangumiWebSession {
     final form = forms.single;
     final id = form.id;
     if (id.isNotEmpty &&
-        root.querySelectorAll('[form]').any((node) => node.attributes['form'] == id)) {
+        root
+            .querySelectorAll('[form]')
+            .any((node) => node.attributes['form'] == id)) {
       return null;
     }
     return form;
@@ -822,34 +908,38 @@ class BangumiWebSession {
     final uri = Uri.tryParse(action);
     if (uri == null) return null;
     final target = Uri.parse(_origin).resolveUri(uri);
-    if (!target.isScheme('https') || target.origin != _origin ||
-        target.userInfo.isNotEmpty || target.hasFragment ||
+    if (!target.isScheme('https') ||
+        target.origin != _origin ||
+        target.userInfo.isNotEmpty ||
+        target.hasFragment ||
         target.path != '/subject/$subjectId/interest/update') {
       return null;
     }
-    // gh 是当前表单 action 中的防伪参数，不从缓存或其他页面拼接。
+    // gh is the anti-forgery parameter of the current form action; never
+    // assemble it from a cache or another page.
     final query = target.queryParametersAll;
     final values = query['gh'];
-    if (query.length != 1 || values == null || values.length != 1 ||
+    if (query.length != 1 ||
+        values == null ||
+        values.length != 1 ||
         !RegExp(r'^[A-Za-z0-9]+$').hasMatch(values.single)) {
       return null;
     }
     return target;
   }
 
-  /// 按浏览器成功控件规则序列化表单，只替换 interest。
+  /// Serializes the form by the browser's successful-control rules, replacing
+  /// only interest.
   ///
-  /// 只接受可可靠保留的控件；无法确认的编码/值一律返回 null，调用方不写。
+  /// Only controls that can be preserved reliably are accepted; any uncertain
+  /// encoding or value returns null and the caller does not write.
   Map<String, dynamic>? _serializeInterestForm(
     html_dom.Element form,
     int interest,
   ) {
-    // 只支持 application/x-www-form-urlencoded（默认或显式声明）。
-    final enctype = (form.attributes['enctype'] ?? '')
-        .toLowerCase()
-        .trim();
-    if (enctype.isNotEmpty &&
-        enctype != 'application/x-www-form-urlencoded') {
+    // Only application/x-www-form-urlencoded is supported (default or explicit).
+    final enctype = (form.attributes['enctype'] ?? '').toLowerCase().trim();
+    if (enctype.isNotEmpty && enctype != 'application/x-www-form-urlencoded') {
       return null;
     }
 
@@ -857,19 +947,25 @@ class BangumiWebSession {
     final interestNodes = <html_dom.Element>[];
     var interestTargetAvailable = false;
 
-    for (final node in form.querySelectorAll('input, textarea, select, button')) {
+    for (final node in form.querySelectorAll(
+      'input, textarea, select, button',
+    )) {
       final tag = node.localName?.toLowerCase() ?? '';
       final name = node.attributes['name']?.trim() ?? '';
       if (name.isEmpty && tag != 'button') {
         continue;
       }
-      final type = (node.attributes['type'] ?? (tag == 'button' ? 'submit' : ''))
-          .toLowerCase().trim();
+      final type =
+          (node.attributes['type'] ?? (tag == 'button' ? 'submit' : ''))
+              .toLowerCase()
+              .trim();
       if (node.attributes.containsKey('form')) return null;
       if (name == 'interest') {
         interestNodes.add(node);
       }
-      if (type == 'reset' || type == 'button' || (type == 'submit' && name.isEmpty)) {
+      if (type == 'reset' ||
+          type == 'button' ||
+          (type == 'submit' && name.isEmpty)) {
         continue;
       }
       if (type == 'image' || type == 'file') {
@@ -931,44 +1027,55 @@ class BangumiWebSession {
           if (options.isEmpty) {
             return null;
           }
-          final selected =
-              options.where((o) => o.attributes.containsKey('selected')).toList();
+          final selected = options
+              .where((o) => o.attributes.containsKey('selected'))
+              .toList();
           if (selected.isEmpty || selected.length > 1) {
             return null;
           }
           fields
               .putIfAbsent(name, () => [])
-              .add(selected.single.attributes['value'] ?? selected.single.text.trim());
+              .add(
+                selected.single.attributes['value'] ??
+                    selected.single.text.trim(),
+              );
           break;
         default:
           return null;
       }
     }
 
-    // radio 组天然有多个同名节点，但它们只提交一个值；其他类型重复则拒绝。
-    final interestRadios = interestNodes.where(
-      (n) =>
-          n.localName?.toLowerCase() == 'input' &&
-          (n.attributes['type'] ?? '').toLowerCase().trim() == 'radio',
-    ).length;
+    // A radio group naturally has several same-named nodes but submits a single
+    // value; duplicate nodes of other types are rejected.
+    final interestRadios = interestNodes
+        .where(
+          (n) =>
+              n.localName?.toLowerCase() == 'input' &&
+              (n.attributes['type'] ?? '').toLowerCase().trim() == 'radio',
+        )
+        .length;
     if (interestNodes.isEmpty ||
         interestRadios != interestNodes.length ||
         !interestTargetAvailable ||
         (fields['interest']?.length ?? 0) > 1) {
       return null;
     }
-    // 关键字段必须来自当前表单，且值可可靠还原。
-    if (fields['tags']?.length != 1 || fields['comment']?.length != 1 ||
+    // Key fields must come from the current form and their values must
+    // round-trip reliably.
+    if (fields['tags']?.length != 1 ||
+        fields['comment']?.length != 1 ||
         fields['update']?.length != 1) {
       return null;
     }
     fields['interest'] = [interest.toString()];
     return fields.map(
-      (key, values) => MapEntry(key, values.length == 1 ? values.single : values),
+      (key, values) =>
+          MapEntry(key, values.length == 1 ? values.single : values),
     );
   }
 
-  /// 读取当前表单里已选的 interest，用于免 POST 与回读确认。
+  /// Reads the selected interest from the current form, used to skip the POST and
+  /// to confirm on re-read.
   int? _currentInterest(html_dom.Element form) {
     for (final node in form.querySelectorAll('[name="interest"]')) {
       final tag = node.localName?.toLowerCase() ?? '';
@@ -998,7 +1105,10 @@ class BangumiWebSession {
     return null;
   }
 
-  static bool _hasAncestorDisabled(html_dom.Element node, html_dom.Element stop) {
+  static bool _hasAncestorDisabled(
+    html_dom.Element node,
+    html_dom.Element stop,
+  ) {
     var parent = node.parent;
     while (parent != null && parent != stop) {
       if (parent.attributes.containsKey('disabled')) {
@@ -1024,7 +1134,7 @@ class BangumiWebSession {
   }
 }
 
-/// 验证码图片 + 本次会话的 formhash。
+/// Captcha image plus the formhash of this session.
 class BangumiWebCaptcha {
   const BangumiWebCaptcha({required this.image, required this.formhash});
 
@@ -1033,16 +1143,16 @@ class BangumiWebCaptcha {
 }
 
 enum BangumiWebDeleteResult {
-  /// 远端已删除。
+  /// Removed remotely.
   deleted,
 
-  /// 远端本来就没有这条收藏。
+  /// Not collected remotely in the first place.
   notCollected,
 
-  /// cookie 失效，需要重新登录。
+  /// Cookie expired; signing in again is required.
   expired,
 
-  /// 请求被拒（gh 失效等）。
+  /// Request rejected (stale gh and similar).
   failed,
 }
 
@@ -1055,7 +1165,8 @@ class BangumiWebLoginException implements Exception {
   String toString() => message;
 }
 
-/// 网页收藏读取/校验失败（非 200、重定向、字段缺失、账号不符、凭据变更等）。
+/// Web collection read/validation failed (non-200, redirect, missing fields,
+/// account mismatch, credential change, and so on).
 class BangumiWebCollectionException implements Exception {
   const BangumiWebCollectionException(this.message);
 

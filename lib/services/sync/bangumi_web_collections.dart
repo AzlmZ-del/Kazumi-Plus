@@ -272,15 +272,10 @@ html_dom.Document _checkedDocument(
   if (BangumiWebSession._isLoginPage(root)) {
     throw const BangumiWebCollectionException('收藏页是登录页');
   }
-  final uids = <int>[];
-  for (final script in root.querySelectorAll('script')) {
-    for (final match in BangumiWebSession._chobitsUidPattern.allMatches(
-      script.text,
-    )) {
-      uids.add(int.tryParse(match.group(1)!) ?? 0);
-    }
-  }
-  if (uids.length != 1 || uids.single != expectedUid) {
+  final uid = BangumiWebSession._consistentUid(
+    BangumiWebSession._uidDeclarations(root),
+  );
+  if (uid != expectedUid) {
     throw const BangumiWebCollectionException('收藏页账号 UID 不匹配');
   }
   return root;

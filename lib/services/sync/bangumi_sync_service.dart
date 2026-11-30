@@ -32,6 +32,18 @@ class BangumiSyncService extends ChangeNotifier {
   // Keep credential-bound results so status readers never initiate verification.
   ({String token, bool valid, String? error})? _tokenValidation;
   ({String cookie, String token, bool valid, String? error})? _webValidation;
+  DateTime? _tokenRetryAt;
+  final DateTime Function() _now;
+
+  // Temporary API failures must not trigger another Token attempt on every write.
+  static const _tokenRetryDelay = Duration(minutes: 1);
+
+  bool get _preferWebSession =>
+      _configuredToken.isEmpty ||
+      (_cookie.isNotEmpty &&
+          tokenValidation?.valid == false &&
+          _tokenRetryAt != null &&
+          _now().isBefore(_tokenRetryAt!));
 
   ({bool valid, String? error})? get tokenValidation {
     final result = _tokenValidation;
@@ -66,6 +78,50 @@ class BangumiSyncService extends ChangeNotifier {
   bool get hasSyncCredentials =>
       _configuredToken.isNotEmpty || _cookie.isNotEmpty;
 
+  /// Which credential the next write will use, phrased for user-facing toasts.
+  ///
+  /// Derived from the same precedence the write paths follow, so the toast never
+  /// claims a credential the request did not actually use.
+  String describeCredentialForSync() {
+    if (_configuredToken.isEmpty) {
+      return _cookie.isNotEmpty ? 'Token 未配置，使用网页 Cookie' : '本地无有效凭据';
+    }
+    if (_preferWebSession) return 'Token 失效，改用网页 Cookie';
+    return 'Token 有效';
+  }
+
+  /// Success toast for an immediate single-item sync.
+  String describeSyncSuccess() {
+    if (_configuredToken.isEmpty) {
+      return _cookie.isNotEmpty
+          ? '未配置 Token，已通过网页 Cookie 同步到 Bangumi'
+          : '本地无有效凭据，本次仅保存到本地';
+    }
+    if (_preferWebSession) return 'Token 失效，已改用网页 Cookie 同步到 Bangumi';
+    return 'Token 有效，已同步到 Bangumi';
+  }
+
+  /// Credential name for failure toasts, which already state what went wrong.
+  String get syncCredentialLabel {
+    if (_configuredToken.isEmpty) {
+      return _cookie.isNotEmpty ? '网页 Cookie' : '无凭据';
+    }
+    return _preferWebSession ? '网页 Cookie' : 'Token';
+  }
+
+  /// Credential state for the settings card subtitle.
+  ///
+  /// Unlike [describeSyncSuccess] this must not claim a Token works before any
+  /// request has verified it.
+  String describeCredentialStatus() {
+    if (_configuredToken.isEmpty) {
+      return _cookie.isNotEmpty ? '未配置 Token，当前使用网页 Cookie' : '本地无有效凭据';
+    }
+    if (usingWebSession) return 'Token 失效，当前使用网页 Cookie';
+    if (_lastError != null) return 'Token 待重新验证';
+    return '已保存 Token，待验证';
+  }
+
   void webCredentialsChanged() {
     _checkedCookie = null;
     _checkedForToken = null;
@@ -76,10 +132,11 @@ class BangumiSyncService extends ChangeNotifier {
   String get _configuredToken =>
       GStorage.getSetting(SettingsKeys.bangumiAccessToken).trim();
 
-  BangumiSyncService._internal() : _webSession = null;
+  BangumiSyncService._internal() : _webSession = null, _now = DateTime.now;
 
   @visibleForTesting
-  BangumiSyncService.forTesting(this._webSession);
+  BangumiSyncService.forTesting(this._webSession, {DateTime Function()? now})
+    : _now = now ?? DateTime.now;
 
   static final BangumiSyncService _instance = BangumiSyncService._internal();
   factory BangumiSyncService() => _instance;
@@ -93,6 +150,7 @@ class BangumiSyncService extends ChangeNotifier {
     _lastError = null;
     _tokenValidation = null;
     _webValidation = null;
+    _tokenRetryAt = null;
     notifyListeners();
   }
 
@@ -118,12 +176,14 @@ class BangumiSyncService extends ChangeNotifier {
   });
 
   Future<int?> _connectForSync(String token) async {
+    if (token != _configuredToken) throw StateError('账号信息已更改，请重试');
+    if (_preferWebSession) return _verifyWeb(token);
     if (token.isNotEmpty) {
       try {
-        await _connectConfiguredToken();
+        if (!initialized) await _connectConfiguredToken();
         return null;
       } on NetworkException catch (e) {
-        if (e.statusCode != 401) rethrow;
+        if (!_canFallbackToWeb(token, e)) rethrow;
       }
     }
     return _verifyWeb(token);
@@ -178,13 +238,31 @@ class BangumiSyncService extends ChangeNotifier {
         throw const FormatException('Bangumi 用户信息不完整');
       }
       _tokenValidation = (token: token, valid: true, error: null);
+      _tokenRetryAt = null;
       return (name: name, uid: uid);
     } catch (e) {
-      if (token == _configuredToken) {
-        _tokenValidation = (token: token, valid: false, error: describeError(e));
-      }
+      _recordTokenFailure(token, e);
       rethrow;
     }
+  }
+
+  bool _canFallbackToWeb(String token, NetworkException error) =>
+      token == _configuredToken &&
+      _cookie.isNotEmpty &&
+      error.type != NetworkExceptionType.cancel;
+
+  void _recordTokenFailure(String token, Object error) {
+    if (token != _configuredToken ||
+        (error is NetworkException &&
+            error.type == NetworkExceptionType.cancel)) {
+      return;
+    }
+    _verifiedToken = null;
+    _username = '';
+    _lastError = describeError(error);
+    _tokenValidation = (token: token, valid: false, error: _lastError);
+    _tokenRetryAt = _now().add(_tokenRetryDelay);
+    notifyListeners();
   }
 
   static String _tokenFingerprint(String token) =>
@@ -218,8 +296,8 @@ class BangumiSyncService extends ChangeNotifier {
     _isConnecting = true;
     _lastError = null;
     notifyListeners();
+    final token = _configuredToken;
     try {
-      final token = _configuredToken;
       final account = await _validateToken(token);
       if (token != _configuredToken) {
         throw StateError('Bangumi Token 已更改，请重试');
@@ -228,9 +306,11 @@ class BangumiSyncService extends ChangeNotifier {
       _verifiedToken = token;
       _username = account.name;
     } catch (e) {
-      _verifiedToken = null;
-      _username = '';
-      _lastError = describeError(e);
+      if (token == _configuredToken) {
+        _verifiedToken = null;
+        _username = '';
+        _lastError = describeError(e);
+      }
       KazumiLogger().w('Bangumi: connection failed', error: e);
       rethrow;
     } finally {
@@ -291,11 +371,10 @@ class BangumiSyncService extends ChangeNotifier {
     return 'Bangumi 操作失败，请稍后重试';
   }
 
-  Future<bool> syncCollectibleWhenIdle(int bangumiId, int localType) {
-    return _operations.run(() async {
-      if (!initialized) await _connectConfiguredToken();
-      return BangumiApi.updateBangumiByType(bangumiId, localType);
-    });
+  Future<bool> syncCollectibleWhenIdle(int bangumiId, int localType) async {
+    final result = await syncCollectibleWithFallback(bangumiId, localType);
+    return result == BangumiCollectSyncResult.token ||
+        result == BangumiCollectSyncResult.cookie;
   }
 
   Future<BangumiCollectSyncResult> syncCollectibleWithFallback(
@@ -304,7 +383,7 @@ class BangumiSyncService extends ChangeNotifier {
   ) {
     return _operations.run(() async {
       final token = _configuredToken;
-      if (token.isEmpty) return _syncOneViaWeb(token, bangumiId, localType);
+      if (_preferWebSession) return _syncOneViaWeb(token, bangumiId, localType);
       try {
         if (!initialized) await _connectConfiguredToken();
         if (token != _configuredToken) {
@@ -313,16 +392,20 @@ class BangumiSyncService extends ChangeNotifier {
         final synced = await BangumiApi.updateBangumiByType(
           bangumiId,
           localType,
-          propagateUnauthorized: true,
+          propagateNetworkErrors: true,
           accessToken: token,
         );
         return synced
             ? BangumiCollectSyncResult.token
             : BangumiCollectSyncResult.failed;
       } on NetworkException catch (error) {
-        if (error.statusCode != 401) rethrow;
+        if (error.type == NetworkExceptionType.cancel) rethrow;
         if (token != _configuredToken) {
           return BangumiCollectSyncResult.localOnly;
+        }
+        _recordTokenFailure(token, error);
+        if (!_canFallbackToWeb(token, error) && error.statusCode != 401) {
+          rethrow;
         }
         return _syncOneViaWeb(token, bangumiId, localType);
       }
@@ -349,10 +432,20 @@ class BangumiSyncService extends ChangeNotifier {
         expectedUid: uid,
         interest: interest,
       );
-      return saved && usingWebSession
-          ? BangumiCollectSyncResult.cookie
-          : BangumiCollectSyncResult.localOnly;
-    } catch (_) {
+      if (saved && usingWebSession) return BangumiCollectSyncResult.cookie;
+      if (token == _configuredToken) {
+        _lastError = '网页收藏提交后未能确认远端状态，请稍后重试';
+        notifyListeners();
+      }
+      return BangumiCollectSyncResult.localOnly;
+    } catch (e) {
+      if (token == _configuredToken) {
+        _lastError = describeError(e);
+        notifyListeners();
+      }
+      KazumiLogger().w(
+        'Bangumi: web collection sync failed. ${describeError(e)}',
+      );
       return BangumiCollectSyncResult.localOnly;
     }
   }
@@ -465,7 +558,7 @@ class BangumiSyncService extends ChangeNotifier {
                 upload.bangumiId,
                 upload.type,
                 accessToken: token,
-                propagateUnauthorized: true,
+                propagateNetworkErrors: true,
               )
             : await _session.updateCollectionStatus(
                 upload.bangumiId,
@@ -490,14 +583,14 @@ class BangumiSyncService extends ChangeNotifier {
       checkAccount();
       report('同步完成', totalOperations, totalOperations);
     } catch (e) {
-      if (uid == null &&
-          e is NetworkException &&
-          e.statusCode == 401 &&
-          confirmed == 0) {
-        checkAccount();
-        final webUid = await _verifyWeb(token);
-        // A partial API snapshot cannot be used to plan web writes.
-        return _syncBatch(token, webUid, onProgress);
+      if (uid == null && e is NetworkException) {
+        _recordTokenFailure(token, e);
+        if (confirmed == 0 && _canFallbackToWeb(token, e)) {
+          checkAccount();
+          final webUid = await _verifyWeb(token);
+          // A partial API snapshot cannot be used to plan web writes.
+          return _syncBatch(token, webUid, onProgress);
+        }
       }
       if (uid != null) webCredentialsChanged();
       if (confirmed == 0) rethrow;

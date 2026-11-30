@@ -181,9 +181,7 @@ class _BangumiSyncPageState extends State<BangumiSyncPage> {
       progressToast?.dismiss();
       progressToast = null;
       KazumiDialog.showToast(
-        message: _bangumi.usingWebSession
-            ? '追番状态已通过网页登录同步'
-            : '追番状态已通过 Token 同步',
+        message: '${_bangumi.syncCredentialLabel}，追番状态已同步',
       );
     } catch (e) {
       KazumiLogger().w('Bangumi settings sync failed', error: e);
@@ -275,8 +273,9 @@ class _BangumiSyncPageState extends State<BangumiSyncPage> {
                               // Use dense padding to align radio rows with switch rows.
                               // Restore bodyLarge (16sp) because dense defaults titles to bodyMedium (14sp).
                               dense: true,
-                              contentPadding:
-                                  const EdgeInsets.symmetric(horizontal: 16),
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 16,
+                              ),
                               value: option,
                               enabled: !_busy,
                               title: Text(switch (option) {
@@ -371,9 +370,7 @@ class _BangumiSyncPageState extends State<BangumiSyncPage> {
           padding: const EdgeInsets.symmetric(horizontal: _buttonInset),
           child: SyncActionButton(
             onPressed: enabled && configured && !_busy ? _sync : null,
-            text: _action == _BangumiAction.sync
-                ? '正在同步追番…'
-                : '立即同步追番',
+            text: _action == _BangumiAction.sync ? '正在同步追番…' : '立即同步追番',
             icon: Icons.sync_rounded,
           ),
         ),
@@ -389,11 +386,7 @@ class _BangumiSyncPageState extends State<BangumiSyncPage> {
         : _bangumi.initialized
         ? _bangumi.username
         : configured
-        ? _bangumi.usingWebSession
-              ? 'Token 无效或已过期，当前使用网页登录'
-              : _bangumi.lastError != null
-              ? 'Token 待重新验证'
-              : '已保存 Token，待验证'
+        ? _bangumi.describeCredentialStatus()
         : '使用 Access Token 授权';
     if (!configured || connecting) {
       return SyncCardSubtitle(label);
@@ -536,9 +529,7 @@ class _BangumiSyncPageState extends State<BangumiSyncPage> {
                   height: kSyncBundledButtonHeight,
                   child: StateActionButton.tonal(
                     onPressed: _busy ? null : _saveToken,
-                    text: _action == _BangumiAction.verify
-                        ? '正在验证…'
-                        : '验证并保存',
+                    text: _action == _BangumiAction.verify ? '正在验证…' : '验证并保存',
                     icon: Icons.check_rounded,
                     style: syncBundledButtonStyle(context),
                   ),

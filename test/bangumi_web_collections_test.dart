@@ -55,14 +55,19 @@ void main() {
     await GStorage.putSetting(SettingsKeys.bangumiWebCookie, cookie);
   });
 
-  test('verifyCollectionUid reads unique positive CHOBITS_UID', () async {
-    expect(await session.verifyCollectionUid(), 42);
-    expect(session.uid, 42);
-    expect(adapter.requests.single.uri.path, '/subject/1');
-  });
+  test(
+    'verifyCollectionUid accepts repeated matching positive declarations',
+    () async {
+      adapter.respond = (_) => _html('''
+<script>var SHOW_ROBOT = '0', CHOBITS_UID = 42;</script>
+<script>var INTEREST_TYPE = 0;var CHOBITS_UID = 42;</script>''');
+      expect(await session.verifyCollectionUid(), 42);
+      expect(session.uid, 42);
+    },
+  );
 
   test(
-    'verifyCollectionUid rejects missing, duplicate and non-200 pages',
+    'verifyCollectionUid rejects missing, conflicting, zero and non-200 pages',
     () async {
       adapter.respond = (_) => _html('<html><body>no uid</body></html>');
       await expectLater(
@@ -77,8 +82,8 @@ void main() {
       );
 
       adapter.respond = (_) => _html('''
-      <script>var CHOBITS_UID = 42;</script>
-      <script>var CHOBITS_UID = 42;</script>''');
+<script>var CHOBITS_UID = 42;</script>
+<script>var CHOBITS_UID = 43;</script>''');
       await expectLater(
         session.verifyCollectionUid(),
         throwsA(isA<BangumiWebCollectionException>()),
@@ -97,6 +102,31 @@ void main() {
       );
     },
   );
+
+  test(
+    'readCollections accepts repeated matching UIDs on list pages',
+    () async {
+      adapter.fixtures = _fixturesFor(
+        uid: 42,
+        slug: 'chobits',
+        repeatedUidDeclarations: true,
+      );
+      final collections = await session.readCollections(expectedUid: 42);
+      expect(collections, hasLength(6));
+    },
+  );
+
+  test('readCollections rejects conflicting UIDs on list pages', () async {
+    adapter.fixtures = _fixturesFor(
+      uid: 42,
+      slug: 'chobits',
+      conflictingUidCategory: 'wish',
+    );
+    await expectLater(
+      session.readCollections(expectedUid: 42),
+      throwsA(isA<BangumiWebCollectionException>()),
+    );
+  });
 
   test(
     'readCollections parses all five categories with count and dedup',
@@ -318,6 +348,132 @@ void main() {
     },
   );
 
+  test(
+    'loads and verifies the collection dialog when overview has no form',
+    () async {
+      var interest = 0;
+      adapter.respond = (request) {
+        if (request.method == 'POST') {
+          expect(request.uri.path, '/subject/554779/interest/update');
+          expect(request.uri.queryParameters, {'gh': 'deadbeef'});
+          expect(request.data['tags'], '日常');
+          expect(request.data['comment'], '保留短评');
+          interest = int.parse(request.data['interest'].toString());
+          return _html('ok', status: 302);
+        }
+        if (request.uri.path == '/update/554779') {
+          expect(request.uri.queryParameters, {'keepThis': 'false'});
+          return _html(
+            _interestPage(uid: 42, interest: interest)
+                .replaceFirst('<script>var CHOBITS_UID = 42;</script>', '')
+                .replaceFirst('name="tags" value=""', 'name="tags" value="日常"')
+                .replaceFirst(
+                  '<textarea name="comment"></textarea>',
+                  '<textarea name="comment">保留短评</textarea>',
+                ),
+          );
+        }
+        return _html(
+          '''<script>var CHOBITS_UID = 42;</script>
+<a href="/update/554779?keepThis=false&amp;TB_iframe=true&amp;width=500">收藏</a>''',
+        );
+      };
+
+      expect(
+        await session.updateCollectionStatus(
+          554779,
+          expectedUid: 42,
+          interest: 3,
+          previousInterest: 0,
+        ),
+        isTrue,
+      );
+      expect(adapter.requests.map((r) => r.uri.path), [
+        '/subject/554779',
+        '/update/554779',
+        '/subject/554779/interest/update',
+        '/subject/554779',
+        '/update/554779',
+      ]);
+      expect(
+        adapter.requests.every(
+          (r) => r.headers['Cookie'] == 'chii_auth=$cookie',
+        ),
+        isTrue,
+      );
+    },
+  );
+
+  test(
+    'accepts repeated matching UIDs in overview and collection dialog',
+    () async {
+      adapter.respond = (request) {
+        if (request.uri.path == '/update/554779') {
+          return _html(_interestPage(uid: 42, interest: 3, repeatedUid: true));
+        }
+        return _html('''<script>var CHOBITS_UID = 42;</script>
+<script>var CHOBITS_UID = 42;</script>
+<a href="/update/554779?keepThis=false&amp;TB_iframe=true">收藏</a>''');
+      };
+
+      expect(
+        await session.updateCollectionStatus(
+          554779,
+          expectedUid: 42,
+          interest: 3,
+          previousInterest: 3,
+        ),
+        isTrue,
+      );
+      expect(adapter.requests.map((request) => request.uri.path), [
+        '/subject/554779',
+        '/update/554779',
+      ]);
+    },
+  );
+
+  for (final invalid in [
+    'uid',
+    'conflicting UID',
+    'redirect',
+    'action',
+    'cookie',
+  ]) {
+    test('collection dialog rejects $invalid before posting', () async {
+      adapter.respond = (request) async {
+        if (request.uri.path == '/update/554779') {
+          if (invalid == 'cookie') {
+            await GStorage.putSetting(SettingsKeys.bangumiWebCookie, 'changed');
+          }
+          var page = _interestPage(
+            uid: invalid == 'uid' ? 999 : 42,
+            interest: 0,
+          );
+          if (invalid == 'conflicting UID') {
+            page = page.replaceFirst(
+              '</body>',
+              '<script>var CHOBITS_UID = 43;</script></body>',
+            );
+          }
+          if (invalid == 'action') {
+            page = page.replaceFirst(
+              'action="/subject/',
+              'action="https://example.invalid/subject/',
+            );
+          }
+          return _html(page, status: invalid == 'redirect' ? 302 : 200);
+        }
+        return _html('''<script>var CHOBITS_UID = 42;</script>
+<a href="/update/554779?keepThis=false&amp;TB_iframe=true">收藏</a>''');
+      };
+      await expectLater(
+        session.updateCollectionStatus(554779, expectedUid: 42, interest: 3),
+        throwsA(isA<BangumiWebCollectionException>()),
+      );
+      expect(adapter.requests.map((r) => r.method), ['GET', 'GET']);
+    });
+  }
+
   test('updateCollectionStatus treats unchecked interest as 0', () async {
     var interest = 0;
     adapter.respond = (request) {
@@ -363,6 +519,8 @@ Map<String, String> _fixturesFor({
   String? blankItemsCategory,
   bool duplicateItems = false,
   bool skipPageTwo = false,
+  bool repeatedUidDeclarations = false,
+  String? conflictingUidCategory,
 }) {
   const counts = <String, int>{
     'wish': 1,
@@ -372,13 +530,15 @@ Map<String, String> _fixturesFor({
     'dropped': 1,
   };
   final fixtures = <String, String>{
-    '/subject/1': _subjectPage(uid: uid),
+    '/subject/1': _subjectPage(uid: uid, repeatedUid: repeatedUidDeclarations),
     '/anime/list/$uid/do': _listPage(
       account: slug,
       category: 'do',
       page: 1,
       nav: _nav(slug, counts, focus: 'do'),
       items: _item(554779, false),
+      uid: uid,
+      repeatedUid: repeatedUidDeclarations,
     ),
   };
   for (final entry in counts.entries) {
@@ -410,6 +570,11 @@ Map<String, String> _fixturesFor({
         nav: nav,
         items: items,
         pages: pages,
+        uid: uid,
+        repeatedUid: repeatedUidDeclarations,
+        additionalUid: entry.key == conflictingUidCategory
+            ? (uid == 42 ? 43 : 42)
+            : null,
       );
     }
   }
@@ -441,6 +606,9 @@ String _listPage({
   String? nav,
   String items = '',
   int pages = 1,
+  int uid = 42,
+  bool repeatedUid = false,
+  int? additionalUid,
 }) {
   final navHtml =
       nav ??
@@ -459,7 +627,9 @@ String _listPage({
   ];
   return '''
 <!doctype html><html><body>
-<script>var SHOW_ROBOT = '0', CHOBITS_UID = 42, CHOBITS_USERNAME = '$account';</script>
+<script>var SHOW_ROBOT = '0', CHOBITS_UID = $uid, CHOBITS_USERNAME = '$account';</script>
+${repeatedUid ? '<script>var CHOBITS_UID = $uid;</script>' : ''}
+${additionalUid == null ? '' : '<script>var CHOBITS_UID = $additionalUid;</script>'}
 <ul class="navSubTabs">$navHtml</ul>
 <ul id="browserItemList">$items</ul>
 <div class="page_inner">${pageLinks.join(' ')}</div>
@@ -475,13 +645,21 @@ String _item(int id, bool omitDate) =>
   <p class="collectInfo"><span class="tip_j">${omitDate ? '' : '2026-8-18'}</span></p>
 </li>''';
 
-String _subjectPage({required int uid}) => '''
-<html><body><script>var CHOBITS_UID = $uid;</script></body></html>''';
+String _subjectPage({required int uid, bool repeatedUid = false}) =>
+    '''
+<html><body><script>var CHOBITS_UID = $uid;</script>
+${repeatedUid ? '<script>var CHOBITS_UID = $uid;</script>' : ''}
+</body></html>''';
 
-String _interestPage({required int uid, required int interest}) =>
+String _interestPage({
+  required int uid,
+  required int interest,
+  bool repeatedUid = false,
+}) =>
     '''
 <html><body>
 <script>var CHOBITS_UID = $uid;</script>
+${repeatedUid ? '<script>var CHOBITS_UID = $uid;</script>' : ''}
 <form method="post" action="/subject/554779/interest/update?gh=deadbeef">
   ${[for (var i = 1; i <= 5; i++) '<input type="radio" name="interest" value="$i" ${i == interest ? 'checked' : ''}>'].join('\n')}
   <input name="tags" value="">

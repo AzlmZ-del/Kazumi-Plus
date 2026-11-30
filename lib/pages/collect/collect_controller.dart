@@ -78,10 +78,16 @@ abstract class _CollectController with Store {
     );
     loadCollectibles();
     if (syncResult == _BangumiCollectSyncResult.cookie) {
-      KazumiDialog.showToast(message: '已通过网页登录同步到 Bangumi');
-    } else if (syncResult == _BangumiCollectSyncResult.localOnly) {
       KazumiDialog.showToast(
-        message: '本次已保存到本地，未确认同步到 Bangumi',
+        message: BangumiSyncService().describeSyncSuccess(),
+      );
+    } else if (syncResult == _BangumiCollectSyncResult.localOnly) {
+      final reason = BangumiSyncService().lastError;
+      final credential = BangumiSyncService().describeCredentialForSync();
+      KazumiDialog.showToast(
+        message: reason == null
+            ? '$credential，本次仅保存到本地'
+            : '$credential，本次仅保存到本地：$reason',
       );
     }
   }
@@ -91,8 +97,9 @@ abstract class _CollectController with Store {
     final bool webSyncEnable = GStorage.getSetting(
       SettingsKeys.bangumiSyncEnable,
     );
-    // 与「添加/修改收藏」保持同一套反馈：进度提示受「同步结果提示」开关控制，
-    // 最终结果（删成功 / 只删了本地 / 登录失效）一律给一条，不做静默操作。
+    // Keep the same feedback as adding or editing a collection: the progress
+    // toast is gated by the sync-result toggle, and the final outcome (removed /
+    // local only / login expired) always gets one toast instead of staying silent.
     final bool showProgressToast = GStorage.getSetting(
       SettingsKeys.bangumiImmediateSyncToastEnable,
     );
@@ -241,7 +248,10 @@ abstract class _CollectController with Store {
       }
       final BangumiCollectSyncResult result;
       if (allowLocalFallback) {
-        result = await bangumi.syncCollectibleWithFallback(bangumiId, localType);
+        result = await bangumi.syncCollectibleWithFallback(
+          bangumiId,
+          localType,
+        );
       } else {
         final synced = await bangumi.syncCollectibleWhenIdle(
           bangumiId,
@@ -258,20 +268,23 @@ abstract class _CollectController with Store {
         return _BangumiCollectSyncResult.cookie;
       }
       if (result == BangumiCollectSyncResult.failed) {
-        KazumiDialog.showToast(message: '同步到 Bangumi 失败，已取消本次状态修改');
+        KazumiDialog.showToast(
+          message: '${bangumi.syncCredentialLabel}同步到 Bangumi 失败，已取消本次状态修改',
+        );
         KazumiLogger().w(
           'Bangumi: immediate collect sync did not complete. bangumiId=$bangumiId, type=$localType',
         );
         return _BangumiCollectSyncResult.cancelled;
       }
       if (showImmediateSyncToast) {
-        KazumiDialog.showToast(message: '已同步到 Bangumi');
+        KazumiDialog.showToast(message: bangumi.describeSyncSuccess());
       }
       return _BangumiCollectSyncResult.proceed;
     } catch (e, stackTrace) {
       KazumiDialog.showToast(
         message:
-            '同步到 Bangumi 失败，已取消本次状态修改：${BangumiSyncService.describeError(e)}',
+            '${bangumi.syncCredentialLabel}同步到 Bangumi 失败，已取消本次状态修改：'
+            '${BangumiSyncService.describeError(e)}',
       );
       KazumiLogger().e(
         'Bangumi: immediate collect sync failed. bangumiId=$bangumiId, type=$localType',
@@ -331,7 +344,7 @@ abstract class _CollectController with Store {
     return true;
   }
 
-  // Bangumi 已更新本地收藏后，直接上传，不再合并一次。
+  // Upload without merging again after Bangumi updates the local collection.
   Future<bool> uploadCollectiblesToWebDav({
     required ValueChanged<String> onError,
   }) async {
@@ -350,7 +363,7 @@ abstract class _CollectController with Store {
     if (favorites.isNotEmpty) {
       int count = 0;
       for (BangumiItem bangumiItem in favorites) {
-        // 迁移要在 Bangumi 初始化之前也能跑通。
+        // Migration must work before Bangumi is initialized.
         final int currentCollectType = getCollectType(bangumiItem);
         final int collectChangeAction = currentCollectType == 0 ? 1 : 2;
         await _collectCrudRepository.addCollectible(bangumiItem, 1);
