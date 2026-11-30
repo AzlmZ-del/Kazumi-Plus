@@ -104,12 +104,8 @@ class EpisodeSelectionPanelState extends State<EpisodeSelectionPanel>
     return lengths[(lengths.length * 0.75).floor().clamp(0, lengths.length - 1)];
   }
 
-  _EpisodeViewMode _effectiveViewMode(double typicalUnits) {
-    if (_userViewMode != null) return _userViewMode!;
-    return typicalUnits <= 10.5
-        ? _EpisodeViewMode.grid
-        : _EpisodeViewMode.list;
-  }
+  _EpisodeViewMode _effectiveViewMode() =>
+      _userViewMode ?? _EpisodeViewMode.list;
 
   double _toolbarHeight(BuildContext context) =>
       (MediaQuery.textScalerOf(context).scale(20) + 36)
@@ -194,7 +190,7 @@ class EpisodeSelectionPanelState extends State<EpisodeSelectionPanel>
   }
 
   void _setViewMode(_EpisodeViewMode mode) {
-    if (_effectiveViewMode(_typicalLabelUnits(_currentVisibleRoad)) == mode) {
+    if (_effectiveViewMode() == mode) {
       return;
     }
     setState(() => _userViewMode = mode);
@@ -251,8 +247,7 @@ class EpisodeSelectionPanelState extends State<EpisodeSelectionPanel>
       }
     }
 
-    final isGrid = _effectiveViewMode(_typicalLabelUnits(_currentVisibleRoad)) ==
-        _EpisodeViewMode.grid;
+    final isGrid = _effectiveViewMode() == _EpisodeViewMode.grid;
     await _observerController.jumpTo(
       index: visualIndex,
       sliverContext: sliverContext,
@@ -276,7 +271,7 @@ class EpisodeSelectionPanelState extends State<EpisodeSelectionPanel>
     final ranges = EpisodeRanges(count);
     final bounds = ranges.boundsOf(_selectedRangeIndex);
     final typicalUnits = _typicalLabelUnits(road);
-    final viewMode = _effectiveViewMode(typicalUnits);
+    final viewMode = _effectiveViewMode();
 
     return ColoredBox(
       color: colors.surface,
