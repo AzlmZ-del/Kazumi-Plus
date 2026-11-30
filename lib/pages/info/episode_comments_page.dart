@@ -1,29 +1,31 @@
 import 'package:flutter/material.dart';
 import 'package:kazumi/bean/appbar/sys_app_bar.dart';
 import 'package:kazumi/bean/card/user_comments_card.dart';
+import 'package:kazumi/bean/widget/comments_control_bar.dart';
 import 'package:kazumi/bean/widget/empty_state_widget.dart';
 import 'package:kazumi/bean/widget/error_widget.dart';
 import 'package:kazumi/modules/bangumi/episode_item.dart';
 import 'package:kazumi/modules/comments/comment_item.dart';
 import 'package:kazumi/request/apis/bangumi_api.dart';
 
-/// 打开 [EpisodeCommentsPage] 时通过路由传入的参数。
+/// Arguments passed through the route when opening [EpisodeCommentsPage].
 class EpisodeCommentsArgs {
   const EpisodeCommentsArgs({
     required this.subjectTitle,
     required this.episode,
   });
 
-  /// 所属番剧名，用于页面头部说明这些讨论属于哪部作品。
+  /// The subject title, so the header says which work these discussions belong to.
   final String subjectTitle;
 
   final EpisodeInfo episode;
 }
 
-/// 单集讨论的独立页面。
+/// Standalone discussion page for a single episode.
 ///
-/// 讨论列表不放在剧集行内展开：一集可能有几十条回复，内联会把剧集列表撑得很长，
-/// 也会让「回到某一集」变困难。
+/// The list is not expanded inline inside the episode row: one episode can have
+/// dozens of replies, which would stretch the episode list and make it harder to
+/// get back to a specific episode.
 class EpisodeCommentsPage extends StatefulWidget {
   const EpisodeCommentsPage({
     super.key,
@@ -35,7 +37,7 @@ class EpisodeCommentsPage extends StatefulWidget {
   final String subjectTitle;
   final EpisodeInfo episode;
 
-  /// 测试用：替换真实请求，避免依赖网络。
+  /// Test seam: replaces the real request so tests avoid the network.
   final Future<List<EpisodeCommentItem>> Function()? commentsLoader;
 
   @override
@@ -48,6 +50,9 @@ class _EpisodeCommentsPageState extends State<EpisodeCommentsPage> {
   List<EpisodeCommentItem> _comments = const [];
   bool _isLoading = true;
   bool _hasFailed = false;
+
+  /// Newest first, matching the player's discussion panel.
+  bool _isAscending = false;
 
   @override
   void initState() {
@@ -71,7 +76,7 @@ class _EpisodeCommentsPageState extends State<EpisodeCommentsPage> {
               .commentList;
       if (!mounted) return;
       setState(() {
-        _comments = comments;
+        _comments = _sorted(comments);
         _isLoading = false;
       });
     } catch (_) {
@@ -81,6 +86,23 @@ class _EpisodeCommentsPageState extends State<EpisodeCommentsPage> {
         _hasFailed = true;
       });
     }
+  }
+
+  List<EpisodeCommentItem> _sorted(List<EpisodeCommentItem> comments) {
+    final sorted = [...comments];
+    sorted.sort(
+      (a, b) => _isAscending
+          ? a.comment.createdAt.compareTo(b.comment.createdAt)
+          : b.comment.createdAt.compareTo(a.comment.createdAt),
+    );
+    return sorted;
+  }
+
+  void _toggleSortOrder() {
+    setState(() {
+      _isAscending = !_isAscending;
+      _comments = _sorted(_comments);
+    });
   }
 
   @override
@@ -107,6 +129,22 @@ class _EpisodeCommentsPageState extends State<EpisodeCommentsPage> {
                 SliverPadding(
                   padding: EdgeInsets.fromLTRB(gutter, 12, gutter, 4),
                   sliver: SliverToBoxAdapter(child: _header(context)),
+                ),
+                SliverPadding(
+                  padding: EdgeInsets.fromLTRB(gutter, 0, gutter, 4),
+                  sliver: SliverToBoxAdapter(
+                    child: CommentsControlBar(
+                      availableWidth: constraints.maxWidth - gutter * 2,
+                      count: _comments.length,
+                      showCount:
+                          (!_isLoading && !_hasFailed) || _comments.isNotEmpty,
+                      isLoading: _isLoading,
+                      isAscending: _isAscending,
+                      canSort: _comments.length > 1,
+                      onToggleSort: _toggleSortOrder,
+                      onRefresh: _loadComments,
+                    ),
+                  ),
                 ),
                 ..._contentSlivers(gutter),
               ],
@@ -201,17 +239,15 @@ class _EpisodeCommentsPageState extends State<EpisodeCommentsPage> {
     return [
       SliverPadding(
         padding: EdgeInsets.symmetric(horizontal: gutter),
-        sliver: SliverList.separated(
-          addAutomaticKeepAlives: false,
-          itemCount: _comments.length,
-          itemBuilder: (context, index) => UserCommentsCard.episode(
-            _comments[index],
-            key: ObjectKey(_comments[index]),
-          ),
-          separatorBuilder: (_, _) => const Divider(
-            thickness: 0.5,
-            indent: 10,
-            endIndent: 10,
+        sliver: SliverList(
+          key: ValueKey(_isAscending),
+          delegate: SliverChildBuilderDelegate(
+            (context, index) => UserCommentsCard.episode(
+              _comments[index],
+              key: ObjectKey(_comments[index]),
+            ),
+            childCount: _comments.length,
+            addAutomaticKeepAlives: false,
           ),
         ),
       ),
@@ -224,10 +260,11 @@ class _EpisodeCommentsPageState extends State<EpisodeCommentsPage> {
             24 + MediaQuery.paddingOf(context).bottom,
           ),
           child: Text(
-            '已显示全部 ${_comments.length} 条讨论 · 来自 Bangumi',
+            '共 ${_comments.length} 条讨论 · 来自 Bangumi',
             textAlign: TextAlign.center,
             style: theme.textTheme.labelSmall?.copyWith(
               color: theme.colorScheme.onSurfaceVariant,
+              fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),
         ),
