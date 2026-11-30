@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_modular/flutter_modular.dart';
 
@@ -6,15 +8,15 @@ import 'package:kazumi/bean/widget/state_presentation.dart';
 import 'package:kazumi/pages/settings/sync/sync_settings_widgets.dart';
 import 'package:kazumi/services/storage/storage.dart';
 import 'package:kazumi/services/sync/bangumi_sync_service.dart';
+import 'package:kazumi/services/sync/bangumi_web_session.dart';
+import 'package:kazumi/services/sync/webdav.dart';
 
 enum _SyncStatus {
-  unconnected('未连接', Icons.link_off_rounded),
-  unconfigured('未配置', Icons.settings_outlined),
-  connecting('正在连接', Icons.sync_rounded),
-  connectionError('连接异常', Icons.error_outline_rounded),
-  enabled('已开启', Icons.check_circle_outline_rounded),
-  disabled('已关闭', Icons.pause_circle_outline_rounded),
-  contentRequired('待选择内容', Icons.tune_rounded);
+  connected('校验通过', Icons.check_circle_outline_rounded),
+  error('校验失败', Icons.error_outline_rounded),
+  checking('检测中', Icons.sync_rounded),
+  unchecked('尚未校验', Icons.link_off_rounded),
+  unconfigured('未配置', Icons.link_off_rounded);
 
   const _SyncStatus(this.label, this.icon);
 
@@ -30,6 +32,47 @@ class SyncSettingsPage extends StatefulWidget {
 }
 
 class _SyncSettingsPageState extends State<SyncSettingsPage> {
+  final _webSession = BangumiWebSession();
+  late final StreamSubscription<void> _settingsChanges;
+
+  @override
+  void initState() {
+    super.initState();
+    _settingsChanges = GStorage.watchSettings([
+      SettingsKeys.bangumiAccessToken,
+      SettingsKeys.bangumiWebCookie,
+      SettingsKeys.bangumiWebValidatedAt,
+      SettingsKeys.bangumiWebValidatedOk,
+      SettingsKeys.bangumiWebValidateIntervalHours,
+      SettingsKeys.webDavURL,
+      SettingsKeys.webDavUsername,
+      SettingsKeys.webDavPassword,
+      SettingsKeys.localBackupDirectory,
+    ]).listen((_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    unawaited(_settingsChanges.cancel());
+    super.dispose();
+  }
+
+  static _SyncStatus _status({
+    required bool configured,
+    bool checking = false,
+    bool? valid,
+  }) {
+    if (!configured) return _SyncStatus.unconfigured;
+    if (checking) return _SyncStatus.checking;
+    return switch (valid) {
+      true => _SyncStatus.connected,
+      false => _SyncStatus.error,
+      null => _SyncStatus.unchecked,
+    };
+  }
+
   Future<void> _open(String route) async {
     await context.pushNamed(route);
     if (mounted) setState(() {});
@@ -42,17 +85,28 @@ class _SyncSettingsPageState extends State<SyncSettingsPage> {
           listenable: BangumiSyncService(),
           builder: (context, _) {
             final bangumi = BangumiSyncService();
-            final hasCredentials = bangumi.hasSyncCredentials;
-            final bangumiEnabled =
-                GStorage.getSetting(SettingsKeys.bangumiSyncEnable);
+            final tokenValidation = bangumi.tokenValidation;
+            final webValidation = bangumi.webValidation;
+            final webDav = WebDav();
+            final webDavConnected = webDav.initialized &&
+                webDav.webDavURL.trim() ==
+                    GStorage.getSetting(SettingsKeys.webDavURL).trim() &&
+                webDav.webDavUsername ==
+                    GStorage.getSetting(SettingsKeys.webDavUsername) &&
+                webDav.webDavPassword ==
+                    GStorage.getSetting(SettingsKeys.webDavPassword);
+            final hasToken = GStorage.getSetting(
+              SettingsKeys.bangumiAccessToken,
+            ).trim().isNotEmpty;
+            final hasWebSession = GStorage.getSetting(
+              SettingsKeys.bangumiWebCookie,
+            ).trim().isNotEmpty;
+            final hasCredentials = hasToken || hasWebSession;
             final hasServer =
                 GStorage.getSetting(SettingsKeys.webDavURL).trim().isNotEmpty;
-            final webDavEnabled =
-                GStorage.getSetting(SettingsKeys.webDavEnable);
-            final hasSyncContent =
-                GStorage.getSetting(SettingsKeys.webDavEnableHistory) ||
-                    GStorage.getSetting(SettingsKeys.webDavEnableCollect) ||
-                    GStorage.getSetting(SettingsKeys.webDavEnableDanmakuShield);
+            final localBackupEnabled = GStorage.getSetting(
+              SettingsKeys.localBackupDirectory,
+            ).trim().isNotEmpty;
             final colors = Theme.of(context).colorScheme;
             final cards = [
               _SyncServiceCard(
@@ -63,15 +117,26 @@ class _SyncSettingsPageState extends State<SyncSettingsPage> {
                 icon: Icons.bookmarks_rounded,
                 color: colors.secondaryContainer,
                 onColor: colors.onSecondaryContainer,
-                status: bangumi.isConnecting
-                    ? _SyncStatus.connecting
-                    : bangumi.lastError != null
-                        ? _SyncStatus.connectionError
-                        : !hasCredentials
-                            ? _SyncStatus.unconnected
-                            : bangumiEnabled
-                                ? _SyncStatus.enabled
-                                : _SyncStatus.disabled,
+                statuses: [
+                  _SyncStatusChip(
+                    label: '凭据',
+                    status: _status(
+                      configured: hasToken,
+                      checking: bangumi.isCheckingToken,
+                      valid: tokenValidation?.valid,
+                    ),
+                    message: tokenValidation?.error,
+                  ),
+                  _SyncStatusChip(
+                    label: '网页',
+                    status: _status(
+                      configured: hasWebSession,
+                      checking: bangumi.isCheckingWebSession,
+                      valid: webValidation?.valid ?? _webSession.cachedValidation,
+                    ),
+                    message: webValidation?.error,
+                  ),
+                ],
                 action: hasCredentials ? '管理追番同步' : '连接 Bangumi',
                 onPressed: () => _open('/settings/bangumi/'),
               ),
@@ -83,13 +148,30 @@ class _SyncSettingsPageState extends State<SyncSettingsPage> {
                 icon: Icons.devices_rounded,
                 color: colors.tertiaryContainer,
                 onColor: colors.onTertiaryContainer,
-                status: !hasServer
-                    ? _SyncStatus.unconfigured
-                    : webDavEnabled
-                        ? hasSyncContent
-                            ? _SyncStatus.enabled
-                            : _SyncStatus.contentRequired
-                        : _SyncStatus.disabled,
+                statuses: [
+                  _SyncStatusChip(
+                    label: '网络',
+                    status: _status(
+                      configured: hasServer,
+                      checking: webDav.isPinging,
+                      valid: webDav.lastPingError != null
+                          ? false
+                          : webDavConnected
+                              ? true
+                              : null,
+                    ),
+                    message: webDav.lastPingError,
+                  ),
+                  _SyncStatusChip(
+                    label: '本地',
+                    status: localBackupEnabled
+                        ? _SyncStatus.connected
+                        : _SyncStatus.unconfigured,
+                    message: localBackupEnabled
+                        ? '已填写本地保存路径'
+                        : '尚未填写本地保存路径',
+                  ),
+                ],
                 action: hasServer ? '管理多设备同步' : '设置 WebDAV',
                 onPressed: () => _open('/settings/webdav/'),
               ),
@@ -134,7 +216,7 @@ class _SyncServiceCard extends StatelessWidget {
     required this.icon,
     required this.color,
     required this.onColor,
-    required this.status,
+    required this.statuses,
     required this.action,
     required this.onPressed,
   });
@@ -146,7 +228,7 @@ class _SyncServiceCard extends StatelessWidget {
   final IconData icon;
   final Color color;
   final Color onColor;
-  final _SyncStatus status;
+  final List<Widget> statuses;
   final String action;
   final VoidCallback onPressed;
 
@@ -176,7 +258,12 @@ class _SyncServiceCard extends StatelessWidget {
               Expanded(
                 child: Align(
                   alignment: Alignment.centerRight,
-                  child: _SyncStatusChip(status: status),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    spacing: 6,
+                    children: statuses,
+                  ),
                 ),
               ),
             ],
@@ -211,43 +298,73 @@ class _SyncServiceCard extends StatelessWidget {
 }
 
 class _SyncStatusChip extends StatelessWidget {
-  const _SyncStatusChip({required this.status});
+  const _SyncStatusChip({
+    required this.label,
+    required this.status,
+    this.message,
+  });
 
+  final String label;
   final _SyncStatus status;
+  final String? message;
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final (background, foreground) = switch (status) {
-      _SyncStatus.connectionError => (
-          colors.errorContainer,
-          colors.onErrorContainer
-        ),
-      _SyncStatus.enabled => (
+      _SyncStatus.connected => (
           colors.primaryContainer,
           colors.onPrimaryContainer
         ),
+      _SyncStatus.error => (colors.errorContainer, colors.onErrorContainer),
       _ => (colors.surfaceContainerHighest, colors.onSurfaceVariant),
     };
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-      decoration: BoxDecoration(
-        color: background,
-        borderRadius: BorderRadius.circular(20),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(status.icon, size: 16, color: foreground),
-          const SizedBox(width: 6),
-          Flexible(
-            child: Text(status.label,
-                style: Theme.of(context)
-                    .textTheme
-                    .labelMedium
-                    ?.copyWith(color: foreground)),
+    final description = message ?? '$label：${status.label}';
+    final textStyle =
+        Theme.of(context).textTheme.labelMedium?.copyWith(color: foreground);
+    final labelText = TextPainter(
+      text: TextSpan(text: '凭据', style: textStyle),
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+      maxLines: 1,
+    )..layout();
+    // Measure one shared label so all four badges stay equally narrow.
+    final width = labelText.width.ceilToDouble() + 16 + 6 + 16;
+    labelText.dispose();
+    return Tooltip(
+      message: description,
+      excludeFromSemantics: true,
+      child: Semantics(
+        label: description,
+        excludeSemantics: true,
+        child: Container(
+          width: width,
+          alignment: Alignment.center,
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+          decoration: BoxDecoration(
+            color: background,
+            borderRadius: BorderRadius.circular(20),
           ),
-        ],
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              if (status == _SyncStatus.checking)
+                SizedBox.square(
+                  dimension: 16,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: foreground,
+                  ),
+                )
+              else
+                Icon(status.icon, size: 16, color: foreground),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(label, textAlign: TextAlign.center, style: textStyle),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

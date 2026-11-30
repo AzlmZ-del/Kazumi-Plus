@@ -29,11 +29,10 @@ class BangumiSyncPage extends StatefulWidget {
 }
 
 class _BangumiSyncPageState extends State<BangumiSyncPage> {
-  /// Access Token 输入框高度，与「网页登录」卡片里的输入框统一为 48。
+  /// Match the 48dp input height used by the web login card.
   static const double _tokenFieldHeight = 48;
 
-  /// 按钮组与卡片内分隔线的左右内缩一致：分隔线是 `indent: 16 / endIndent: 16`。
-  /// 与「网页登录」卡的同名常量 `_buttonInset` 取同一个值。
+  /// Match the 16dp divider inset and `_buttonInset` in the web login card.
   static const double _buttonInset = 16;
 
   final _tokenController = TextEditingController();
@@ -44,17 +43,16 @@ class _BangumiSyncPageState extends State<BangumiSyncPage> {
   String? _message;
   bool _failed = false;
 
-  /// 两个可折叠卡片的展开态，仅用于驱动右侧箭头（箭头要跟着转）。
-  /// 为 null 时退回 `initiallyExpanded` 的默认值。
+  /// Nullable expansion overrides keep the arrows in sync while preserving
+  /// the `initiallyExpanded` defaults.
   bool? _accountExpanded;
   bool? _prefsExpanded;
 
-  /// 「Bangumi 账号」卡面板展开/收起的真控制器：保存成功后的自动收起
-  /// 必须走 `collapse()`，只改 `_accountExpanded` 布尔只会转箭头、
-  /// 面板纹丝不动（`ExpansionTile` 的展开动画由控制器驱动）。
+  /// Collapse through the controller after saving; changing `_accountExpanded`
+  /// alone rotates the arrow without collapsing the `ExpansionTile`.
   final ExpansibleController _accountController = ExpansibleController();
 
-  /// 「自动同步追番」卡片展开态：展开后露出「立即同步追番」按钮。
+  /// Expanding the sync card reveals the immediate sync action.
   bool _autoExpanded = false;
 
   bool get _busy => _action != null || _bangumi.isConnecting;
@@ -90,18 +88,16 @@ class _BangumiSyncPageState extends State<BangumiSyncPage> {
     try {
       await _bangumi.saveToken(_tokenController.text);
       if (mounted) {
-        // 保存成功后的「已连接 用户名」不再在输入框下重复展示——
-        // 卡片头部的副标题（「已连接 · 用户名」）刷新后就有同样的信息。
         _tokenController.text = GStorage.getSetting(
           SettingsKeys.bangumiAccessToken,
         );
       }
-      // Token 验证并保存成功 → 自动备份一次凭据（用户凭据开关开启时）。
-      // fire-and-forget：面板收起不等云端上传，失败由服务层弹提示。
+      // Back up verified credentials when enabled without delaying panel collapse.
+      // The service reports any upload failure.
       unawaited(WebDav().autoBackupCredentialsAfterSave());
       unawaited(inject<LocalBackupService>().autoBackupCredentialsAfterSave());
-      // 配好就收起来（与「同步服务器」卡同款）：挪到本帧结束后执行，
-      // 避免被 toast/状态刷新触发的 rebuild 盖回去。
+      // Defer collapse until the frame ends so toast or state rebuilds
+      // do not reopen the configured panel.
       if (mounted) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted) return;
@@ -150,11 +146,9 @@ class _BangumiSyncPageState extends State<BangumiSyncPage> {
     }
   }
 
-  /// 「立即同步追番」与 WebDAV 页三个同步按钮同款：开始、成功、失败都弹
-  /// 胶囊提示（toast），不再往页面里塞常驻反馈条。
-  ///
-  /// 同步进度走「可更新胶囊」：整条胶囊只插一次，onProgress 每次回调只换
-  /// 文字不重建（避免逐条重弹的闪烁），结束时换上成功/失败文案再收掉。
+  /// Match the WebDAV sync toasts for start, success, and failure.
+  /// Update one progress toast in place to avoid flicker, then show the result
+  /// before dismissing it.
   Future<void> _sync() async {
     if (_busy) return;
     if (_tokenController.text.trim() !=
@@ -171,7 +165,7 @@ class _BangumiSyncPageState extends State<BangumiSyncPage> {
       _message = null;
     });
     KazumiDialog.showToast(message: '正在连接 Bangumi…');
-    // 第一条进度回调到达前胶囊先不显示；连上后由 onProgress 常驻刷新。
+    // Wait for the first progress callback before displaying the persistent toast.
     UpdatableKazumiToast? progressToast;
     try {
       await _bangumi.syncCollectibles(
@@ -217,8 +211,8 @@ class _BangumiSyncPageState extends State<BangumiSyncPage> {
       final showToast = GStorage.getSetting(
         SettingsKeys.bangumiImmediateSyncToastEnable,
       );
-      // 常驻反馈条只剩错误兜底职责：开关切换（_connect）等失败的错误消息，
-      // 以及服务层 lastError。同步操作本身已改走胶囊提示，见 `_sync`。
+      // Keep persistent feedback for connection errors and the service lastError;
+      // `_sync` reports its progress and outcome through toasts.
       final message =
           _message ?? (_tokenError == null ? _bangumi.lastError : null);
       return PopScope(
@@ -235,8 +229,7 @@ class _BangumiSyncPageState extends State<BangumiSyncPage> {
                 description: '同步想看、在看、看过等追番状态。',
               ),
               _accountCard(tokenConfigured),
-              // 连接/授权类错误归「Bangumi 账号」卡管，紧贴其下展示，
-              // 不再落到「自动同步追番」与「同步偏好」之间。
+              // Keep connection and authorization errors directly below the account card.
               if (message != null)
                 SyncFeedback(
                   message: message,
@@ -259,12 +252,11 @@ class _BangumiSyncPageState extends State<BangumiSyncPage> {
                       setState(() => _prefsExpanded = value),
                   minTileHeight: kSyncCardTileHeight,
                   tilePadding: const EdgeInsets.symmetric(horizontal: 20),
-                  // 顶部缝隙统一由 `childrenPadding` 提供，六张卡一致。
-                  // 里面的 `RadioListTile` 自带内边距，会比其他卡稍显宽松，
-                  // 属 `ListTile` 固有行为，不再逐项抠。
+                  // `childrenPadding` provides consistent spacing across all six cards.
+                  // Retain the native inner padding of `RadioListTile`.
                   childrenPadding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
                   children: [
-                    // 与【启用 WebDAV】卡同节奏：头部下先来一条线。
+                    // Match the divider below the WebDAV card header.
                     const Divider(height: 1, indent: 16, endIndent: 16),
                     RadioGroup<BangumiSyncPriority>(
                       groupValue: priority,
@@ -280,10 +272,8 @@ class _BangumiSyncPageState extends State<BangumiSyncPage> {
                         children: [
                           for (final option in BangumiSyncPriority.values)
                             RadioListTile<BangumiSyncPriority>(
-                              // dense + 收紧内边距：行高与开关行对齐，
-                              // 否则 RadioListTile 固有的宽松内距会让内容区偏高。
-                              // dense 会把 title 压成 bodyMedium(14sp)，
-                              // 这里显式钉回 bodyLarge(16sp) 保住标题字号。
+                              // Use dense padding to align radio rows with switch rows.
+                              // Restore bodyLarge (16sp) because dense defaults titles to bodyMedium (14sp).
                               dense: true,
                               contentPadding:
                                   const EdgeInsets.symmetric(horizontal: 16),
@@ -304,8 +294,7 @@ class _BangumiSyncPageState extends State<BangumiSyncPage> {
                                   BangumiSyncPriority.timeFirst =>
                                     '网页同步按日期比较，同一天以本机为准',
                                 },
-                                // 与卡片头部副标题同款：12sp + 置灰，
-                                // 盖掉 `ListTile` 默认的 14sp 同色。
+                                // Match header subtitles at 12sp in gray instead of the ListTile 14sp default.
                                 style: syncSwitchSubtitleStyle(context),
                               ),
                             ),
@@ -336,10 +325,8 @@ class _BangumiSyncPageState extends State<BangumiSyncPage> {
     },
   );
 
-  /// 「自动同步追番」卡片：头部是开关，展开后露出「立即同步追番」按钮。
-  ///
-  /// 结构和另外三张卡片一致（`TonalCard` + `ExpansionTile`），
-  /// 高度由 `kSyncCardTileHeight` 钉成 72dp，四张卡片对齐。
+  /// Match the other `TonalCard` and `ExpansionTile` headers at 72dp;
+  /// the header switch controls sync, and expanding reveals the sync action.
   Widget _syncControls(bool configured, bool enabled) => TonalCard(
     elevation: kSyncCardElevation,
     child: ExpansionTile(
@@ -369,19 +356,17 @@ class _BangumiSyncPageState extends State<BangumiSyncPage> {
         ],
       ),
       onExpansionChanged: (value) => setState(() => _autoExpanded = value),
-      // 垂直 padding 留 0，高度交给 `minTileHeight` 钉在 72dp：
-      // 加 4+4 会变成 80dp，和其余卡片不齐。
+      // Extra vertical padding would increase the shared 72dp header height to 80dp.
       minTileHeight: kSyncCardTileHeight,
       tilePadding: const EdgeInsets.symmetric(horizontal: 20),
-      // 展开区四边统一 12dp（与其余五张卡一致）。
+      // Match the 12dp expanded-content padding used by the other cards.
       childrenPadding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
-      // 展开区默认 `CrossAxisAlignment.center`（`expansion_tile.dart:689`），
-      // `SyncActionButton` 自带 `Align(centerLeft)`、宽度由 `SizedBox` 钉死，
-      // 这里用 stretch 只为了让外层占满、按钮靠左对齐。
+      // Stretch the content to full width so the fixed-width `SyncActionButton`
+      // stays left aligned instead of following the centered ExpansionTile default.
       expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // 按钮左右边缘对齐卡内 `Divider(indent: 16)`：从 childrenPadding 的
-        // 12dp 再往里缩 16dp，高度由 `SyncActionButton` 钉在 40dp。
+        // Align with `Divider(indent: 16)` inside the 12dp content padding;
+        // `SyncActionButton` keeps its height at 40dp.
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: _buttonInset),
           child: SyncActionButton(
@@ -396,6 +381,59 @@ class _BangumiSyncPageState extends State<BangumiSyncPage> {
     ),
   );
 
+  Widget _accountSubtitle(bool configured) {
+    final connecting =
+        _action == _BangumiAction.connect || _bangumi.isConnecting;
+    final label = connecting
+        ? '正在连接…'
+        : _bangumi.initialized
+        ? _bangumi.username
+        : configured
+        ? _bangumi.usingWebSession
+              ? 'Token 无效或已过期，当前使用网页登录'
+              : _bangumi.lastError != null
+              ? 'Token 待重新验证'
+              : '已保存 Token，待验证'
+        : '使用 Access Token 授权';
+    if (!configured || connecting) {
+      return SyncCardSubtitle(label);
+    }
+    final colors = Theme.of(context).colorScheme;
+    final dotColor = _bangumi.initialized
+        ? Colors.green
+        : _bangumi.usingWebSession || _bangumi.lastError != null
+        ? colors.error
+        : colors.outline;
+    return Semantics(
+      label: _bangumi.initialized ? '已连接，$label' : label,
+      excludeSemantics: true,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          // UID glyphs sit higher than the CJK connection-status text.
+          Transform.translate(
+            offset: Offset(
+              0,
+              MediaQuery.textScalerOf(
+                context,
+              ).scale(_bangumi.initialized ? 1.0 : 1.6),
+            ),
+            child: Container(
+              width: 8,
+              height: 8,
+              decoration: BoxDecoration(
+                color: dotColor,
+                shape: BoxShape.circle,
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          Flexible(child: SyncCardSubtitle(label)),
+        ],
+      ),
+    );
+  }
+
   Widget _accountCard(bool configured) => TonalCard(
     elevation: kSyncCardElevation,
     child: ExpansionTile(
@@ -407,39 +445,24 @@ class _BangumiSyncPageState extends State<BangumiSyncPage> {
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          // 「测试连接」搬到这里，紧贴右侧箭头。
-          // 只在已保存授权信息时出现——没有 token 就没有可测的连接。
+          // Show the connection test beside the arrow only when a token is saved.
           if (configured) ...[_testConnectButton(), const SizedBox(width: 2)],
           SyncExpandChevron(expanded: _accountExpanded ?? !configured),
         ],
       ),
       onExpansionChanged: (value) => setState(() => _accountExpanded = value),
-      // 垂直 padding 留 0，高度交给 `minTileHeight` 钉在 72dp：
-      // 加 4+4 会变成 80dp，和其余卡片不齐。
+      // Extra vertical padding would increase the shared 72dp header height to 80dp.
       minTileHeight: kSyncCardTileHeight,
       tilePadding: const EdgeInsets.symmetric(horizontal: 20),
-      // 展开区四边统一 12dp（与其余五张卡一致）。
+      // Match the 12dp expanded-content padding used by the other cards.
       childrenPadding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
       leading: const Icon(Icons.account_circle_outlined),
       title: SyncCardTitle(configured ? 'Bangumi 账号' : '连接 Bangumi 账号'),
-      // 连接状态（原来在卡片底部单独一行）并进副标题。
-      subtitle: SyncCardSubtitle(
-        _action == _BangumiAction.connect || _bangumi.isConnecting
-            ? '正在连接…'
-            : _bangumi.initialized
-            ? '已连接 · ${_bangumi.username}'
-            : configured
-            ? _bangumi.usingWebSession
-                ? 'Token 无效或已过期，当前使用网页登录'
-                : _bangumi.lastError != null
-                ? 'Token 待重新验证'
-                : '已保存 Token，待验证'
-            : '使用 Access Token 授权',
-      ),
+      subtitle: _accountSubtitle(configured),
       children: [
-        // 顶部间距统一由 `childrenPadding` 的 12dp 提供，这里不再塞占位。
-        // 输入框本体固定 48 高，与「网页登录」卡片里的三个输入框保持一致。
-        // 报错/提示文字排在框外（errorText 会把框撑高，所以这里只在无错误时锁高）。
+        // `childrenPadding` supplies the top gap; match the 48dp web login fields.
+        // Keep errors and hints outside the field because errorText increases its
+        // height; enforce the fixed height only when there is no error.
         SizedBox(
           height: _tokenFieldHeight,
           child: TextField(
@@ -464,8 +487,8 @@ class _BangumiSyncPageState extends State<BangumiSyncPage> {
                 tooltip: _passwordVisible ? '隐藏授权码' : '显示授权码',
                 onPressed: () =>
                     setState(() => _passwordVisible = !_passwordVisible),
-                // 图标表示「当前状态」：密文时画斜杠眼（已隐藏），
-                // 明文时画睁眼（已显示）。之前反着来，看着像状态标错了。
+                // Display the current visibility state: a crossed-out eye for hidden text,
+                // and an open eye for visible text.
                 icon: Icon(
                   _passwordVisible
                       ? Icons.visibility_rounded
@@ -475,8 +498,8 @@ class _BangumiSyncPageState extends State<BangumiSyncPage> {
             ),
           ),
         ),
-        // 输入框下只兜错误红字；「正在验证…」进度由「验证并保存」按钮的
-        // 文案与置灰表达，不再重复展示。
+        // Reserve the text below the field for errors; the save button already shows
+        // verification progress through its label and disabled state.
         if (_tokenError != null) ...[
           const SizedBox(height: 6),
           Text(
@@ -488,17 +511,13 @@ class _BangumiSyncPageState extends State<BangumiSyncPage> {
           ),
         ],
         const SizedBox(height: 12),
-        // 按钮组的左右边缘与「网页登录」卡的分隔线对齐：那里是
-        // `Divider(indent: 16, endIndent: 16)`，即从 `childrenPadding` 的 12dp
-        // 再往里缩 16dp，所以这里补上同样的 `_buttonInset`。
+        // Match the web login divider by applying `_buttonInset` (16dp)
+        // inside the 12dp content padding.
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: _buttonInset),
-          // 两颗按钮等宽平分整行、等高 `kSyncBundledButtonHeight`，与
-          // 「网页登录」卡的「重新检查 / 退出登录」保持同一套规格：
-          // `Expanded` 给紧宽度、`SizedBox` 只钉高度（`FilledButton` 内部的
-          // `_InputPadding` 会放松约束，单靠 `stretch` 拿不到满宽）。
-          // 左边那颗仍是 M3 默认的裸 `TextButton.icon`（无底色），
-          // 但同样占半行，右边「验证并保存」才能与「退出登录」完全同宽。
+          // Match the web login actions with equal widths and `kSyncBundledButtonHeight`.
+          // Use `Expanded` and `SizedBox` because FilledButton `_InputPadding` relaxes
+          // stretch constraints; the unfilled `TextButton.icon` still needs half the row.
           child: Row(
             children: [
               Expanded(
@@ -528,13 +547,13 @@ class _BangumiSyncPageState extends State<BangumiSyncPage> {
             ],
           ),
         ),
-        // 「测试连接」已移到卡片头部的箭头左侧，这里不再重复一行状态文字。
+        // The header contains the connection test, so no separate status row is needed.
       ],
     ),
   );
 
-  /// 卡片头部的「测试连接」小按钮，样式沿用 `StateActionButton.tonal`
-  /// 但压缩到 28dp 高、左右 8dp、12sp 字号，塞进 72dp 高的头部里不撑高。
+  /// Keep the tonal connection action at 28dp high with 8dp horizontal padding
+  /// and 12sp text so it fits within the 72dp card header.
   Widget _testConnectButton() {
     final label = _action == _BangumiAction.connect || _bangumi.isConnecting
         ? '连接中…'

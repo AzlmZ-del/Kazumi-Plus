@@ -25,6 +25,29 @@ class BangumiSyncService extends ChangeNotifier {
 
   bool _isConnecting = false;
   bool get isConnecting => _isConnecting;
+  bool _checkingWeb = false;
+  bool get isCheckingToken => _isConnecting && !_checkingWeb;
+  bool get isCheckingWebSession => _isConnecting && _checkingWeb;
+
+  // Keep credential-bound results so status readers never initiate verification.
+  ({String token, bool valid, String? error})? _tokenValidation;
+  ({String cookie, String token, bool valid, String? error})? _webValidation;
+
+  ({bool valid, String? error})? get tokenValidation {
+    final result = _tokenValidation;
+    if (result == null || result.token != _configuredToken) return null;
+    return (valid: result.valid, error: result.error);
+  }
+
+  ({bool valid, String? error})? get webValidation {
+    final result = _webValidation;
+    if (result == null ||
+        result.cookie != _cookie ||
+        result.token != _configuredToken) {
+      return null;
+    }
+    return (valid: result.valid, error: result.error);
+  }
 
   String? _lastError;
   String? get lastError => _lastError;
@@ -46,6 +69,7 @@ class BangumiSyncService extends ChangeNotifier {
   void webCredentialsChanged() {
     _checkedCookie = null;
     _checkedForToken = null;
+    _webValidation = null;
     notifyListeners();
   }
 
@@ -67,12 +91,14 @@ class BangumiSyncService extends ChangeNotifier {
     _verifiedToken = null;
     _username = '';
     _lastError = null;
+    _tokenValidation = null;
+    _webValidation = null;
     notifyListeners();
   }
 
-  /// 从备份恢复凭据后调用：丢掉内存里的校验结果，让界面按新 token 重读。
+  /// Discards cached validation so the UI uses the restored credentials.
   ///
-  /// 不写存储——那份刚被恢复流程覆盖过。恢复后由调用方决定是否重新 [ping]。
+  /// Leaves restored storage untouched; the caller decides whether to [ping].
   void reloadAfterRestore() => resetForTesting();
 
   Future<void> ping() => _operations.run(_connectConfiguredToken);
@@ -108,6 +134,7 @@ class BangumiSyncService extends ChangeNotifier {
     _verifiedToken = null;
     _username = '';
     final cookie = _cookie;
+    _checkingWeb = true;
     _isConnecting = true;
     notifyListeners();
     try {
@@ -122,9 +149,16 @@ class BangumiSyncService extends ChangeNotifier {
       _checkedCookie = cookie;
       _checkedForToken = token;
       _lastError = null;
+      _webValidation = (cookie: cookie, token: token, valid: true, error: null);
       return uid;
     } catch (e) {
       _lastError = describeError(e);
+      _webValidation = (
+        cookie: cookie,
+        token: token,
+        valid: false,
+        error: _lastError,
+      );
       rethrow;
     } finally {
       _isConnecting = false;
@@ -136,19 +170,27 @@ class BangumiSyncService extends ChangeNotifier {
     if (token.isEmpty) {
       throw StateError('请先连接 Bangumi 账号');
     }
-    final user = await BangumiApi.getCurrentUser(accessToken: token);
-    final name = user?.username;
-    final uid = user?.id;
-    if (name == null || name.trim().isEmpty || uid == null || uid <= 0) {
-      throw const FormatException('Bangumi 用户信息不完整');
+    try {
+      final user = await BangumiApi.getCurrentUser(accessToken: token);
+      final name = user?.username;
+      final uid = user?.id;
+      if (name == null || name.trim().isEmpty || uid == null || uid <= 0) {
+        throw const FormatException('Bangumi 用户信息不完整');
+      }
+      _tokenValidation = (token: token, valid: true, error: null);
+      return (name: name, uid: uid);
+    } catch (e) {
+      if (token == _configuredToken) {
+        _tokenValidation = (token: token, valid: false, error: describeError(e));
+      }
+      rethrow;
     }
-    return (name: name, uid: uid);
   }
 
   static String _tokenFingerprint(String token) =>
       sha256.convert(utf8.encode(token)).toString();
 
-  // 将 UID 与已验证的 Token 绑定，避免更换 Token 后使用旧账号的 Cookie。
+  // Bind the UID to the verified token to prevent cross-account cookie reuse.
   Future<void> _rememberTokenAccount(String token, int uid) async {
     final binding = '${_tokenFingerprint(token)}:$uid';
     if (GStorage.getSetting(SettingsKeys.bangumiVerifiedTokenAccount) !=
@@ -172,6 +214,7 @@ class BangumiSyncService extends ChangeNotifier {
 
   Future<void> _connectConfiguredToken() async {
     _checkedCookie = null;
+    _checkingWeb = false;
     _isConnecting = true;
     _lastError = null;
     notifyListeners();
@@ -196,10 +239,11 @@ class BangumiSyncService extends ChangeNotifier {
     }
   }
 
-  // 先把草稿凭据校验过，再让别的请求用它们。
+  // Validate draft credentials before exposing them to other requests.
   Future<void> saveToken(String value) {
     return _operations.run(() async {
       final token = value.trim();
+      _checkingWeb = false;
       _isConnecting = true;
       notifyListeners();
       try {
@@ -315,7 +359,7 @@ class BangumiSyncService extends ChangeNotifier {
 
   Future<void> _applyLocalMutation(BangumiLocalMutation mutation) async {
     await GStorage.putCollectible(mutation.collectible);
-    // 远端改动也要写进 WebDAV 的增量变更日志。
+    // Remote changes must also reach WebDAV's incremental change log.
     await GStorage.appendCollectChange(
       bangumiId: mutation.collectible.bangumiItem.id,
       action: mutation.changeAction,

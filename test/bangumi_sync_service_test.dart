@@ -84,8 +84,40 @@ void main() {
       expect(bangumi.initialized, isTrue);
       expect(bangumi.username, 'saved-user');
       expect(bangumi.lastError, isNull);
+      expect(bangumi.tokenValidation?.valid, isTrue);
     },
   );
+
+  test('status reads reuse independent credential results without HTTP', () async {
+    await GStorage.putSetting(SettingsKeys.bangumiWebCookie, 'web-cookie');
+    final web = _mockWeb(uid: kMeasuredWebUid);
+    web.adapter.respond = (_) async => _html(_uidPage(kMeasuredWebUid));
+    adapter.respond = (_) async => _json({}, status: 401);
+    final sync = BangumiSyncService.forTesting(web.session);
+
+    expect(sync.tokenValidation, isNull);
+    expect(sync.webValidation, isNull);
+    expect(adapter.requests, isEmpty);
+    expect(web.adapter.requests, isEmpty);
+
+    await sync.connectForSync();
+    for (var i = 0; i < 3; i++) {
+      expect(sync.tokenValidation?.valid, isFalse);
+      expect(sync.tokenValidation?.error, contains('无效'));
+      expect(sync.webValidation?.valid, isTrue);
+      expect(sync.webValidation?.error, isNull);
+    }
+    expect(adapter.requests, hasLength(1));
+    expect(web.adapter.requests, hasLength(1));
+
+    await GStorage.putSetting(SettingsKeys.bangumiWebCookie, 'changed-cookie');
+    expect(sync.webValidation, isNull);
+    expect(sync.tokenValidation?.valid, isFalse);
+    await GStorage.putSetting(SettingsKeys.bangumiAccessToken, 'changed-token');
+    expect(sync.tokenValidation, isNull);
+    expect(adapter.requests, hasLength(1));
+    expect(web.adapter.requests, hasLength(1));
+  });
 
   test('enabling sends authorization while sync is disabled', () async {
     await GStorage.putSetting(SettingsKeys.bangumiSyncEnable, false);
