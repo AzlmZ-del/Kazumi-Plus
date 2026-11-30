@@ -204,6 +204,52 @@ void main() {
       );
     }
   }
+
+  // R18 entries serve subject-scoped reads only to authorized callers: the
+  // official API answers them anonymously with 404.
+  final subjectScoped = <String, Future<dynamic> Function()>{
+    'characters': () => BangumiApi.getCharatersByBangumiID(29213),
+    'staff': () => BangumiApi.getBangumiStaffByID(29213),
+    'relations': () => BangumiApi.getBangumiRelationsByID(29213),
+  };
+
+  for (final mode in ['direct', 'ech', 'mirror']) {
+    for (final endpoint in subjectScoped.entries) {
+      test(
+        '$mode ${endpoint.key} attaches the token to subject-scoped reads',
+        () async {
+          await GStorage.putSetting(SettingsKeys.bangumiAcceleration, mode);
+          final adapter = install();
+          await endpoint.value();
+          expect(adapter.urls, hasLength(1));
+          expect(
+            adapter.headers.single['Authorization'],
+            mode == 'mirror' ? isNull : 'Bearer tok',
+          );
+          expect(
+            adapter.extras.single[echExtra.keys.single],
+            mode == 'mirror' ? isNull : isTrue,
+          );
+        },
+      );
+    }
+  }
+
+  for (final mode in ['direct', 'ech']) {
+    for (final endpoint in subjectScoped.entries) {
+      test(
+        '$mode ${endpoint.key} retries anonymously when the token is rejected',
+        () async {
+          await GStorage.putSetting(SettingsKeys.bangumiAcceleration, mode);
+          final adapter = install()..statuses = const [401, 200];
+          await endpoint.value();
+          expect(adapter.urls, hasLength(2));
+          expect(adapter.headers.first['Authorization'], 'Bearer tok');
+          expect(adapter.headers.last['Authorization'], isNull);
+        },
+      );
+    }
+  }
 }
 
 class _TestPaths extends PathProviderPlatform {

@@ -463,7 +463,7 @@ class BangumiApi {
   }
 
   static Future<List<BangumiRelation>> getBangumiRelationsByID(int id) async {
-    final jsonData = await _client.get(
+    final jsonData = await _getSubjectScoped(
       ApiEndpoints.formatUrl(
         ApiEndpoints.bangumiAPIDomain + ApiEndpoints.bangumiRelationsByID,
         [id],
@@ -653,8 +653,22 @@ class BangumiApi {
     };
   }
 
+  /// Subject-scoped reads that R18 entries serve only to authorized callers.
+  ///
+  /// The official API answers them anonymously with 404 while a rejected token
+  /// gets 401, so attach the saved token first and fall back to anonymous so a
+  /// stale token cannot blank the page.
+  static Future<dynamic> _getSubjectScoped(String url) =>
+      _requestWithAuthFallback(
+        (anonymous) => _client.get(
+          url,
+          anonymous: anonymous,
+          requiresAuth: !anonymous,
+        ),
+      );
+
   static Future<StaffResponse> getBangumiStaffByID(int id) async {
-    final jsonData = await _client.get(
+    final jsonData = await _getSubjectScoped(
       ApiEndpoints.formatUrl(
           ApiEndpoints.bangumiAPIDomain + ApiEndpoints.bangumiStaffByID, [id]),
     );
@@ -662,7 +676,7 @@ class BangumiApi {
   }
 
   static Future<CharactersResponse> getCharatersByBangumiID(int id) async {
-    final jsonData = await _client.get(
+    final jsonData = await _getSubjectScoped(
       ApiEndpoints.formatUrl(
           ApiEndpoints.bangumiAPIDomain + ApiEndpoints.bangumiCharacterByID,
           [id]),
