@@ -27,12 +27,45 @@ class DioLoggerInterceptor extends Interceptor {
     final elapsed = _elapsed(err.requestOptions);
     final statusCode = err.response?.statusCode;
     final status = statusCode == null ? err.type.name : statusCode.toString();
+    final safeMessage = _safeDiagnostic(err.message);
+    final cause = _formatCause(err.error);
+    final details = [
+      ?safeMessage,
+      if (cause != null) 'cause=$cause',
+    ].join(' | ');
     KazumiLogger().w(
       'HTTP: <-- $status ${err.requestOptions.method} ${err.requestOptions.uri}'
       '${elapsed == null ? '' : ' ${elapsed}ms'}',
-      error: err.message,
+      error: details.isEmpty ? null : details,
     );
     handler.next(err);
+  }
+
+  String? _formatCause(Object? error) {
+    if (error == null) return null;
+    final message = _safeDiagnostic(error.toString());
+    return message == null
+        ? error.runtimeType.toString()
+        : '${error.runtimeType}: $message';
+  }
+
+  String? _safeDiagnostic(Object? value) {
+    if (value == null) return null;
+    var message = value.toString().replaceAll(RegExp(r'\s+'), ' ').trim();
+    message = message.replaceAll(
+      RegExp(r'https?://[^\s)\]}<>]+', caseSensitive: false),
+      '[url]',
+    );
+    message = message.replaceAll(RegExp(r'[?&][^\s]+'), '[query]');
+    message = message.replaceAll(
+      RegExp(
+        r'\b(authorization|proxy-authorization|cookie|set-cookie)\s*[:=]\s*[^,]+',
+        caseSensitive: false,
+      ),
+      r'$1=[redacted]',
+    );
+    if (message.length > 240) message = '${message.substring(0, 240)}…';
+    return message.isEmpty ? null : message;
   }
 
   int? _elapsed(RequestOptions options) {

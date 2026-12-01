@@ -5,17 +5,22 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.util.Log
 import io.flutter.plugin.common.MethodChannel
+import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.URL
+import java.net.URLEncoder
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.Callable
 import java.util.concurrent.ConcurrentHashMap
@@ -26,12 +31,15 @@ import java.util.concurrent.Semaphore
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
-/** 一个非 VPN 出口同时服务 Dio、WebView 和 mpv，不解密 TLS。 */
+/** A single non-VPN egress shared by Dio, WebView and mpv; TLS is never decrypted. */
 internal class DirectProxyServer(private val context: Context) {
     companion object {
+        private const val TAG = "KazumiDirectProxy"
         private const val NETWORK_TIMEOUT_MS = 8000L
         private const val IO_TIMEOUT_MS = 15000
         private const val MAX_CONNECTIONS = 64
+        private const val DOH_HOST = "dns.alidns.com"
+        private const val DOH_TIMEOUT_MS = 3000
     }
 
     private val lock = Any()
@@ -46,7 +54,7 @@ internal class DirectProxyServer(private val context: Context) {
     private val workers = Executors.newCachedThreadPool { r ->
         Thread(r, "direct-proxy").apply { isDaemon = true }
     }
-    // DNS 超时后系统解析不一定响应 interrupt，单独限流，避免无限增长线程。
+    // Timed-out system lookups may ignore interrupts, so DNS runs on a bounded pool to cap thread growth.
     private val dns = ThreadPoolExecutor(4, 4, 0L, TimeUnit.MILLISECONDS,
         ArrayBlockingQueue<Runnable>(MAX_CONNECTIONS),
         { r -> Thread(r, "direct-proxy-dns").apply { isDaemon = true } })
@@ -81,7 +89,7 @@ internal class DirectProxyServer(private val context: Context) {
             attempt = a
             fresh = a
             cm = manager
-            // 申请和回调均受期限约束，不能让等待物理网络的调用悬空。
+            // Both the request and its callbacks are deadline-bound so callers waiting for a physical network never hang.
             a.timeout = timers.schedule({
                 failAttempt(a, "NO_NETWORK", "没有可用的非 VPN 网络")
             }, NETWORK_TIMEOUT_MS, TimeUnit.MILLISECONDS)
@@ -149,7 +157,7 @@ internal class DirectProxyServer(private val context: Context) {
         override fun onUnavailable() {
             val pending = synchronized(lock) {
                 if (gen != generation || callback !== this) return
-                // 系统已注销这次申请，不再重复 unregister。
+                // The system has already released this request; do not unregister it again.
                 callback = null
                 attempt
             }
@@ -177,7 +185,9 @@ internal class DirectProxyServer(private val context: Context) {
                 tracked.forEach { closeQuietly(it) }
                 tracked.clear()
             }
+            val networkChanged = currentNetwork != network
             currentNetwork = network
+            if (networkChanged) Log.i(TAG, "selected non-VPN network=$network")
             try {
                 var server = listener
                 if (server == null || server.isClosed) {
@@ -267,7 +277,11 @@ internal class DirectProxyServer(private val context: Context) {
             val network = synchronized(lock) { currentNetwork }
                 ?: run { sendError(out, 503, "Service Unavailable"); return }
             remote = try { connectRemote(network, destination.first) }
-                catch (_: Exception) { sendError(out, 502, "Bad Gateway"); return }
+                catch (error: Exception) {
+                    logFailure("upstream connect failed host=${destination.first.host}:${destination.first.port}", error)
+                    sendError(out, 502, "Bad Gateway")
+                    return
+                }
             val peer = remote
             val peerOut = peer.getOutputStream()
             val peerIn = BufferedInputStream(peer.getInputStream())
@@ -278,7 +292,11 @@ internal class DirectProxyServer(private val context: Context) {
                 client.soTimeout = 0
                 peer.soTimeout = 0
                 sending = workers.submit(Runnable {
-                    try { input.copyTo(peerOut) } finally { closeQuietly(peer) }
+                    try { input.copyTo(peerOut) }
+                    catch (error: Exception) {
+                        Log.w(TAG, "tunnel client-to-upstream failed exception=${error.javaClass.simpleName}")
+                        throw error
+                    } finally { closeQuietly(peer) }
                 })
                 peerIn.copyTo(out)
                 out.flush()
@@ -293,13 +311,16 @@ internal class DirectProxyServer(private val context: Context) {
                 out.write("HTTP/1.1 100 Continue\r\n\r\n".toByteArray(Charsets.ISO_8859_1))
                 out.flush()
             }
-            // 同时读取响应；请求体发送完继续监测客户端关闭，让取消能关闭出站 socket。
+            // Keep reading after the body so cancellation closes the upstream socket.
             sending = workers.submit(Runnable {
                 try {
                     pumpBody(input, peerOut, headers)
                     peerOut.flush()
                     client.soTimeout = 0
-                    while (input.read() != -1) { /* 此连接不接受下一条请求。 */ }
+                    while (input.read() != -1) { }
+                } catch (error: Exception) {
+                    Log.w(TAG, "client-to-upstream forwarding failed exception=${error.javaClass.simpleName}")
+                    throw error
                 } finally { closeQuietly(peer) }
             })
             readingUpstream = true
@@ -323,10 +344,15 @@ internal class DirectProxyServer(private val context: Context) {
             peer.soTimeout = 0
             if (method != "HEAD" && code != 204 && code != 304) peerIn.copyTo(out)
             out.flush()
-        } catch (_: DirectProxyProtocol.BadRequest) {
-            if (!responseStarted) sendError(out,
-                if (readingUpstream) 502 else 400, if (readingUpstream) "Bad Gateway" else "Bad Request")
-        } catch (_: IOException) {
+        } catch (error: DirectProxyProtocol.BadRequest) {
+            if (!responseStarted) {
+                if (readingUpstream) Log.w(TAG,
+                    "upstream response parse failed exception=${error.javaClass.simpleName}")
+                sendError(out, if (readingUpstream) 502 else 400,
+                    if (readingUpstream) "Bad Gateway" else "Bad Request")
+            }
+        } catch (error: IOException) {
+            logFailure("I/O failure responseStarted=$responseStarted readingUpstream=$readingUpstream", error)
             if (!responseStarted) sendError(out, 502, "Bad Gateway")
         } finally {
             closeQuietly(client)
@@ -336,41 +362,151 @@ internal class DirectProxyServer(private val context: Context) {
     }
 
     private fun connectRemote(network: Network, authority: DirectProxyProtocol.Authority): Socket {
-        val lookup = dns.submit(Callable { network.getAllByName(authority.host) })
+        val host = authority.host
+        val dnsStartedAt = System.nanoTime()
+        Log.i(TAG, "DNS start network=$network host=$host")
+        val lookup = try {
+            dns.submit(Callable { network.getAllByName(host) })
+        } catch (error: Exception) {
+            logFailure("DNS submission failed network=$network host=$host", error)
+            throw error
+        }
         val addresses = try {
             lookup.get(IO_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
+        } catch (error: Exception) {
+            logFailure("DNS failed network=$network host=$host elapsed=${elapsedMs(dnsStartedAt)}ms", error)
+            throw error
         } finally {
             lookup.cancel(true)
             dns.purge()
         }
-        if (addresses.isEmpty()) throw IOException("DNS 无结果")
+        Log.i(TAG, "DNS complete network=$network host=$host elapsed=${elapsedMs(dnsStartedAt)}ms addresses=${addresses.joinToString(prefix = "[", postfix = "]") { it.hostAddress }}")
+        if (addresses.isEmpty()) {
+            val error = IOException("DNS returned no addresses")
+            logFailure("DNS returned no addresses network=$network host=$host", error)
+            throw error
+        }
+        val usable = addresses.filterNot(::isUnusableAnswer)
+        val candidates = when {
+            usable.isNotEmpty() -> usable
+            skipsDohFallback(host) -> addresses.toList()
+            else -> queryDoh(network, host).also {
+                Log.i(TAG, "DoH fallback network=$network host=$host addresses=${it.joinToString(prefix = "[", postfix = "]") { a -> a.hostAddress }}")
+            }
+        }
+        if (candidates.isEmpty()) {
+            val error = IOException("DNS returned no usable addresses")
+            logFailure("DNS returned no usable addresses network=$network host=$host", error)
+            throw error
+        }
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(IO_TIMEOUT_MS.toLong())
         var lastError: IOException? = null
-        for (address in addresses) {
+        for (address in candidates) {
             val remaining = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime()).toInt()
-            if (remaining <= 0) break
-            val socket = network.socketFactory.createSocket()
+            if (remaining <= 0) {
+                Log.w(TAG, "TCP connect deadline exhausted host=$host port=${authority.port}")
+                break
+            }
+            val socket = try { network.socketFactory.createSocket() } catch (error: Exception) {
+                logFailure("TCP socket creation failed host=$host port=${authority.port}", error)
+                throw error
+            }
             synchronized(lock) {
                 if (currentNetwork != network || listener == null) {
                     closeQuietly(socket)
                     throw IOException("非 VPN 网络已失效")
                 }
-                // 建连前登记，stop 和 onLost 也能关闭在途 socket。
                 tracked.add(socket)
             }
+            val timeout = if (candidates.size > 1) minOf(remaining, 5000) else remaining
+            val connectStartedAt = System.nanoTime()
+            Log.d(TAG, "TCP connect start host=$host address=${address.hostAddress} port=${authority.port} timeout=${timeout}ms")
             try {
-                val timeout = if (addresses.size > 1) minOf(remaining, 5000) else remaining
                 socket.connect(InetSocketAddress(address, authority.port), timeout)
                 socket.soTimeout = IO_TIMEOUT_MS
+                Log.i(TAG, "TCP connect success host=$host address=${address.hostAddress} port=${authority.port} elapsed=${elapsedMs(connectStartedAt)}ms")
                 return socket
             } catch (error: Exception) {
                 tracked.remove(socket)
                 closeQuietly(socket)
+                logFailure("TCP connect failed host=$host address=${address.hostAddress} port=${authority.port} elapsed=${elapsedMs(connectStartedAt)}ms", error)
                 if (error !is IOException) throw error
                 lastError = error
             }
         }
-        throw lastError ?: IOException("直连连接超时")
+        val error = lastError ?: IOException("Direct connection timed out")
+        logFailure("TCP connect exhausted host=$host port=${authority.port}", error)
+        throw error
+    }
+
+    private fun elapsedMs(startedAt: Long): Long =
+        TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt)
+
+    // Mirrors DohFallbackResolver.isUnusableAnswer on the Dart side; some Wi-Fi
+    // resolvers answer blocked hosts with sinkhole values such as 127.0.0.2 or ::2.
+    private fun isUnusableAnswer(address: InetAddress): Boolean {
+        val bytes = address.address
+        if (bytes.size == 4) {
+            val first = bytes[0].toInt() and 0xff
+            return first == 0 || first == 127 || first >= 224 ||
+                (first == 169 && (bytes[1].toInt() and 0xff) == 254)
+        }
+        if (address.isAnyLocalAddress || address.isLoopbackAddress ||
+            address.isMulticastAddress || address.isLinkLocalAddress) return true
+        return (0 until 12).all { bytes[it] == 0.toByte() }
+    }
+
+    private fun skipsDohFallback(host: String): Boolean {
+        val name = host.lowercase().removeSuffix(".")
+        return !name.contains('.') || name.contains(':') || name == "localhost" ||
+            name.endsWith(".localhost") || name.endsWith(".local") ||
+            name.all { it.isDigit() || it == '.' }
+    }
+
+    // Only A records are accepted so answers can be built with getByAddress,
+    // which never triggers a DNS lookup on the default (VPN) network.
+    private fun queryDoh(network: Network, host: String): List<InetAddress> {
+        val url = URL("https://$DOH_HOST/resolve?name=${URLEncoder.encode(host, "UTF-8")}&type=A")
+        val conn = try { network.openConnection(url) as HttpURLConnection } catch (error: Exception) {
+            logFailure("DoH open failed host=$host", error)
+            return emptyList()
+        }
+        try {
+            conn.connectTimeout = DOH_TIMEOUT_MS
+            conn.readTimeout = DOH_TIMEOUT_MS
+            conn.instanceFollowRedirects = false
+            conn.setRequestProperty("Accept", "application/dns-json")
+            if (conn.responseCode != 200) {
+                Log.w(TAG, "DoH failed host=$host status=${conn.responseCode}")
+                return emptyList()
+            }
+            val body = conn.inputStream.use { it.readBytes() }.toString(Charsets.UTF_8)
+            val answers = JSONObject(body).optJSONArray("Answer") ?: return emptyList()
+            val result = ArrayList<InetAddress>()
+            for (i in 0 until answers.length()) {
+                val record = answers.optJSONObject(i) ?: continue
+                if (record.optInt("type") != 1) continue
+                val parts = record.optString("data").split('.')
+                if (parts.size != 4) continue
+                val octets = parts.map { it.toIntOrNull()?.takeIf { v -> v in 0..255 } }
+                if (octets.any { it == null }) continue
+                val address = InetAddress.getByAddress(host,
+                    ByteArray(4) { octets[it]!!.toByte() })
+                if (!isUnusableAnswer(address)) result.add(address)
+            }
+            return result
+        } catch (error: Exception) {
+            logFailure("DoH failed host=$host", error)
+            return emptyList()
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun logFailure(message: String, error: Throwable) {
+        var cause = error
+        while (cause.cause != null && cause.cause !== cause) cause = cause.cause!!
+        Log.w(TAG, "$message exception=${cause.javaClass.simpleName} message=${cause.message}")
     }
 
     private fun pumpBody(input: InputStream, out: OutputStream, headers: List<Pair<String, String>>) {
