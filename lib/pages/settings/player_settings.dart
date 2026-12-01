@@ -31,6 +31,7 @@ class _PlayerSettingsPageState extends State<PlayerSettingsPage> {
   late bool hAenable;
   late bool androidEnableOpenSLES;
   late bool androidAutoEnterPIP;
+  late bool androidFullscreenSensorLandscape;
   late bool playResume;
   late bool showPlayerError;
   late bool privateMode;
@@ -64,6 +65,8 @@ class _PlayerSettingsPageState extends State<PlayerSettingsPage> {
         GStorage.getSetting<bool>(SettingsKeys.androidEnableOpenSLES);
     androidAutoEnterPIP =
         GStorage.getSetting<bool>(SettingsKeys.androidAutoEnterPIP);
+    androidFullscreenSensorLandscape = GStorage.getSetting<bool>(
+        SettingsKeys.androidFullscreenSensorLandscape);
     playResume = GStorage.getSetting<bool>(SettingsKeys.playResume);
     privateMode = GStorage.getSetting<bool>(SettingsKeys.privateMode);
     showPlayerError = GStorage.getSetting<bool>(SettingsKeys.showPlayerError);
@@ -355,6 +358,21 @@ class _PlayerSettingsPageState extends State<PlayerSettingsPage> {
                   title: Text('自动进入画中画'),
                   description: Text('切到后台时，自动进入画中画'),
                   initialValue: androidAutoEnterPIP,
+                ),
+              if (Platform.isAndroid)
+                SettingsTile.switchTile(
+                  leading: Icons.screen_rotation_rounded,
+                  onToggle: (value) async {
+                    androidFullscreenSensorLandscape =
+                        value ?? !androidFullscreenSensorLandscape;
+                    await GStorage.putSetting<bool>(
+                        SettingsKeys.androidFullscreenSensorLandscape,
+                        androidFullscreenSensorLandscape);
+                    setState(() {});
+                  },
+                  title: Text('全屏横向自动旋转'),
+                  description: Text('关闭系统自动旋转时，全屏仍跟随重力左右翻转'),
+                  initialValue: androidFullscreenSensorLandscape,
                 ),
               SettingsTile.switchTile(
                 leading: Icons.block_rounded,

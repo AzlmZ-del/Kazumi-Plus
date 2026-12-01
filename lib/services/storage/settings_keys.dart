@@ -506,6 +506,11 @@ class SettingsKeys {
     false,
     group: SettingGroup.player,
   );
+  static const androidFullscreenSensorLandscape = SettingKey<bool>(
+    _SettingBoxKey.androidFullscreenSensorLandscape,
+    false,
+    group: SettingGroup.player,
+  );
   static const defaultSuperResolutionMode = SettingKey<int>(
     _SettingBoxKey.defaultSuperResolutionMode,
     1,
@@ -846,6 +851,7 @@ class SettingsKeys {
     androidEnableOpenSLES,
     androidVideoRenderer,
     androidAutoEnterPIP,
+    androidFullscreenSensorLandscape,
     defaultSuperResolutionMode,
     disableSuperResolutionWarning,
     playerDisableAnimations,
@@ -976,6 +982,7 @@ class _SettingBoxKey {
       androidEnableOpenSLES = 'androidEnableOpenSLES',
       androidVideoRenderer = 'androidVideoRenderer',
       androidAutoEnterPIP = 'androidAutoEnterPIP',
+      androidFullscreenSensorLandscape = 'androidFullscreenSensorLandscape',
       defaultSuperResolutionMode = 'defaultSuperResolutionType',
       disableSuperResolutionWarning = 'superResolutionWarn',
       playerDisableAnimations = 'playerDisableAnimations',

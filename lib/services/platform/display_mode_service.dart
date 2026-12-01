@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:kazumi/services/logging/logger.dart';
+import 'package:kazumi/services/storage/storage.dart';
 import 'package:kazumi/utils/device.dart';
 import 'package:window_manager/window_manager.dart';
 
@@ -21,7 +22,19 @@ class DisplayModeService {
         return;
       }
 
-      // 退出时恢复系统方向，原本就是横屏的也要还原。
+      if (Platform.isAndroid) {
+        await _attempt(() => _intentChannel.invokeMethod(
+              'applyVideoFullscreenOrientation',
+              {
+                'fullscreen': fullscreen,
+                'sensor': GStorage.getSetting<bool>(
+                    SettingsKeys.androidFullscreenSensorLandscape),
+              },
+            ));
+        return;
+      }
+
+      // Restore system orientation on exit, including an existing landscape.
       await _attempt(() => SystemChrome.setPreferredOrientations(
             fullscreen
                 ? [
@@ -33,7 +46,7 @@ class DisplayModeService {
     });
   }
 
-  /// 正在离开的页面不能释放属于下一个可见页面的系统栏控制权。
+  /// Outgoing pages cannot release chrome owned by the next visible page.
   static Future<void> setSystemBarsHidden({
     required Object owner,
     required bool hidden,
@@ -55,7 +68,7 @@ class DisplayModeService {
       return _pendingSystemBars ?? Future.value();
     }
     _systemBarsHidden = hidden;
-    // 旋转回执不能拖慢沉浸式切换或路由清理。
+    // Rotation acknowledgements must not delay immersion or route cleanup.
     late final Future<void> request;
     request = (_pendingSystemBars ?? Future<void>.value())
         .then((_) => _attempt(() async {

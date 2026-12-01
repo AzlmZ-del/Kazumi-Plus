@@ -4,6 +4,7 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.BroadcastReceiver
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.app.RemoteAction
@@ -51,6 +52,11 @@ class MainActivity: AudioServiceActivity() {
     private var systemBarsHidden = false
     private var originalWindowBackground: Drawable? = null
     private var windowBackgroundOverridden = false
+    private var awaitingPortraitRelease = false
+    private val releaseOrientation = Runnable {
+        awaitingPortraitRelease = false
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    }
 
     private val actionPipPlayPause = "com.predidit.kazumi.pip.PLAY_PAUSE"
     private val actionPipForward = "com.predidit.kazumi.pip.FORWARD"
@@ -96,7 +102,40 @@ class MainActivity: AudioServiceActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        if (awaitingPortraitRelease &&
+            newConfig.orientation == Configuration.ORIENTATION_PORTRAIT
+        ) {
+            awaitingPortraitRelease = false
+            window.decorView.removeCallbacks(releaseOrientation)
+            window.decorView.postDelayed(releaseOrientation, 300)
+        }
         syncPictureInPictureMode()
+    }
+
+    private fun applyVideoFullscreenOrientation(fullscreen: Boolean, sensor: Boolean) {
+        awaitingPortraitRelease = false
+        window.decorView.removeCallbacks(releaseOrientation)
+        if (fullscreen) {
+            requestedOrientation = if (sensor) {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE
+            }
+            return
+        }
+        if (resources.configuration.smallestScreenWidthDp >= 600 ||
+            resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+        ) {
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            return
+        }
+        // USER_LANDSCAPE obeys the rotation lock, SENSOR_LANDSCAPE does not.
+        // A tapped rotation suggestion pins USER_ROTATION to landscape, and
+        // SystemUI only resets it once the display reaches portrait.
+        // https://source.android.com/docs/core/display/rotate-suggestions
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        awaitingPortraitRelease = true
+        window.decorView.postDelayed(releaseOrientation, 2000)
     }
 
     @Suppress("DEPRECATION")
@@ -112,11 +151,13 @@ class MainActivity: AudioServiceActivity() {
             flutterEngine.dartExecutor.binaryMessenger, DownloadDirectoryHandler.CHANNEL
         )
         downloadDirectoryChannel?.setMethodCallHandler(downloadDirectoryHandler)
-        // 绕过 VPN 的直连通道：规则级「直连」开关的 Android 实现（见 DirectHttpHandler）。
+        // Direct route that bypasses the VPN: the Android side of the
+        // rule-level "direct" switch (see DirectHttpHandler).
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger, DirectHttpHandler.CHANNEL
         ).setMethodCallHandler(DirectHttpHandler(this))
-        // 原样写盘通道：saver_gallery 会重编码，保存原图必须自己写（见 GalleryWriter）。
+        // Byte-exact write channel: saver_gallery re-encodes, so saving the
+        // original image has to be written directly (see GalleryWriter).
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger, GalleryWriter.CHANNEL
         ).setMethodCallHandler(GalleryWriter(this))
@@ -137,6 +178,12 @@ class MainActivity: AudioServiceActivity() {
             } else if (call.method == "setSystemBarsHidden") {
                 systemBarsHidden = call.arguments as? Boolean ?: false
                 applySystemBarsState()
+                result.success(null)
+            } else if (call.method == "applyVideoFullscreenOrientation") {
+                applyVideoFullscreenOrientation(
+                    call.argument<Boolean>("fullscreen") ?: false,
+                    call.argument<Boolean>("sensor") ?: false
+                )
                 result.success(null)
             } else {
                 result.notImplemented()
