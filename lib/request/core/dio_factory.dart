@@ -24,6 +24,7 @@ class DioFactory {
           proxyHost: route.proxy?.host,
           proxyPort: route.proxy?.port,
           allowBadCertificates: route.allowBadCertificates,
+          enableDohFallback: route.mode == SourceNetworkMode.direct,
         ),
         defaultHeaders: {
           'user-agent': getRandomHttpUA(),

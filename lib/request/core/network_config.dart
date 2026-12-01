@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:dio/io.dart';
 import 'package:kazumi/services/logging/logger.dart';
+import 'package:kazumi/services/network/doh_fallback_resolver.dart';
 import 'package:kazumi/services/network/proxy_utils.dart';
 import 'package:kazumi/services/network/system_proxy_service.dart';
 import 'package:kazumi/services/storage/storage.dart';
@@ -16,6 +18,8 @@ class NetworkConfig {
     this.forceDirect = false,
     this.allowBadCertificates = false,
     this.enableLog = true,
+    this.enableDohFallback = false,
+    this.dohResolver,
   });
 
   final Duration connectTimeout;
@@ -25,13 +29,15 @@ class NetworkConfig {
   final int? proxyPort;
   final bool allowBadCertificates;
   final bool enableLog;
+  final bool enableDohFallback;
+  final DohFallbackResolver? dohResolver;
 
   bool get hasProxy => proxyHost != null && proxyPort != null;
 
-  /// true = 完全不使用代理（连 Windows 系统代理回调也不挂）。
-  /// 用于规则级直连：规则声明绕过代理时，系统代理与手动代理一并失效。
+  /// Whether to bypass all proxies, including the Windows system proxy.
+  /// Used when a source rule explicitly requires bypassing system and manual
+  /// proxies.
   final bool forceDirect;
-
 
   Uri? proxyForUri(Uri uri) {
     if (hasProxy) return Uri(scheme: 'http', host: proxyHost, port: proxyPort);
@@ -45,14 +51,17 @@ class NetworkConfig {
   }
 
   IOHttpClientAdapter createAdapter() {
+    final fallbackResolver = enableDohFallback && forceDirect && !hasProxy
+        ? (dohResolver ?? DohFallbackResolver())
+        : null;
     return IOHttpClientAdapter(
       createHttpClient: () {
         final client = HttpClient();
         if (forceDirect) {
-          // 显式 DIRECT：仅仅「不挂代理回调」是不够的 —— dart:io 的 HttpClient
-          // 在 findProxy 为 null 时会回落到 HTTP_PROXY / HTTPS_PROXY 环境变量，
-          // 规则级直连因此会照样走系统代理（实测 2026-11-06：环境里带
-          // HTTPS_PROXY=127.0.0.1:7897 时，直连请求稳定 7.2s 后 TLS 握手被掐断）。
+          // Explicit DIRECT is required: leaving findProxy unset makes dart:io
+          // fall back to HTTP_PROXY / HTTPS_PROXY environment variables. On
+          // 2026-11-06, a direct request with HTTPS_PROXY=127.0.0.1:7897 stalled
+          // for 7.2 seconds and then failed during the TLS handshake.
           client.findProxy = (_) => 'DIRECT';
         } else if (hasProxy) {
           client.findProxy = (_) => 'PROXY $proxyHost:$proxyPort';
@@ -62,9 +71,105 @@ class NetworkConfig {
         if (allowBadCertificates) {
           client.badCertificateCallback = (cert, host, port) => true;
         }
+        if (fallbackResolver != null) {
+          client.connectionFactory = (uri, proxyHost, proxyPort) {
+            if (proxyHost != null || proxyPort != null) {
+              return Future.error(
+                SocketException('DoH fallback cannot handle proxy connections'),
+              );
+            }
+            return _createDohConnectionTask(uri, fallbackResolver);
+          };
+        }
         return client;
       },
     );
+  }
+
+  Future<ConnectionTask<Socket>> _createDohConnectionTask(
+    Uri uri,
+    DohFallbackResolver resolver,
+  ) {
+    var cancelled = false;
+    final cancellation = Completer<void>();
+    ConnectionTask<Socket>? activeTask;
+    Socket? activeSocket;
+    final port = uri.hasPort ? uri.port : (uri.scheme == 'https' ? 443 : 80);
+
+    final Future<Socket> connectFuture = () async {
+      final addresses = await resolver.lookup(uri.host);
+      if (cancelled) {
+        throw SocketException('Connection attempt cancelled');
+      }
+      if (addresses.isEmpty) {
+        throw SocketException('Failed host lookup: ${uri.host}');
+      }
+
+      Object? lastError;
+      StackTrace? lastStackTrace;
+      for (final address in addresses) {
+        if (cancelled) {
+          throw SocketException('Connection attempt cancelled');
+        }
+        try {
+          final task = await Socket.startConnect(address, port);
+          if (cancelled) {
+            task.cancel();
+            throw SocketException('Connection attempt cancelled');
+          }
+          activeTask = task;
+          final socket = await task.socket;
+          activeTask = null;
+          if (cancelled) {
+            socket.destroy();
+            throw SocketException('Connection attempt cancelled');
+          }
+          activeSocket = socket;
+          if (uri.scheme == 'https') {
+            final secureSocket = await SecureSocket.secure(
+              socket,
+              host: uri.host,
+              onBadCertificate: allowBadCertificates ? (_) => true : null,
+            );
+            activeSocket = secureSocket;
+            return secureSocket;
+          }
+          return socket;
+        } catch (error, stackTrace) {
+          activeTask = null;
+          activeSocket?.destroy();
+          activeSocket = null;
+          lastError = error;
+          lastStackTrace = stackTrace;
+        }
+      }
+
+      if (lastError != null) {
+        Error.throwWithStackTrace(lastError, lastStackTrace!);
+      }
+      throw SocketException('Unable to connect to ${uri.host}:$port');
+    }();
+
+    final socketFuture = Future.any<Socket>([
+      connectFuture,
+      cancellation.future.then<Socket>(
+        (_) => throw SocketException('Connection attempt cancelled'),
+      ),
+    ]);
+    unawaited(
+      connectFuture.then<void>((socket) {
+        if (cancelled) socket.destroy();
+      }, onError: (Object _, StackTrace _) {}),
+    );
+
+    final task = ConnectionTask.fromSocket(socketFuture, () {
+      if (cancelled) return;
+      cancelled = true;
+      if (!cancellation.isCompleted) cancellation.complete();
+      activeTask?.cancel();
+      activeSocket?.destroy();
+    });
+    return Future.value(task);
   }
 
   NetworkConfig copyWith({
@@ -74,8 +179,11 @@ class NetworkConfig {
     String? proxyHost,
     int? proxyPort,
     bool? clearProxy,
+    bool? forceDirect,
     bool? allowBadCertificates,
     bool? enableLog,
+    bool? enableDohFallback,
+    DohFallbackResolver? dohResolver,
   }) {
     final shouldClearProxy = clearProxy ?? false;
     return NetworkConfig(
@@ -84,8 +192,11 @@ class NetworkConfig {
       sendTimeout: sendTimeout ?? this.sendTimeout,
       proxyHost: shouldClearProxy ? null : proxyHost ?? this.proxyHost,
       proxyPort: shouldClearProxy ? null : proxyPort ?? this.proxyPort,
+      forceDirect: forceDirect ?? this.forceDirect,
       allowBadCertificates: allowBadCertificates ?? this.allowBadCertificates,
       enableLog: enableLog ?? this.enableLog,
+      enableDohFallback: enableDohFallback ?? this.enableDohFallback,
+      dohResolver: dohResolver ?? this.dohResolver,
     );
   }
 
