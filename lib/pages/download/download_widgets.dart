@@ -37,35 +37,36 @@ class DownloadRecordCard extends StatelessWidget {
     final textTheme = Theme.of(context).textTheme;
     final episodes = record.episodes.values;
     final totalCount = episodes.length;
-    final completedCount =
-        episodes.where((e) => e.status == DownloadStatus.completed).length;
+    final completedCount = episodes
+        .where((e) => e.status == DownloadStatus.completed)
+        .length;
     final activeCount = episodes
-        .where((e) =>
-            e.status == DownloadStatus.downloading ||
-            e.status == DownloadStatus.converting ||
-            e.status == DownloadStatus.resolving ||
-            e.status == DownloadStatus.pending)
+        .where(
+          (e) =>
+              e.status == DownloadStatus.downloading ||
+              e.status == DownloadStatus.converting ||
+              e.status == DownloadStatus.resolving ||
+              e.status == DownloadStatus.pending,
+        )
         .length;
     final aggregateProgress = totalCount == 0
         ? 0.0
         : episodes.fold<double>(
-              0,
-              (sum, e) =>
-                  sum +
-                  (e.status == DownloadStatus.completed
-                      ? 1.0
-                      : e.progressPercent),
-            ) /
-            totalCount;
+                0,
+                (sum, e) =>
+                    sum +
+                    (e.status == DownloadStatus.completed
+                        ? 1.0
+                        : e.progressPercent),
+              ) /
+              totalCount;
     final allCompleted = completedCount >= totalCount;
 
-    var meta = '$completedCount/$totalCount 已完成';
-    if (activeCount > 0) {
-      meta += ' · $activeCount 项进行中';
-      if (totalSpeed > 0) {
-        meta += ' · ${formatSpeed(totalSpeed)}';
-      }
-    }
+    final summaryItems = <Widget>[
+      Text('$completedCount/$totalCount 已完成'),
+      if (activeCount > 0) Text('$activeCount 项进行中'),
+      if (activeCount > 0 && totalSpeed > 0) Text(formatSpeed(totalSpeed)),
+    ];
 
     return Card(
       elevation: 0,
@@ -95,14 +96,15 @@ class DownloadRecordCard extends StatelessWidget {
                       children: [
                         Text(
                           record.bangumiName,
-                          style: textTheme.titleMedium
-                              ?.copyWith(fontWeight: FontWeight.w700),
+                          style: textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                         ),
                         const SizedBox(height: 6),
                         Wrap(
-                          spacing: 6,
+                          spacing: 8,
                           runSpacing: 4,
                           crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
@@ -111,10 +113,12 @@ class DownloadRecordCard extends StatelessWidget {
                               background: colorScheme.secondaryContainer,
                               foreground: colorScheme.onSecondaryContainer,
                             ),
-                            Text(
-                              meta,
-                              style: textTheme.bodySmall?.copyWith(
-                                color: colorScheme.onSurfaceVariant,
+                            ...summaryItems.map(
+                              (item) => DefaultTextStyle.merge(
+                                style: textTheme.bodySmall?.copyWith(
+                                  color: colorScheme.onSurfaceVariant,
+                                ),
+                                child: item,
                               ),
                             ),
                           ],
@@ -125,8 +129,10 @@ class DownloadRecordCard extends StatelessWidget {
                   KazumiMenuButton(
                     animated: false,
                     builder: (context, toggle) => IconButton(
-                      icon: Icon(Icons.more_vert,
-                          color: colorScheme.onSurfaceVariant),
+                      icon: Icon(
+                        Icons.more_vert,
+                        color: colorScheme.onSurfaceVariant,
+                      ),
                       tooltip: '更多操作',
                       onPressed: toggle,
                     ),
@@ -197,52 +203,79 @@ class DownloadEpisodeTile extends StatelessWidget {
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     final isError = episode.status == DownloadStatus.failed;
-    final showProgress = episode.status == DownloadStatus.downloading ||
+    final showProgress =
+        episode.status == DownloadStatus.downloading ||
         episode.status == DownloadStatus.converting ||
         (episode.status == DownloadStatus.paused &&
             episode.progressPercent > 0);
+    final actionRow = Wrap(
+      alignment: WrapAlignment.end,
+      spacing: 0,
+      runSpacing: 0,
+      children: actions,
+    );
 
     return InkWell(
       borderRadius: BorderRadius.circular(12),
       onTap: onPlay,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-        child: Row(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            _EpisodeStatusBadge(episode: episode),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _EpisodeStatusBadge(episode: episode),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        episode.episodeName.isNotEmpty
+                            ? episode.episodeName
+                            : '第${episode.episodeNumber}集',
+                        style: textTheme.bodyMedium,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        statusText,
+                        style: textTheme.bodySmall?.copyWith(
+                          color: isError
+                              ? colorScheme.error
+                              : colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (!showProgress && actions.isNotEmpty) ...[
+                  const SizedBox(width: 4),
+                  actionRow,
+                ],
+              ],
+            ),
+            if (showProgress) ...[
+              const SizedBox(height: 2),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
-                  Text(
-                    episode.episodeName.isNotEmpty
-                        ? episode.episodeName
-                        : '第${episode.episodeNumber}集',
-                    style: textTheme.bodyMedium,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    statusText,
-                    style: textTheme.bodySmall?.copyWith(
-                      color: isError
-                          ? colorScheme.error
-                          : colorScheme.onSurfaceVariant,
+                  const SizedBox(width: 48),
+                  Expanded(
+                    child: LinearProgressIndicator(
+                      value: episode.progressPercent,
                     ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
                   ),
-                  if (showProgress) ...[
-                    const SizedBox(height: 6),
-                    LinearProgressIndicator(value: episode.progressPercent),
+                  if (actions.isNotEmpty) ...[
+                    const SizedBox(width: 4),
+                    actionRow,
                   ],
                 ],
               ),
-            ),
-            const SizedBox(width: 8),
-            ...actions,
+            ],
           ],
         ),
       ),
