@@ -18,6 +18,7 @@ class DownloadRecordCard extends StatelessWidget {
     required this.onToggle,
     required this.onResumeAll,
     required this.onDeleteAll,
+    required this.onAddEpisodes,
     required this.totalSpeed,
     required this.episodeTileBuilder,
   });
@@ -27,6 +28,7 @@ class DownloadRecordCard extends StatelessWidget {
   final VoidCallback onToggle;
   final VoidCallback onResumeAll;
   final VoidCallback onDeleteAll;
+  final VoidCallback onAddEpisodes;
   final double totalSpeed;
 
   final List<Widget> Function() episodeTileBuilder;
@@ -137,6 +139,7 @@ class DownloadRecordCard extends StatelessWidget {
                       onPressed: toggle,
                     ),
                     menuChildren: [
+                      KazumiMenuItem(label: '添加集数', onPressed: onAddEpisodes),
                       KazumiMenuItem(label: '全部开始', onPressed: onResumeAll),
                       KazumiMenuItem(
                         label: '全部删除',

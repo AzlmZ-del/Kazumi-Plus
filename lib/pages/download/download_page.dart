@@ -2,26 +2,84 @@ import 'package:flutter/material.dart';
 import 'package:flutter_mobx/flutter_mobx.dart';
 import 'package:flutter_modular/flutter_modular.dart';
 import 'package:kazumi/bean/appbar/sys_app_bar.dart';
+import 'package:kazumi/bean/dialog/adaptive_bottom_sheet.dart';
+import 'package:kazumi/bean/dialog/material_bottom_sheet.dart';
 import 'package:kazumi/bean/dialog/dialog_helper.dart';
 import 'package:kazumi/bean/widget/empty_state_widget.dart';
 import 'package:kazumi/modules/download/download_module.dart';
 import 'package:kazumi/modules/bangumi/bangumi_item.dart';
+import 'package:kazumi/modules/search/plugin_search_module.dart';
 import 'package:kazumi/pages/download/download_controller.dart';
+import 'package:kazumi/pages/download/download_episode_sheet.dart';
 import 'package:kazumi/pages/download/download_widgets.dart';
+import 'package:kazumi/plugins/plugins.dart';
+import 'package:kazumi/plugins/plugins_controller.dart';
 import 'package:kazumi/services/logging/logger.dart';
+import 'package:kazumi/services/plugin/rule_engine_models.dart'
+    show RuleCancelToken;
 import 'package:kazumi/utils/format.dart';
 import 'package:kazumi/pages/video/video_playback_args.dart';
 
+class _DownloadSearchResultsSheet extends StatelessWidget {
+  const _DownloadSearchResultsSheet({
+    required this.sourceName,
+    required this.results,
+    required this.onSelect,
+  });
+
+  final String sourceName;
+  final List<SearchItem> results;
+  final ValueChanged<SearchItem> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      child: Column(
+        children: [
+          MaterialBottomSheetHeader(
+            title: '选择番剧',
+            description: '来源：$sourceName · ${results.length} 个结果',
+            onClose: () => Navigator.of(context).pop(),
+          ),
+          Expanded(
+            child: ListView.separated(
+              itemCount: results.length,
+              separatorBuilder: (_, __) => const Divider(height: 1),
+              itemBuilder: (context, index) {
+                final result = results[index];
+                return ListTile(
+                  title: Text(
+                    result.name,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => onSelect(result),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class DownloadPage extends StatefulWidget {
-  const DownloadPage({super.key, required this.controller});
+  const DownloadPage({
+    super.key,
+    required this.controller,
+    this.pluginsController,
+  });
 
   final DownloadController controller;
+  final PluginsController? pluginsController;
 
   @override
   State<DownloadPage> createState() => _DownloadPageState();
 }
 
-class _DownloadPageState extends State<DownloadPage> {
+class _DownloadPageState extends State<DownloadPage> with KazumiDialogOwner {
   DownloadController get downloadController => widget.controller;
 
   // Keep expansion state across controller snapshot replacements.
@@ -107,6 +165,7 @@ class _DownloadPageState extends State<DownloadPage> {
             KazumiDialog.showToast(message: '已开始恢复下载');
           },
           onDeleteAll: () => _confirmDeleteRecord(record),
+          onAddEpisodes: () => _openAddEpisodes(record),
           totalSpeed: totalSpeed,
           episodeTileBuilder: () {
             final episodes = record.episodes.values.toList()
@@ -114,6 +173,100 @@ class _DownloadPageState extends State<DownloadPage> {
             return episodes.map((ep) => _buildEpisodeTile(record, ep)).toList();
           },
         );
+      },
+    );
+  }
+
+  Future<void> _openAddEpisodes(DownloadRecord record) async {
+    if (dialogs.isRunning) return;
+    final source = (widget.pluginsController ?? inject<PluginsController>())
+        .pluginList
+        .where((plugin) => plugin.name == record.pluginName)
+        .firstOrNull;
+    if (source == null) {
+      KazumiDialog.showToast(message: '来源「${record.pluginName}」当前不可用，请检查规则');
+      return;
+    }
+    await dialogs.run(
+      (task) async {
+        final searchToken = RuleCancelToken();
+        final response = await task.loading(
+          message: '正在检索「${record.bangumiName}」',
+          onCancel: searchToken.cancel,
+          action: () => source.queryBangumi(
+            record.bangumiName.trim(),
+            shouldRethrow: true,
+            cancelToken: searchToken,
+          ),
+        );
+        final seen = <String>{};
+        final results = response.data
+            .where((item) => item.src.trim().isNotEmpty && seen.add(item.src))
+            .toList();
+        if (results.isEmpty) throw StateError('该来源没有找到番剧，请检查番剧名称或来源');
+        final selected = await task.showSheet<SearchItem>(
+          maxHeightFactor: 0.8,
+          builder: (context) => _DownloadSearchResultsSheet(
+            sourceName: source.name,
+            results: results,
+            onSelect: (item) => Navigator.of(context).pop(item),
+          ),
+        );
+        final chapterToken = RuleCancelToken();
+        final roads = await task.loading(
+          message: '正在读取下载集数',
+          onCancel: chapterToken.cancel,
+          action: () =>
+              source.queryChapterRoads(selected.src, cancelToken: chapterToken),
+        );
+        final firstRoad = roads.indexWhere(
+          (road) =>
+              road.data.isNotEmpty &&
+              road.data.length == road.identifier.length &&
+              road.data.every((url) => url.trim().isNotEmpty),
+        );
+        if (firstRoad < 0) throw StateError('该来源没有可下载的集数');
+        task.withContext((context) {
+          showAdaptiveBottomSheet<void>(
+            context: context,
+            maxHeightFactor: 0.95,
+            builder: (_) => DownloadEpisodeSheet(
+              road: firstRoad,
+              bangumiItem: BangumiItem(
+                id: record.bangumiId,
+                type: 2,
+                name: record.bangumiName,
+                nameCn: record.bangumiName,
+                summary: '',
+                airDate: '',
+                airWeekday: 0,
+                rank: 0,
+                images: {'large': record.bangumiCover},
+                tags: [],
+                alias: [],
+                ratingScore: 0,
+                votes: 0,
+                votesCount: [],
+                info: '',
+              ),
+              plugin: source,
+              roads: roads,
+              controller: downloadController,
+            ),
+          );
+        });
+      },
+      onError: (error, stackTrace) {
+        KazumiLogger().w(
+          'DownloadPage: cannot add episodes from source',
+          error: error,
+        );
+        final message = error is CaptchaRequiredException
+            ? '来源需要网站验证，请先到番剧详情的来源列表完成验证后重试'
+            : error is StateError
+            ? error.message.toString()
+            : '读取来源失败，请稍后重试';
+        KazumiDialog.showToast(message: message);
       },
     );
   }
