@@ -40,8 +40,8 @@ class SettingKey<T> {
   }
 }
 
-// 新的设置项加在这里。SettingsKeys 是对外暴露的类型化注册表；
-// 新键也可以直接用字面量字符串名。
+// Add new settings here. SettingsKeys is the public typed registry used by
+// callers; new keys can use literal string names directly.
 class SettingsKeys {
   static const hAenable = SettingKey<bool>(
     _SettingBoxKey.hAenable,
@@ -104,7 +104,7 @@ class SettingsKeys {
     group: SettingGroup.danmaku,
   );
 
-  /// 桌面端默认关、移动端默认开，与 B 站客户端一致。
+  /// Off on desktop and on on mobile, like the Bilibili client.
   static final pauseOnDanmakuEdit = SettingKey<bool>(
     'pauseOnDanmakuEdit',
     true,
@@ -267,8 +267,8 @@ class SettingsKeys {
     true,
     group: SettingGroup.proxy,
   );
-  // JSON 编码的规则仓库列表。空串表示「从未配置过」，
-  // 此时只解码出内置的官方仓库。
+  // JSON-encoded rule repository list. An empty string means it has never been configured;
+  // in that case, decode only the built-in official repository.
   static const ruleRepositories = SettingKey<String>(
     'ruleRepositories',
     '',
@@ -284,27 +284,27 @@ class SettingsKeys {
     'ech',
     group: SettingGroup.proxy,
   );
-  // 番剧封面的分辨率档位，默认保持原图不做处理。
+  // Bangumi cover resolution preset; retain the original image by default.
   static const imageQuality = SettingKey<String>(
     'imageQuality',
     'original',
     group: SettingGroup.proxy,
   );
-  // 默认走 ECH：不依赖镜像就能连上官方接口。
+  // Use ECH by default to access the official API without relying on a mirror.
   static const bangumiAcceleration = SettingKey<String>(
     'bangumiAcceleration',
     'ech',
     group: SettingGroup.proxy,
   );
-  // 规则仓库加速档位。空值表示「从未配置过」，此时按 GitHub 直连处理；
-  // 不再参考旧版的 `enableGitProxy`（它默认为真，会把新用户带到已失效的镜像）。
+  // Rule repository acceleration preset. An empty value means unconfigured and uses a direct GitHub connection;
+  // ignore the legacy `enableGitProxy`, whose true default would send new users to an obsolete mirror.
   static const rulesMirror = SettingKey<String>(
     'rulesMirror',
     '',
     group: SettingGroup.proxy,
   );
-  // 上一次规则仓库加速测速结果的 JSON 快照，带目标仓库与时间戳。
-  // 只用来免掉一小时内的重复探测，不参与任何业务判断；失效后照常重测。
+  // JSON snapshot of the last rule repository acceleration benchmark, including its target repository and timestamp.
+  // Only avoids repeated probes within an hour; it does not affect application decisions. Probe again when stale.
   static const rulesMirrorProbeCache = SettingKey<String>(
     'rulesMirrorProbeCache',
     '',
@@ -320,9 +320,9 @@ class SettingsKeys {
     '/tab/popular/',
     group: SettingGroup.interface,
   );
-  // 深链默认叠在应用当前页之上打开，返回时回到那一页。
-  // 开启此项会先把栈重置到起始页，代价是丢掉当前标签位置，
-  // 但返回时会落在首页标签上。
+  // Deep links open above the current page by default, so Back returns to that page.
+  // Enabling this resets the stack to the start page and loses the current tab position,
+  // but Back then returns to the home tab.
   static const deepLinkReturnHome = SettingKey<bool>(
     'deepLinkReturnHome',
     false,
@@ -354,40 +354,40 @@ class SettingsKeys {
     group: SettingGroup.webdav,
   );
 
-  /// 本地备份目录（空 = 尚未选择）。
+  /// Local backup directory; empty until a directory is selected.
   ///
-  /// 存的是原生侧拿到的绝对路径，不是文档树 URI —— 备份就是普通的文件拷贝，
-  /// 需要能直接 `File.copy`。
+  /// Stores the absolute path returned by the native layer, not a document-tree URI; backups are ordinary file copies
+  /// and must support direct `File.copy` calls.
   static const localBackupDirectory = SettingKey<String>(
     'localBackupDirectory',
     '',
     group: SettingGroup.sync,
   );
 
-  /// macOS 沙盒下的持久目录授权，仅在 macOS 写入。
+  /// Persistent directory authorization for the macOS sandbox; written only on macOS.
   static const localBackupDirectoryBookmark = SettingKey<String>(
     'localBackupDirectoryBookmark',
     '',
     group: SettingGroup.sync,
   );
 
-  /// 本地备份/恢复勾选的四类内容。
+  /// The four content categories selected for local backup and restore.
   ///
-  /// 与 WebDAV 那四个开关分开存：两边想备份的东西往往不一样，
-  /// 本地常常只留一份轻量的观看记录。
+  /// Stored separately from the four WebDAV switches because the desired backup contents often differ;
+  /// local backups often keep only lightweight watch history.
   static const localBackupEnable = SettingKey<bool>(
     'localBackupEnable',
     false,
     group: SettingGroup.sync,
   );
 
-  /// 「跟随同步」：本地备份要备份哪几项，直接跟随【启用 WebDAV】的四个开关。
+  /// Follow sync: use the four WebDAV enable switches to determine the local backup contents.
   ///
-  /// 开着的时候下面那四个 `localBackupEnableXxx` 不参与判断（`LocalBackupService`
-  /// 的四个 getter 会改读 `webDavEnableXxx`），界面上也会把它们藏起来 ——
-  /// 两处同时可改会让「到底以谁为准」变得说不清。
+  /// When enabled, the four `localBackupEnableXxx` switches below are ignored (`LocalBackupService`
+  /// reads `webDavEnableXxx` in its four getters instead), and the UI hides them;
+  /// exposing both sets would make precedence unclear.
   ///
-  /// 关着时退回原来那四个独立开关，各存各的。
+  /// When disabled, fall back to the four independent local switches.
   static const localBackupFollowWebDav = SettingKey<bool>(
     'localBackupFollowWebDav',
     false,
@@ -414,7 +414,7 @@ class SettingsKeys {
     group: SettingGroup.sync,
   );
 
-  /// 整箱备份「应用设置」。不跟随 WebDAV：云端没有对应内容。
+  /// Backs up the entire application settings box. Does not follow WebDAV, which has no equivalent content.
   static const localBackupEnableSettings = SettingKey<bool>(
     'localBackupEnableSettings',
     false,
@@ -455,7 +455,7 @@ class SettingsKeys {
     false,
     group: SettingGroup.player,
   );
-  // 为 null 时沿用旧的 lowMemoryMode 选择，直到用户选定一种策略。
+  // Null preserves the legacy lowMemoryMode choice until a policy is selected.
   static const lowMemoryPolicy = SettingKey<String?>(
     'lowMemoryPolicy',
     null,
@@ -622,8 +622,8 @@ class SettingsKeys {
     '',
     group: SettingGroup.download,
   );
-  // 仅 macOS：安全作用域书签，让 downloadDirectory 在沙盒下
-  // 跨应用重启仍可写。
+  // macOS only: security-scoped bookmark that keeps downloadDirectory
+  // writable across app restarts under the sandbox.
   static const downloadDirectoryBookmark = SettingKey<String>(
     'downloadDirectoryBookmark',
     '',
@@ -680,59 +680,59 @@ class SettingsKeys {
     group: SettingGroup.bangumi,
   );
 
-  /// 网页登录拿到 `chii_auth` 的本地时间（毫秒时间戳），0 表示没记录过。
+  /// Local time when web login obtained `chii_auth`, as a millisecond timestamp; zero means unrecorded.
   ///
-  /// 只用于在卡片上显示「已登录 · 2026-10-25 23:49」，不参与任何判断：
-  /// cookie 是否有效一律以服务端返回的 `CHOBITS_UID` 为准。
+  /// Used only for displaying login status and time on the card, not for validation;
+  /// cookie validity always depends on `CHOBITS_UID` in the server response.
   static const bangumiWebLoginAt = SettingKey<int>(
     'bangumiWebLoginAt',
     0,
     group: SettingGroup.bangumi,
   );
 
-  /// 上次成功取到的 Bangumi 昵称，空字符串表示没记录过。
+  /// Last successfully retrieved Bangumi nickname; an empty string means unrecorded.
   ///
-  /// 昵称只能拿 Access Token 打一次 `/v0/me` 才拿得到（网页登录本身只给 UID）。
-  /// 落盘是为了进页面首帧就能显示「昵称 · UID」，不必等网络回来再刷一次。
+  /// Retrieving the nickname requires an Access Token request to `/v0/me`; web login only provides the UID.
+  /// Persist it so the first frame can show the nickname and UID without waiting for a network refresh.
   static const bangumiWebNickname = SettingKey<String>(
     'bangumiWebNickname',
     '',
     group: SettingGroup.bangumi,
   );
 
-  /// 上一次校验登录态（请求 `/subject/1` 读 `CHOBITS_UID`）的时间，
-  /// 毫秒时间戳，0 表示从没校验过。
+  /// Last login-state validation time, obtained by requesting `/subject/1` and reading `CHOBITS_UID`,
+  /// as a millisecond timestamp; zero means it has never been validated.
   ///
-  /// 进页面时如果这个时间在 [bangumiWebValidateCacheMinutes] 以内，就直接沿用
-  /// 上次结果，不再发请求；「重新检查」按钮永远绕过缓存。
+  /// Reuse the previous result on entry when its age is within [bangumiWebValidateCacheMinutes],
+  /// without another request; the explicit recheck action always bypasses the cache.
   static const bangumiWebValidatedAt = SettingKey<int>(
     'bangumiWebValidatedAt',
     0,
     group: SettingGroup.bangumi,
   );
 
-  /// 上一次校验的结论：true 有效、false 失效。只在 [bangumiWebValidatedAt]
-  /// 落在缓存窗口内时才可信。
+  /// Last validation result: true means valid and false means invalid. Trust it only while [bangumiWebValidatedAt]
+  /// remains within the cache window.
   static const bangumiWebValidatedOk = SettingKey<bool>(
     'bangumiWebValidatedOk',
     false,
     group: SettingGroup.bangumi,
   );
 
-  /// 上一次校验读到的 UID（`CHOBITS_UID`），0 表示没记录。
+  /// UID read from `CHOBITS_UID` during the last validation; zero means unrecorded.
   ///
-  /// 命中缓存时靠它把副标题的「UID 808296」补回来，否则会退化成
-  /// 「已登录，可删除 Bangumi 收藏」。
+  /// Restores the UID in the subtitle on a cache hit; otherwise the subtitle falls back
+  /// to a generic logged-in status indicating that Bangumi collections can be deleted.
   static const bangumiWebUid = SettingKey<int>(
     'bangumiWebUid',
     0,
     group: SettingGroup.bangumi,
   );
 
-  /// 登录态校验结果的缓存时长（小时），范围 1~24。
+  /// Login-state validation cache duration in hours, from 1 to 24.
   ///
-  /// 进页面时如果上次校验时间在这个窗口内，就直接沿用上次结论，不再发请求；
-  /// 「重新检查」按钮永远绕过缓存。
+  /// Reuse the previous result without another request if the last validation falls within this window;
+  /// the explicit recheck action always bypasses the cache.
   static const bangumiWebValidateIntervalHours = SettingKey<int>(
     'bangumiWebValidateIntervalHours',
     6,
@@ -919,9 +919,10 @@ class SettingsKeys {
   SettingsKeys._();
 }
 
-// 类型化注册表出现之前的老设置所使用的 Hive 键名。
-// 这些字符串必须保持不变，老用户的设置才不会丢。
-// 新设置不必加到这里，除非确实要复用某个已持久化的旧键。
+// Historical Hive key names used by settings created before the typed registry.
+// Keep these strings stable so existing users keep their saved settings.
+// New settings do not need to be added here unless they intentionally reuse an
+// existing persisted key.
 class _SettingBoxKey {
   static const String hAenable = 'hAenable',
       hardwareDecoder = 'hardwareDecoder',

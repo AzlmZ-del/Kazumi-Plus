@@ -9,14 +9,15 @@ class PlaybackInitParams {
   final String pluginName;
   final int episode;
   final int danmakuEpisodeNumber;
+  final int? downloadTaskNumber;
   final String pageUrl;
 
-  /// 在线播放时是从标题解析出的集数，离线下载时是下载记录的集号。
+  /// Parsed title number online, downloaded episode number offline.
   final int? sortNumber;
   final Map<String, String> httpHeaders;
   final bool adBlockerEnabled;
 
-  /// 规则级直连：为 true 时播放器不挂 http-proxy，视频流直接走物理网络。
+  /// Per-rule direct connection: when true, the player bypasses http-proxy and streams over the physical network.
   final bool directConnection;
 
   final String episodeTitle;
@@ -33,6 +34,7 @@ class PlaybackInitParams {
     required this.pluginName,
     required this.episode,
     required this.danmakuEpisodeNumber,
+    this.downloadTaskNumber,
     required this.httpHeaders,
     required this.adBlockerEnabled,
     this.directConnection = false,

@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:crypto/crypto.dart';
+import 'package:kazumi/request/apis/danmaku_api.dart';
+import 'package:path/path.dart' as path;
 import 'package:kazumi/modules/download/download_module.dart';
 import 'package:kazumi/modules/danmaku/danmaku_module.dart';
 import 'package:kazumi/plugins/plugins.dart';
@@ -12,7 +15,7 @@ import 'package:kazumi/utils/format.dart';
 import 'package:kazumi/services/logging/logger.dart';
 import 'package:kazumi/services/storage/storage.dart';
 import 'package:kazumi/services/video_source/services.dart';
-import 'package:kazumi/request/apis/danmaku_api.dart';
+import 'package:kazumi/utils/async_serial_queue.dart';
 import 'package:mobx/mobx.dart';
 
 part 'download_controller.g.dart';
@@ -31,6 +34,7 @@ abstract class _DownloadController with Store {
   final PluginsController _pluginsController;
   final _backgroundService = BackgroundDownloadService();
   final _resolverPool = VideoSourceResolverPool();
+  final _addDownloadQueue = AsyncSerialQueue();
 
   @observable
   ObservableList<DownloadRecord> records = ObservableList<DownloadRecord>();
@@ -45,8 +49,8 @@ abstract class _DownloadController with Store {
   Future<void> init() async {
     _replaceRecords(_repository.getAllRecords());
 
-    // 启动时把未完成的状态重置为「已暂停」，包括「等待中」——
-    // 内存里的下载队列在重启后就没了。
+    // Reset any incomplete states to 'paused' on startup
+    // This includes 'pending' because the in-memory queue is lost on restart
     var resetIncompleteRecords = false;
     for (final record in records) {
       bool changed = false;
@@ -67,14 +71,14 @@ abstract class _DownloadController with Store {
       _replaceRecords(_repository.getAllRecords());
     }
 
-    // 将旧 Hive danmakuData 迁移到独立文件，防止 Hive compact 时 OOM
+    // Migrate legacy Hive danmakuData to separate files to avoid OOM during Hive compaction.
     await _migrateDanmakuDataToFiles();
 
     _downloadManager.onProgress = _onDownloadProgress;
     await _initBackgroundService();
   }
 
-  /// 启动时将所有旧 Hive danmakuData 迁移到独立文件并清空 Hive 字段
+  /// Migrates danmaku data to separate files on startup and clears the legacy Hive fields.
   Future<void> _migrateDanmakuDataToFiles() async {
     int migratedCount = 0;
     for (final record in records) {
@@ -85,18 +89,25 @@ abstract class _DownloadController with Store {
           continue;
         }
         try {
-          // danmakuData 已经是弹幕数组的 JSON 字符串，直接拼接成新格式写入
-          // 避免 jsonDecode → DanmakuEntry.fromJson × N → toJson × N → jsonEncode 的开销
-          final file = File(_danmakuFilePath(episode.downloadDirectory));
+          // danmakuData is already a JSON array, so embed it directly in the new format.
+          // Avoid the overhead of jsonDecode, creating N DanmakuEntry objects, toJson, and jsonEncode.
+          final file = File(
+            _danmakuFilePath(
+              episode.downloadDirectory,
+              fileStem: episode.downloadFileStem,
+            ),
+          );
           await file.writeAsString(
-              '{"danDanBangumiID":${episode.danDanBangumiID},"danmakus":${episode.danmakuData}}');
+            '{"danDanBangumiID":${episode.danDanBangumiID},"danmakus":${episode.danmakuData}}',
+          );
           episode.danmakuData = '';
           recordChanged = true;
           migratedCount++;
         } catch (e) {
           KazumiLogger().w(
-              'DownloadController: danmaku migration failed for episode ${entry.key}',
-              error: e);
+            'DownloadController: danmaku migration failed for episode ${entry.key}',
+            error: e,
+          );
         }
       }
       if (recordChanged) {
@@ -105,7 +116,8 @@ abstract class _DownloadController with Store {
     }
     if (migratedCount > 0) {
       KazumiLogger().i(
-          'DownloadController: migrated danmaku data for $migratedCount episodes');
+        'DownloadController: migrated danmaku data for $migratedCount episodes',
+      );
     }
   }
 
@@ -135,24 +147,28 @@ abstract class _DownloadController with Store {
   DateTime _lastUiUpdateTime = DateTime.now();
   static const _uiUpdateInterval = Duration(milliseconds: 500);
 
-  void _onDownloadProgress(String recordKey, int episodeNumber,
-      DownloadEpisode episode, double speed) {
+  void _onDownloadProgress(
+    String recordKey,
+    int episodeNumber,
+    DownloadEpisode episode,
+    double speed,
+  ) {
     final record = _repository.getRecord(recordKey);
     if (record == null || !record.episodes.containsKey(episodeNumber)) {
       return;
     }
     _repository.updateEpisode(recordKey, episodeNumber, episode);
 
-    // 下载目录在实际开始下载时才创建，排队或暂停后恢复的剧集统一在完成时缓存弹幕
+    // Download directories are created only when downloading starts; cache danmaku on completion for queued or resumed episodes.
     if (episode.status == DownloadStatus.completed &&
         GStorage.getSetting(SettingsKeys.downloadDanmaku)) {
-      _fetchAndCacheDanmakuAsync(
-          record.bangumiId, episodeNumber, episode.downloadDirectory);
+      _fetchAndCacheDanmakuAsync(record.bangumiId, episode);
     }
 
     final key = '${recordKey}_$episodeNumber';
 
-    final isFinalState = episode.status == DownloadStatus.completed ||
+    final isFinalState =
+        episode.status == DownloadStatus.completed ||
         episode.status == DownloadStatus.failed ||
         episode.status == DownloadStatus.paused;
     if (isFinalState) {
@@ -268,9 +284,11 @@ abstract class _DownloadController with Store {
 
       recordByKey
         ..clear()
-        ..addEntries(nextRecords.map(
-          (record) => MapEntry(record.key, _cloneRecord(record)),
-        ));
+        ..addEntries(
+          nextRecords.map(
+            (record) => MapEntry(record.key, _cloneRecord(record)),
+          ),
+        );
     });
   }
 
@@ -309,10 +327,8 @@ abstract class _DownloadController with Store {
       record.bangumiCover,
       record.pluginName,
       record.episodes.map(
-        (episodeNumber, episode) => MapEntry(
-          episodeNumber,
-          _cloneEpisode(episode),
-        ),
+        (episodeNumber, episode) =>
+            MapEntry(episodeNumber, _cloneEpisode(episode)),
       ),
       record.createdAt,
     );
@@ -334,8 +350,10 @@ abstract class _DownloadController with Store {
       episode.errorMessage,
       episode.totalBytes,
       episode.episodePageUrl,
+      storageSlot: episode.storageSlot,
       danmakuData: episode.danmakuData,
       danDanBangumiID: episode.danDanBangumiID,
+      downloadFileStem: episode.downloadFileStem,
     );
   }
 
@@ -351,19 +369,23 @@ abstract class _DownloadController with Store {
   }
 
   DownloadEpisode? getEpisode(
-      int bangumiId, String pluginName, int episodeNumber) {
+    int bangumiId,
+    String pluginName,
+    int episodeNumber,
+  ) {
     return _repository.getEpisode(bangumiId, pluginName, episodeNumber);
   }
 
   DownloadEpisode? getEpisodeByUrl(
-      int bangumiId, String pluginName, String episodePageUrl) {
+    int bangumiId,
+    String pluginName,
+    String episodePageUrl,
+  ) {
     return _repository.getEpisodeByUrl(bangumiId, pluginName, episodePageUrl);
   }
 
-  String? getLocalVideoPath(
-      int bangumiId, String pluginName, int episodeNumber) {
-    final episode =
-        _repository.getEpisode(bangumiId, pluginName, episodeNumber);
+  String? getLocalVideoPath(int bangumiId, String pluginName, int taskNumber) {
+    final episode = _repository.getEpisode(bangumiId, pluginName, taskNumber);
     return _downloadManager.getLocalVideoPath(episode);
   }
 
@@ -371,46 +393,57 @@ abstract class _DownloadController with Store {
     return _repository.getCompletedEpisodes(bangumiId, pluginName);
   }
 
-  String _danmakuFilePath(String downloadDirectory) {
-    return '$downloadDirectory/danmaku.json';
+  String _danmakuFilePath(String downloadDirectory, {String fileStem = ''}) {
+    final fileName = fileStem.isEmpty
+        ? 'danmaku.json'
+        : '$fileStem.danmaku.json';
+    return path.join(downloadDirectory, fileName);
   }
 
-  /// 从文件读取弹幕数据
-  /// 支持新格式 (带 danDanBangumiID 的 wrapper) 和旧格式 (纯数组)
+  /// Reads danmaku data from a file.
+  /// Supports the new wrapper containing danDanBangumiID and the legacy plain-array format.
   Future<({List<DanmakuEntry> danmakus, int danDanBangumiID})?>
-      _readDanmakuFromFile(String downloadDirectory) async {
+  _readDanmakuFromFile(String downloadDirectory, {String fileStem = ''}) async {
     if (downloadDirectory.isEmpty) return null;
-    final file = File(_danmakuFilePath(downloadDirectory));
+    final file = File(_danmakuFilePath(downloadDirectory, fileStem: fileStem));
     if (!await file.exists()) return null;
     try {
       final content = await file.readAsString();
       final decoded = jsonDecode(content);
       if (decoded is List) {
-        // 旧格式：纯弹幕数组
-        final danmakus =
-            decoded.map((json) => DanmakuEntry.fromJson(json)).toList();
+        // Legacy format: a plain danmaku array.
+        final danmakus = decoded
+            .map((json) => DanmakuEntry.fromJson(json))
+            .toList();
         return (danmakus: danmakus, danDanBangumiID: 0);
       } else if (decoded is Map<String, dynamic>) {
-        // 新格式：带 danDanBangumiID 的 wrapper
+        // New format: a wrapper containing danDanBangumiID.
         final danDanBangumiID = decoded['danDanBangumiID'] as int? ?? 0;
         final List<dynamic> jsonList = decoded['danmakus'] as List? ?? [];
-        final danmakus =
-            jsonList.map((json) => DanmakuEntry.fromJson(json)).toList();
+        final danmakus = jsonList
+            .map((json) => DanmakuEntry.fromJson(json))
+            .toList();
         return (danmakus: danmakus, danDanBangumiID: danDanBangumiID);
       }
       return null;
     } catch (e) {
-      KazumiLogger()
-          .w('DownloadController: failed to read danmaku file', error: e);
+      KazumiLogger().w(
+        'DownloadController: failed to read danmaku file',
+        error: e,
+      );
       return null;
     }
   }
 
-  /// 写入弹幕数据到文件 (新格式，包含 danDanBangumiID)
-  Future<void> _writeDanmakuToFile(String downloadDirectory,
-      List<DanmakuEntry> danmakus, int danDanBangumiID) async {
+  /// Writes danmaku data to a file in the new format, including danDanBangumiID.
+  Future<void> _writeDanmakuToFile(
+    String downloadDirectory,
+    List<DanmakuEntry> danmakus,
+    int danDanBangumiID, {
+    String fileStem = '',
+  }) async {
     if (downloadDirectory.isEmpty) return;
-    final file = File(_danmakuFilePath(downloadDirectory));
+    final file = File(_danmakuFilePath(downloadDirectory, fileStem: fileStem));
     final wrapper = {
       'danDanBangumiID': danDanBangumiID,
       'danmakus': danmakus.map((d) => d.toJson()).toList(),
@@ -419,12 +452,17 @@ abstract class _DownloadController with Store {
   }
 
   Future<List<DanmakuEntry>?> getCachedDanmakus(
-      int bangumiId, String pluginName, int episodeNumber) async {
-    final episode =
-        _repository.getEpisode(bangumiId, pluginName, episodeNumber);
+    int bangumiId,
+    String pluginName,
+    int taskNumber,
+  ) async {
+    final episode = _repository.getEpisode(bangumiId, pluginName, taskNumber);
     if (episode == null) return null;
 
-    final fromFile = await _readDanmakuFromFile(episode.downloadDirectory);
+    final fromFile = await _readDanmakuFromFile(
+      episode.downloadDirectory,
+      fileStem: episode.downloadFileStem,
+    );
     if (fromFile != null && fromFile.danmakus.isNotEmpty) {
       return fromFile.danmakus;
     }
@@ -435,30 +473,37 @@ abstract class _DownloadController with Store {
   Future<void> updateCachedDanmakus(
     int bangumiId,
     String pluginName,
-    int episodeNumber,
+    int taskNumber,
     List<DanmakuEntry> danmakus,
     int danDanBangumiID,
   ) async {
     final recordKey = '${pluginName}_$bangumiId';
     final record = _repository.getRecord(recordKey);
     if (record == null) return;
-    final episode = record.episodes[episodeNumber];
+    final episode = record.episodes[taskNumber];
     if (episode == null) return;
 
     try {
-      // 写入独立文件而非 Hive
+      // Write to a separate file instead of Hive.
       await _writeDanmakuToFile(
-          episode.downloadDirectory, danmakus, danDanBangumiID);
-      // 确保 Hive 中不存储弹幕大数据
+        episode.downloadDirectory,
+        danmakus,
+        danDanBangumiID,
+        fileStem: episode.downloadFileStem,
+      );
+      // Keep large danmaku payloads out of Hive.
       if (episode.danmakuData.isNotEmpty) {
         episode.danmakuData = '';
-        await _repository.updateEpisode(recordKey, episodeNumber, episode);
+        await _repository.updateEpisode(recordKey, taskNumber, episode);
       }
       KazumiLogger().i(
-          'DownloadController: updated cached danmakus for episode $episodeNumber');
+        'DownloadController: updated cached danmakus for episode ${episode.episodeNumber}',
+      );
     } catch (e) {
-      KazumiLogger()
-          .w('DownloadController: failed to update cached danmaku', error: e);
+      KazumiLogger().w(
+        'DownloadController: failed to update cached danmaku',
+        error: e,
+      );
     }
   }
 
@@ -471,58 +516,101 @@ abstract class _DownloadController with Store {
     required String episodeName,
     required int road,
     required String episodePageUrl,
-  }) async {
-    final recordKey = '${pluginName}_$bangumiId';
+  }) {
+    return _addDownloadQueue.run(() async {
+      final recordKey = '${pluginName}_$bangumiId';
 
-    final record = _repository.getRecord(recordKey) ??
-        DownloadRecord(
-          bangumiId,
-          bangumiName,
-          bangumiCover,
-          pluginName,
-          {},
-          DateTime.now(),
-        );
+      final record =
+          _repository.getRecord(recordKey) ??
+          DownloadRecord(
+            bangumiId,
+            bangumiName,
+            bangumiCover,
+            pluginName,
+            {},
+            DateTime.now(),
+          );
 
-    if (episodePageUrl.isNotEmpty) {
-      for (final entry in record.episodes.entries) {
-        if (entry.value.episodePageUrl == episodePageUrl) {
-          KazumiLogger().i(
-              'DownloadController: episode URL already exists at position ${entry.key}, skipping');
-          return;
+      if (episodePageUrl.isNotEmpty) {
+        for (final entry in record.episodes.entries) {
+          if (entry.value.episodePageUrl == episodePageUrl) {
+            KazumiLogger().i(
+              'DownloadController: episode URL already exists at position ${entry.key}, skipping',
+            );
+            return;
+          }
         }
       }
-    }
 
-    final episode = DownloadEpisode(
-      episodeNumber,
-      episodeName,
-      road,
-      DownloadStatus.resolving,
-      0.0,
-      0,
-      0,
-      '',
-      '',
-      '',
-      null,
-      '',
-      0,
-      episodePageUrl,
-    );
+      var slot = episodeNumber;
+      if (record.episodes.containsKey(slot)) {
+        slot = 1;
+        while (record.episodes.containsKey(slot)) {
+          slot++;
+        }
+      }
 
-    record.episodes[episodeNumber] = episode;
-    await _repository.putRecord(record);
-    refreshRecords();
+      final episode = DownloadEpisode(
+        episodeNumber,
+        episodeName,
+        road,
+        DownloadStatus.resolving,
+        0.0,
+        0,
+        0,
+        '',
+        '',
+        '',
+        null,
+        '',
+        0,
+        episodePageUrl,
+        storageSlot: slot == episodeNumber ? null : slot,
+      );
+      final directoryName = downloadBangumiDirectoryName(
+        record.bangumiName,
+      ).toLowerCase();
+      final usedStems = <String>{
+        for (final existingRecord in _repository.getAllRecords())
+          if (downloadBangumiDirectoryName(
+                existingRecord.bangumiName,
+              ).toLowerCase() ==
+              directoryName)
+            for (final existingEpisode in existingRecord.episodes.values)
+              if (existingEpisode.downloadFileStem.isNotEmpty)
+                existingEpisode.downloadFileStem.toLowerCase(),
+      };
+      final baseStem = downloadFileStem(episode);
+      var fileStem = baseStem;
+      if (usedStems.contains(fileStem.toLowerCase())) {
+        final identity = jsonEncode([recordKey, episodePageUrl, road, slot]);
+        final suffix = sha256
+            .convert(utf8.encode(identity))
+            .toString()
+            .substring(0, 8);
+        fileStem = '${baseStem}_$suffix';
+        var attempt = 2;
+        while (usedStems.contains(fileStem.toLowerCase())) {
+          fileStem = '${baseStem}_${suffix}_${attempt++}';
+        }
+      }
+      episode.downloadFileStem = fileStem;
 
-    _resolveQueue.add(_ResolveRequest(
-      recordKey: recordKey,
-      bangumiId: bangumiId,
-      pluginName: pluginName,
-      episodeNumber: episodeNumber,
-      episodePageUrl: episodePageUrl,
-    ));
-    _processResolveQueue();
+      record.episodes[slot] = episode;
+      await _repository.putRecord(record);
+      refreshRecords();
+
+      _resolveQueue.add(
+        _ResolveRequest(
+          recordKey: recordKey,
+          bangumiId: bangumiId,
+          pluginName: pluginName,
+          episodeNumber: slot,
+          episodePageUrl: episodePageUrl,
+        ),
+      );
+      _processResolveQueue();
+    });
   }
 
   void _processResolveQueue() {
@@ -552,15 +640,20 @@ abstract class _DownloadController with Store {
   }
 
   Future<void> _resolveAndEnqueue(
-      _ResolveRequest request, VideoSourceResolverLease lease) async {
+    _ResolveRequest request,
+    VideoSourceResolverLease lease,
+  ) async {
     final key = _resolveTaskKey(request.recordKey, request.episodeNumber);
     var wasCancelled = false;
 
     try {
       final plugin = _findPlugin(request.pluginName);
       if (plugin == null) {
-        _failEpisode(request.recordKey, request.episodeNumber,
-            '找不到插件 ${request.pluginName}');
+        _failEpisode(
+          request.recordKey,
+          request.episodeNumber,
+          '找不到插件 ${request.pluginName}',
+        );
         return;
       }
 
@@ -574,11 +667,12 @@ abstract class _DownloadController with Store {
       final fullUrl = plugin.buildFullUrl(request.episodePageUrl);
 
       KazumiLogger().i(
-          'DownloadController: resolving video URL for episode ${request.episodeNumber} from $fullUrl');
+        'DownloadController: resolving video URL for episode ${request.episodeNumber} from $fullUrl',
+      );
 
       String? m3u8Url;
       if (plugin.hasPlayApi) {
-        // 媒体地址来自带鉴权的接口，webview 拿不到它。
+        // The media URL comes from an authenticated API and is unavailable to the webview.
         try {
           if (lease.isCancelled) {
             throw const VideoSourceCancelledException();
@@ -588,8 +682,10 @@ abstract class _DownloadController with Store {
           if (lease.isCancelled) {
             wasCancelled = true;
           } else {
-            KazumiLogger()
-                .e('DownloadController: play api resolution failed', error: e);
+            KazumiLogger().e(
+              'DownloadController: play api resolution failed',
+              error: e,
+            );
           }
         }
       } else {
@@ -608,8 +704,9 @@ abstract class _DownloadController with Store {
           if (lease.isCancelled) {
             wasCancelled = true;
           } else {
-            KazumiLogger()
-                .w('DownloadController: WebView resolution timed out');
+            KazumiLogger().w(
+              'DownloadController: WebView resolution timed out',
+            );
           }
         } on VideoSourceCancelledException {
           wasCancelled = true;
@@ -619,8 +716,10 @@ abstract class _DownloadController with Store {
             wasCancelled = true;
           } else {
             lease.retire();
-            KazumiLogger()
-                .e('DownloadController: WebView resolution failed', error: e);
+            KazumiLogger().e(
+              'DownloadController: WebView resolution failed',
+              error: e,
+            );
           }
         }
       }
@@ -635,7 +734,8 @@ abstract class _DownloadController with Store {
       }
 
       KazumiLogger().i(
-          'DownloadController: resolved M3U8 URL for episode ${request.episodeNumber}: $m3u8Url');
+        'DownloadController: resolved M3U8 URL for episode ${request.episodeNumber}: $m3u8Url',
+      );
 
       final freshRecord = _repository.getRecord(request.recordKey);
       if (freshRecord == null) return;
@@ -647,7 +747,10 @@ abstract class _DownloadController with Store {
       freshEpisode.networkM3u8Url = m3u8Url;
       freshEpisode.status = DownloadStatus.downloading;
       await _repository.updateEpisode(
-          request.recordKey, request.episodeNumber, freshEpisode);
+        request.recordKey,
+        request.episodeNumber,
+        freshEpisode,
+      );
       _refreshRecord(request.recordKey);
 
       await _startBackgroundServiceIfNeeded();
@@ -656,16 +759,19 @@ abstract class _DownloadController with Store {
       bool adBlockerEnabled =
           _repository.getForceAdBlocker() || plugin.adBlocker;
 
-      await _downloadManager.enqueue(DownloadRequest(
-        recordKey: request.recordKey,
-        bangumiId: request.bangumiId,
-        pluginName: request.pluginName,
-        episodeNumber: request.episodeNumber,
-        m3u8Url: m3u8Url,
-        httpHeaders: httpHeaders,
-        adBlockerEnabled: adBlockerEnabled,
-        episode: freshEpisode,
-      ));
+      await _downloadManager.enqueue(
+        DownloadRequest(
+          recordKey: request.recordKey,
+          bangumiId: request.bangumiId,
+          bangumiName: freshRecord.bangumiName,
+          pluginName: request.pluginName,
+          episodeNumber: request.episodeNumber,
+          m3u8Url: m3u8Url,
+          httpHeaders: httpHeaders,
+          adBlockerEnabled: adBlockerEnabled,
+          episode: freshEpisode,
+        ),
+      );
     } finally {
       _releaseResolveLease(key, lease);
     }
@@ -688,7 +794,8 @@ abstract class _DownloadController with Store {
   void _cancelResolve(String recordKey, int episodeNumber) {
     final key = _resolveTaskKey(recordKey, episodeNumber);
     _resolveQueue.removeWhere(
-        (r) => r.recordKey == recordKey && r.episodeNumber == episodeNumber);
+      (r) => r.recordKey == recordKey && r.episodeNumber == episodeNumber,
+    );
     _activeResolveLeases.remove(key)?.cancel();
     _resolverPool.cancel(key);
   }
@@ -713,37 +820,50 @@ abstract class _DownloadController with Store {
     _resolverPool.cancelAll();
   }
 
-  void _fetchAndCacheDanmakuAsync(
-      int bangumiId, int episodeNumber, String downloadDirectory) {
+  void _fetchAndCacheDanmakuAsync(int bangumiId, DownloadEpisode episode) {
+    final episodeNumber = episode.episodeNumber;
     Future(() async {
       try {
         KazumiLogger().i(
-            'DownloadController: fetching danmaku for episode $episodeNumber (async)');
+          'DownloadController: fetching danmaku for episode $episodeNumber (async)',
+        );
 
         final danDanBangumiID =
             await DanmakuApi.getDanDanBangumiIDByBgmBangumiID(bangumiId);
         if (danDanBangumiID == 0) {
           KazumiLogger().w(
-              'DownloadController: failed to get DanDan bangumiID for $bangumiId');
+            'DownloadController: failed to get DanDan bangumiID for $bangumiId',
+          );
           return;
         }
 
-        final danmakus =
-            await DanmakuApi.getDanDanmaku(danDanBangumiID, episodeNumber);
+        final danmakus = await DanmakuApi.getDanDanmaku(
+          danDanBangumiID,
+          episodeNumber,
+        );
         if (danmakus.isEmpty) {
           KazumiLogger().i(
-              'DownloadController: no danmaku found for episode $episodeNumber');
+            'DownloadController: no danmaku found for episode $episodeNumber',
+          );
           return;
         }
 
-        await _writeDanmakuToFile(downloadDirectory, danmakus, danDanBangumiID);
+        await _writeDanmakuToFile(
+          episode.downloadDirectory,
+          danmakus,
+          danDanBangumiID,
+          fileStem: episode.downloadFileStem,
+        );
 
         KazumiLogger().i(
-            'DownloadController: cached ${danmakus.length} danmakus for episode $episodeNumber');
+          'DownloadController: cached ${danmakus.length} danmakus for episode $episodeNumber',
+        );
       } catch (e) {
-        // 弹幕获取失败不影响下载
-        KazumiLogger()
-            .w('DownloadController: failed to fetch danmaku', error: e);
+        // Danmaku lookup failures do not affect the download.
+        KazumiLogger().w(
+          'DownloadController: failed to fetch danmaku',
+          error: e,
+        );
       }
     });
   }
@@ -757,12 +877,16 @@ abstract class _DownloadController with Store {
     episode.errorMessage = message;
     _repository.updateEpisode(recordKey, episodeNumber, episode);
     _refreshRecord(recordKey);
-    KazumiLogger()
-        .w('DownloadController: episode $episodeNumber failed: $message');
+    KazumiLogger().w(
+      'DownloadController: episode $episodeNumber failed: $message',
+    );
   }
 
   Future<void> pauseDownload(
-      int bangumiId, String pluginName, int episodeNumber) async {
+    int bangumiId,
+    String pluginName,
+    int episodeNumber,
+  ) async {
     final recordKey = '${pluginName}_$bangumiId';
     _downloadManager.pause(recordKey, episodeNumber);
     _cancelResolve(recordKey, episodeNumber);
@@ -834,16 +958,19 @@ abstract class _DownloadController with Store {
       bool adBlockerEnabled =
           _repository.getForceAdBlocker() || plugin.adBlocker;
 
-      await _downloadManager.enqueue(DownloadRequest(
-        recordKey: recordKey,
-        bangumiId: bangumiId,
-        pluginName: pluginName,
-        episodeNumber: episodeNumber,
-        m3u8Url: episode.networkM3u8Url,
-        httpHeaders: httpHeaders,
-        adBlockerEnabled: adBlockerEnabled,
-        episode: episode,
-      ));
+      await _downloadManager.enqueue(
+        DownloadRequest(
+          recordKey: recordKey,
+          bangumiId: bangumiId,
+          bangumiName: record.bangumiName,
+          pluginName: pluginName,
+          episodeNumber: episodeNumber,
+          m3u8Url: episode.networkM3u8Url,
+          httpHeaders: httpHeaders,
+          adBlockerEnabled: adBlockerEnabled,
+          episode: episode,
+        ),
+      );
     } else {
       _cancelResolve(recordKey, episodeNumber);
       episode.status = DownloadStatus.resolving;
@@ -853,13 +980,15 @@ abstract class _DownloadController with Store {
       await _repository.updateEpisode(recordKey, episodeNumber, episode);
       _refreshRecord(recordKey);
 
-      _resolveQueue.add(_ResolveRequest(
-        recordKey: recordKey,
-        bangumiId: bangumiId,
-        pluginName: pluginName,
-        episodeNumber: episodeNumber,
-        episodePageUrl: episode.episodePageUrl,
-      ));
+      _resolveQueue.add(
+        _ResolveRequest(
+          recordKey: recordKey,
+          bangumiId: bangumiId,
+          pluginName: pluginName,
+          episodeNumber: episodeNumber,
+          episodePageUrl: episode.episodePageUrl,
+        ),
+      );
       _processResolveQueue();
     }
   }
@@ -874,7 +1003,7 @@ abstract class _DownloadController with Store {
       await _downloadManager.deleteRecordFiles(
         bangumiId,
         pluginName,
-        record: record,
+        record: _repository.getRecord(recordKey),
       );
       await _repository.deleteRecord(recordKey);
     } finally {
@@ -884,18 +1013,25 @@ abstract class _DownloadController with Store {
   }
 
   Future<void> deleteEpisode(
-      int bangumiId, String pluginName, int episodeNumber) async {
+    int bangumiId,
+    String pluginName,
+    int episodeNumber,
+  ) async {
     final recordKey = '${pluginName}_$bangumiId';
-    final episode =
-        _repository.getEpisode(bangumiId, pluginName, episodeNumber);
+    final episode = _repository.getEpisode(
+      bangumiId,
+      pluginName,
+      episodeNumber,
+    );
     _cancelResolve(recordKey, episodeNumber);
     await _stopEpisodes(recordKey, {episodeNumber: ?episode});
     try {
       await _downloadManager.deleteEpisodeFiles(
         bangumiId,
+        _repository.getRecord(recordKey)?.bangumiName ?? '',
         pluginName,
         episodeNumber,
-        episode: episode,
+        episode: _repository.getEpisode(bangumiId, pluginName, episodeNumber),
       );
       await _repository.deleteEpisode(recordKey, episodeNumber);
     } finally {
@@ -904,10 +1040,12 @@ abstract class _DownloadController with Store {
     }
   }
 
-  /// 删除文件前先停掉下载。进行中的剧集先落盘为「已暂停」，
-  /// 这样删除失败时还能续传。
+  /// Stops downloads before their files are deleted. Active episodes are
+  /// persisted as paused first, so a failed deletion leaves them resumable.
   Future<void> _stopEpisodes(
-      String recordKey, Map<int, DownloadEpisode> episodes) async {
+    String recordKey,
+    Map<int, DownloadEpisode> episodes,
+  ) async {
     for (final episodeNumber in episodes.keys) {
       _downloadManager.cancel(recordKey, episodeNumber);
       _speeds.remove('${recordKey}_$episodeNumber');
@@ -954,16 +1092,19 @@ abstract class _DownloadController with Store {
       bool adBlockerEnabled =
           _repository.getForceAdBlocker() || plugin.adBlocker;
 
-      await _downloadManager.enqueuePriority(DownloadRequest(
-        recordKey: recordKey,
-        bangumiId: bangumiId,
-        pluginName: pluginName,
-        episodeNumber: episodeNumber,
-        m3u8Url: episode.networkM3u8Url,
-        httpHeaders: httpHeaders,
-        adBlockerEnabled: adBlockerEnabled,
-        episode: episode,
-      ));
+      await _downloadManager.enqueuePriority(
+        DownloadRequest(
+          recordKey: recordKey,
+          bangumiId: bangumiId,
+          bangumiName: record.bangumiName,
+          pluginName: pluginName,
+          episodeNumber: episodeNumber,
+          m3u8Url: episode.networkM3u8Url,
+          httpHeaders: httpHeaders,
+          adBlockerEnabled: adBlockerEnabled,
+          episode: episode,
+        ),
+      );
     } else {
       episode.status = DownloadStatus.resolving;
       episode.errorMessage = '';
@@ -971,14 +1112,15 @@ abstract class _DownloadController with Store {
       _refreshRecord(recordKey);
 
       _resolveQueue.insert(
-          0,
-          _ResolveRequest(
-            recordKey: recordKey,
-            bangumiId: bangumiId,
-            pluginName: pluginName,
-            episodeNumber: episodeNumber,
-            episodePageUrl: episode.episodePageUrl,
-          ));
+        0,
+        _ResolveRequest(
+          recordKey: recordKey,
+          bangumiId: bangumiId,
+          pluginName: pluginName,
+          episodeNumber: episodeNumber,
+          episodePageUrl: episode.episodePageUrl,
+        ),
+      );
       _processResolveQueue();
     }
   }
@@ -988,13 +1130,16 @@ abstract class _DownloadController with Store {
     final record = _repository.getRecord(recordKey);
     if (record == null) return;
 
-    final incompleteEpisodes = record.episodes.entries
-        .where((e) =>
-            e.value.status == DownloadStatus.paused ||
-            e.value.status == DownloadStatus.failed ||
-            e.value.status == DownloadStatus.pending)
-        .toList()
-      ..sort((a, b) => a.key.compareTo(b.key));
+    final incompleteEpisodes =
+        record.episodes.entries
+            .where(
+              (e) =>
+                  e.value.status == DownloadStatus.paused ||
+                  e.value.status == DownloadStatus.failed ||
+                  e.value.status == DownloadStatus.pending,
+            )
+            .toList()
+          ..sort((a, b) => a.key.compareTo(b.key));
 
     for (final entry in incompleteEpisodes) {
       await retryDownload(

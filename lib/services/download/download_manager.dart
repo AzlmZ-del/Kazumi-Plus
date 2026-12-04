@@ -46,12 +46,19 @@ class DownloadTask {
   }) : cancelToken = cancelToken ?? CancelToken();
 }
 
-typedef ProgressCallback = void Function(
-    String recordKey, int episodeNumber, DownloadEpisode episode, double speed);
+typedef ProgressCallback =
+    void Function(
+      String recordKey,
+      int episodeNumber,
+      DownloadEpisode episode,
+      double speed,
+    );
 
 final _m3u8SegmentFileNamePattern = RegExp(r'^seg_\d+\.ts$');
-final _byteRangePattern =
-    RegExp(r'^bytes (\d+)-(\d+)/(\d+)$', caseSensitive: false);
+final _byteRangePattern = RegExp(
+  r'^bytes (\d+)-(\d+)/(\d+)$',
+  caseSensitive: false,
+);
 final _strongETagPattern = RegExp(r'^"[\x21\x23-\x7e\x80-\xff]*"$');
 
 /// Records the strong validator for the bytes written from offset zero.
@@ -61,8 +68,8 @@ class _DirectFileValidator {
   final String resource;
 
   _DirectFileValidator(String tmpPath, String url)
-      : file = File('$tmpPath.etag'),
-        resource = sha256.convert(utf8.encode(url)).toString();
+    : file = File('$tmpPath.etag'),
+      resource = sha256.convert(utf8.encode(url)).toString();
 
   Future<String?> read() async {
     final lines = await file.readAsLines(encoding: latin1);
@@ -84,8 +91,9 @@ class _DirectFileValidator {
 }
 
 ({int end, int total}) _readPartialRange(Headers headers, int offset) {
-  final match = _byteRangePattern
-      .firstMatch(headers.value(HttpHeaders.contentRangeHeader) ?? '');
+  final match = _byteRangePattern.firstMatch(
+    headers.value(HttpHeaders.contentRangeHeader) ?? '',
+  );
   final start = int.tryParse(match?.group(1) ?? '');
   final end = int.tryParse(match?.group(2) ?? '');
   final total = int.tryParse(match?.group(3) ?? '');
@@ -98,6 +106,65 @@ class _DirectFileValidator {
   }
   return (end: end, total: total);
 }
+
+String _safeDownloadNamePart(String value) {
+  final sanitized = value
+      .replaceAll(RegExp(r'[<>:"/\\|?*\x00-\x1f]'), '_')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim()
+      .replaceAll(RegExp(r'[. ]+$'), '');
+  if (sanitized.isEmpty ||
+      RegExp(
+        r'^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:$|[. _-])',
+        caseSensitive: false,
+      ).hasMatch(sanitized)) {
+    return 'video';
+  }
+  return sanitized.length <= 64 ? sanitized : sanitized.substring(0, 64).trim();
+}
+
+String downloadBangumiDirectoryName(String bangumiName) =>
+    _safeDownloadNamePart(bangumiName);
+
+String downloadFileStem(DownloadEpisode episode) {
+  final title = _safeDownloadNamePart(
+    episode.episodeName.isEmpty
+        ? '第${episode.episodeNumber}集'
+        : episode.episodeName,
+  );
+  if (episode.storageSlot == null) return title;
+  final identity = episode.episodePageUrl.isEmpty
+      ? episode.taskNumber.toString()
+      : episode.episodePageUrl;
+  final collision = sha256
+      .convert(utf8.encode(identity))
+      .toString()
+      .substring(0, 8);
+  return '${title}_$collision';
+}
+
+String downloadSegmentFileName(int index) =>
+    'seg_${index.toString().padLeft(5, '0')}.ts';
+
+String _directFileExtension(String videoUrl) {
+  final uri = Uri.tryParse(videoUrl);
+  final extension = uri == null ? '' : path.extension(uri.path).toLowerCase();
+  return _directFileExtensions.contains(extension) ? extension : '.mp4';
+}
+
+const _directFileExtensions = {
+  '.mp4',
+  '.m4v',
+  '.mkv',
+  '.webm',
+  '.mov',
+  '.avi',
+  '.wmv',
+  '.flv',
+  '.mpeg',
+  '.mpg',
+  '.3gp',
+};
 
 Future<int> calculateM3u8VideoBytes(String episodeDir) async {
   final dir = Directory(episodeDir);
@@ -123,6 +190,7 @@ Future<int> calculateM3u8VideoBytes(String episodeDir) async {
 class DownloadRequest {
   final String recordKey;
   final int bangumiId;
+  final String bangumiName;
   final String pluginName;
   final int episodeNumber;
   final String m3u8Url;
@@ -133,6 +201,7 @@ class DownloadRequest {
   const DownloadRequest({
     required this.recordKey,
     required this.bangumiId,
+    required this.bangumiName,
     required this.pluginName,
     required this.episodeNumber,
     required this.m3u8Url,
@@ -153,10 +222,17 @@ abstract class IDownloadManager {
   void cancel(String recordKey, int episodeNumber);
   String? getLocalVideoPath(DownloadEpisode? episode);
   Future<void> deleteEpisodeFiles(
-      int bangumiId, String pluginName, int episodeNumber,
-      {DownloadEpisode? episode});
-  Future<void> deleteRecordFiles(int bangumiId, String pluginName,
-      {DownloadRecord? record});
+    int bangumiId,
+    String bangumiName,
+    String pluginName,
+    int episodeNumber, {
+    DownloadEpisode? episode,
+  });
+  Future<void> deleteRecordFiles(
+    int bangumiId,
+    String pluginName, {
+    DownloadRecord? record,
+  });
   double getSpeed(String recordKey, int episodeNumber);
 }
 
@@ -205,10 +281,12 @@ class DownloadManager implements IDownloadManager {
   static const _storageChannel = MethodChannel('com.predidit.kazumi/storage');
 
   void _loadSettings() {
-    maxParallelEpisodes =
-        GStorage.getSetting(SettingsKeys.downloadParallelEpisodes);
-    maxParallelSegments =
-        GStorage.getSetting(SettingsKeys.downloadParallelSegments);
+    maxParallelEpisodes = GStorage.getSetting(
+      SettingsKeys.downloadParallelEpisodes,
+    );
+    maxParallelSegments = GStorage.getSetting(
+      SettingsKeys.downloadParallelSegments,
+    );
   }
 
   /// Returns available bytes, or -1 if unable to determine
@@ -227,8 +305,10 @@ class DownloadManager implements IDownloadManager {
     }
   }
 
-  Future<void> _checkStorageSpace(String downloadDir,
-      {int requiredBytes = 0}) async {
+  Future<void> _checkStorageSpace(
+    String downloadDir, {
+    int requiredBytes = 0,
+  }) async {
     final available = await _getAvailableStorage(downloadDir);
     if (available == -1) return; // Skip check if unable to determine
 
@@ -267,43 +347,66 @@ class DownloadManager implements IDownloadManager {
   bool isDownloading(String recordKey, int episodeNumber) =>
       _activeTasks.containsKey(_taskKey(recordKey, episodeNumber));
 
-  String _getEpisodeDir(String downloadBase, int bangumiId, String pluginName,
-      int episodeNumber) {
-    return path.join(
-        downloadBase, '${bangumiId}_$pluginName', '$episodeNumber');
-  }
+  String _getBangumiDir(String downloadBase, String bangumiName) =>
+      path.join(downloadBase, downloadBangumiDirectoryName(bangumiName));
 
-  /// Resolves the episode directory (kept from a previous attempt if any),
-  /// verifies it is writable, and persists it on the episode.
+  String _getLegacyEpisodeDir(
+    String downloadBase,
+    int bangumiId,
+    String pluginName,
+    int episodeNumber,
+  ) => path.join(downloadBase, '${bangumiId}_$pluginName', '$episodeNumber');
+
+  String _getEpisodeDir(String bangumiDir, DownloadEpisode episode) =>
+      path.join(
+        bangumiDir,
+        episode.downloadFileStem.isNotEmpty
+            ? episode.downloadFileStem
+            : downloadFileStem(episode),
+      );
+
+  /// Resolves the recorded media directory, retaining legacy paths for old rows.
   Future<String> _prepareEpisodeDir(
     DownloadEpisode episode,
     int bangumiId,
+    String bangumiName,
     String pluginName,
     int episodeNumber,
   ) async {
     final storedDir = episode.downloadDirectory.trim();
-    final episodeDir = storedDir.isNotEmpty
+    final downloadDir = storedDir.isNotEmpty
         ? storedDir
-        : _getEpisodeDir(await _directoryService.getDownloadDirectory(),
-            bangumiId, pluginName, episodeNumber);
-    await ensureDirectoryWritable(episodeDir);
-    episode.downloadDirectory = episodeDir;
-    await _checkStorageSpace(episodeDir);
-    return episodeDir;
+        : episode.downloadFileStem.isEmpty
+        ? _getLegacyEpisodeDir(
+            await _directoryService.getDownloadDirectory(),
+            bangumiId,
+            pluginName,
+            episodeNumber,
+          )
+        : _getBangumiDir(
+            await _directoryService.getDownloadDirectory(),
+            bangumiName,
+          );
+    await ensureDirectoryWritable(downloadDir);
+    episode.downloadDirectory = downloadDir;
+    await _checkStorageSpace(downloadDir);
+    return downloadDir;
   }
 
-  /// Directory to remove for an episode: the recorded one, or the default
-  /// location for episodes that never started downloading.
   Future<String> _episodeDirForDeletion(
     DownloadEpisode? episode,
     int bangumiId,
+    String bangumiName,
     String pluginName,
     int episodeNumber,
   ) async {
     final storedDir = episode?.downloadDirectory.trim() ?? '';
     if (storedDir.isNotEmpty) return storedDir;
-    return _getEpisodeDir(await getDefaultDownloadDirectory(), bangumiId,
-        pluginName, episodeNumber);
+    final base = await _directoryService.getDownloadDirectory();
+    if (episode == null || episode.downloadFileStem.isEmpty) {
+      return _getLegacyEpisodeDir(base, bangumiId, pluginName, episodeNumber);
+    }
+    return _getBangumiDir(base, bangumiName);
   }
 
   @override
@@ -322,6 +425,7 @@ class DownloadManager implements IDownloadManager {
       _runEpisodeDownload(
         task: task,
         bangumiId: request.bangumiId,
+        bangumiName: request.bangumiName,
         pluginName: request.pluginName,
         m3u8Url: request.m3u8Url,
         httpHeaders: request.httpHeaders,
@@ -357,6 +461,7 @@ class DownloadManager implements IDownloadManager {
     _runEpisodeDownload(
       task: task,
       bangumiId: request.bangumiId,
+      bangumiName: request.bangumiName,
       pluginName: request.pluginName,
       m3u8Url: request.m3u8Url,
       httpHeaders: request.httpHeaders,
@@ -391,6 +496,7 @@ class DownloadManager implements IDownloadManager {
       _runEpisodeDownload(
         task: task,
         bangumiId: request.bangumiId,
+        bangumiName: request.bangumiName,
         pluginName: request.pluginName,
         m3u8Url: request.m3u8Url,
         httpHeaders: request.httpHeaders,
@@ -433,6 +539,7 @@ class DownloadManager implements IDownloadManager {
       _runEpisodeDownload(
         task: existingTask,
         bangumiId: request.bangumiId,
+        bangumiName: request.bangumiName,
         pluginName: request.pluginName,
         m3u8Url: request.m3u8Url,
         httpHeaders: request.httpHeaders,
@@ -445,6 +552,7 @@ class DownloadManager implements IDownloadManager {
   Future<void> _runEpisodeDownload({
     required DownloadTask task,
     required int bangumiId,
+    required String bangumiName,
     required String pluginName,
     required String m3u8Url,
     required Map<String, String> httpHeaders,
@@ -453,8 +561,13 @@ class DownloadManager implements IDownloadManager {
   }) async {
     final key = _taskKey(task.recordKey, task.episodeNumber);
     try {
-      final episodeDir = await _prepareEpisodeDir(
-          episode, bangumiId, pluginName, task.episodeNumber);
+      var episodeDir = await _prepareEpisodeDir(
+        episode,
+        bangumiId,
+        bangumiName,
+        pluginName,
+        task.episodeNumber,
+      );
 
       episode.status = DownloadStatus.downloading;
       episode.networkM3u8Url = m3u8Url;
@@ -471,6 +584,7 @@ class DownloadManager implements IDownloadManager {
         await _runDirectFileDownload(
           task: task,
           bangumiId: bangumiId,
+          bangumiName: bangumiName,
           pluginName: pluginName,
           videoUrl: m3u8Url,
           httpHeaders: httpHeaders,
@@ -487,14 +601,19 @@ class DownloadManager implements IDownloadManager {
         final master = M3u8Parser.parseMasterPlaylist(m3u8Content, m3u8Url);
         final bestVariant = master.bestVariant;
         mediaM3u8Url = bestVariant.uri;
-        mediaM3u8Content =
-            await _fetchM3u8(mediaM3u8Url, httpHeaders, task.cancelToken);
+        mediaM3u8Content = await _fetchM3u8(
+          mediaM3u8Url,
+          httpHeaders,
+          task.cancelToken,
+        );
       }
 
-      final playlist =
-          M3u8Parser.parseMediaPlaylist(mediaM3u8Content, mediaM3u8Url);
+      final playlist = M3u8Parser.parseMediaPlaylist(
+        mediaM3u8Content,
+        mediaM3u8Url,
+      );
 
-      // 展开嵌套 m3u8 片段（部分源将实际内容嵌套在 m3u8 引用中）
+      // Expand nested m3u8 segments; some sources nest the actual content in m3u8 references.
       final resolvedSegments = await M3u8Parser.resolveNestedSegments(
         playlist.segments,
         (url) => _fetchM3u8(url, httpHeaders, task.cancelToken),
@@ -519,6 +638,17 @@ class DownloadManager implements IDownloadManager {
         return;
       }
 
+      if (episode.downloadFileStem.isNotEmpty) {
+        final hasRecordedPlaylist =
+            episode.localM3u8Path.toLowerCase().endsWith('.m3u8') &&
+            path.dirname(episode.localM3u8Path) == episode.downloadDirectory;
+        if (!hasRecordedPlaylist) {
+          episodeDir = _getEpisodeDir(episodeDir, episode);
+          await ensureDirectoryWritable(episodeDir);
+          episode.downloadDirectory = episodeDir;
+        }
+        episode.localM3u8Path = path.join(episodeDir, 'playlist.m3u8');
+      }
       List<M3u8Segment> segments = resolvedPlaylist.segments;
       if (adBlockerEnabled) {
         segments = M3u8AdFilter.filterAds(segments);
@@ -536,7 +666,11 @@ class DownloadManager implements IDownloadManager {
         final keyFile = 'key_$i.key';
         final keyPath = path.join(episodeDir, keyFile);
         await _downloadFile(
-            keys[i].uri, keyPath, httpHeaders, task.cancelToken);
+          keys[i].uri,
+          keyPath,
+          httpHeaders,
+          task.cancelToken,
+        );
         keyUriToLocal[keys[i].uri] = keyFile;
       }
 
@@ -557,8 +691,7 @@ class DownloadManager implements IDownloadManager {
       final existingSegments = <int>{};
       var existingBytes = 0;
       for (int i = 0; i < segments.length; i++) {
-        final segFile = File(
-            path.join(episodeDir, 'seg_${i.toString().padLeft(5, '0')}.ts'));
+        final segFile = File(path.join(episodeDir, downloadSegmentFileName(i)));
         if (await segFile.exists()) {
           final segmentBytes = await segFile.length();
           if (segmentBytes <= 0) continue;
@@ -600,30 +733,32 @@ class DownloadManager implements IDownloadManager {
           }
 
           _downloadSegmentWithRetry(
-            segments[idx].uri,
-            path.join(episodeDir, 'seg_${idx.toString().padLeft(5, '0')}.ts'),
-            httpHeaders,
-            task.cancelToken,
-          ).then((bytes) {
-            sessionBytes += bytes;
-            episode.downloadedSegments++;
-            episode.totalBytes = existingBytes + sessionBytes;
-            episode.progressPercent =
-                episode.downloadedSegments / episode.totalSegments;
-            _speedTrackers[key]?.update(sessionBytes);
-            _notifyProgress(task, episode);
-            completedCount++;
-            semaphore.release();
-            if (completedCount + failedCount == pendingIndices.length) {
-              completer.complete();
-            }
-          }).catchError((e) {
-            failedCount++;
-            semaphore.release();
-            if (completedCount + failedCount == pendingIndices.length) {
-              completer.complete();
-            }
-          });
+                segments[idx].uri,
+                path.join(episodeDir, downloadSegmentFileName(idx)),
+                httpHeaders,
+                task.cancelToken,
+              )
+              .then((bytes) {
+                sessionBytes += bytes;
+                episode.downloadedSegments++;
+                episode.totalBytes = existingBytes + sessionBytes;
+                episode.progressPercent =
+                    episode.downloadedSegments / episode.totalSegments;
+                _speedTrackers[key]?.update(sessionBytes);
+                _notifyProgress(task, episode);
+                completedCount++;
+                semaphore.release();
+                if (completedCount + failedCount == pendingIndices.length) {
+                  completer.complete();
+                }
+              })
+              .catchError((e) {
+                failedCount++;
+                semaphore.release();
+                if (completedCount + failedCount == pendingIndices.length) {
+                  completer.complete();
+                }
+              });
         }
 
         if (!task.isPaused &&
@@ -664,8 +799,9 @@ class DownloadManager implements IDownloadManager {
       episode.localM3u8Path = m3u8Path;
       episode.progressPercent = 1.0;
       episode.completedAt = DateTime.now();
-      episode.totalBytes =
-          finalVideoBytes > 0 ? finalVideoBytes : existingBytes + sessionBytes;
+      episode.totalBytes = finalVideoBytes > 0
+          ? finalVideoBytes
+          : existingBytes + sessionBytes;
       _notifyProgress(task, episode);
 
       KazumiLogger().i(
@@ -706,6 +842,7 @@ class DownloadManager implements IDownloadManager {
   Future<void> _runDirectFileDownload({
     required DownloadTask task,
     required int bangumiId,
+    required String bangumiName,
     required String pluginName,
     required String videoUrl,
     required Map<String, String> httpHeaders,
@@ -714,9 +851,27 @@ class DownloadManager implements IDownloadManager {
     final key = _taskKey(task.recordKey, task.episodeNumber);
     try {
       final episodeDir = await _prepareEpisodeDir(
-          episode, bangumiId, pluginName, task.episodeNumber);
+        episode,
+        bangumiId,
+        bangumiName,
+        pluginName,
+        task.episodeNumber,
+      );
 
-      final filePath = path.join(episodeDir, 'video.mp4');
+      final currentPath = episode.localM3u8Path;
+      final recordedDirectPath =
+          currentPath.isNotEmpty &&
+              path.dirname(currentPath) == episodeDir &&
+              path.extension(currentPath).toLowerCase() != '.m3u8'
+          ? currentPath
+          : '';
+      final fileName = episode.downloadFileStem.isEmpty
+          ? 'video.mp4'
+          : '${episode.downloadFileStem}${_directFileExtension(videoUrl)}';
+      final filePath = recordedDirectPath.isNotEmpty
+          ? recordedDirectPath
+          : path.join(episodeDir, fileName);
+      episode.localM3u8Path = filePath;
       final tmpPath = '$filePath.tmp';
 
       final tmpFile = File(tmpPath);
@@ -743,10 +898,12 @@ class DownloadManager implements IDownloadManager {
       _notifyProgress(task, episode);
 
       final requestHeaders = Map<String, String>.from(httpHeaders)
-        ..removeWhere((key, _) =>
-            key.toLowerCase() == HttpHeaders.rangeHeader ||
-            key.toLowerCase() == HttpHeaders.acceptEncodingHeader ||
-            key.toLowerCase() == HttpHeaders.ifRangeHeader)
+        ..removeWhere(
+          (key, _) =>
+              key.toLowerCase() == HttpHeaders.rangeHeader ||
+              key.toLowerCase() == HttpHeaders.acceptEncodingHeader ||
+              key.toLowerCase() == HttpHeaders.ifRangeHeader,
+        )
         ..[HttpHeaders.acceptEncodingHeader] = 'identity';
       int? totalSize;
       var sessionBytes = 0;
@@ -771,7 +928,9 @@ class DownloadManager implements IDownloadManager {
             rethrow;
           }
           final cause = e.rawError;
-          final headers = cause is DioException ? cause.response?.headers : null;
+          final headers = cause is DioException
+              ? cause.response?.headers
+              : null;
           final range = headers?[HttpHeaders.contentRangeHeader]?.singleOrNull;
           // Length alone cannot identify a previously downloaded resource.
           if (totalSize == null &&
@@ -787,18 +946,21 @@ class DownloadManager implements IDownloadManager {
 
         if (task.cancelToken.isCancelled) break;
         final encodings =
-            response.headers[HttpHeaders.contentEncodingHeader] ?? const <String>[];
+            response.headers[HttpHeaders.contentEncodingHeader] ??
+            const <String>[];
         final encoded = encodings
             .expand((value) => value.split(','))
             .map((value) => value.trim().toLowerCase())
             .any((value) => value.isNotEmpty && value != 'identity');
         // dart:io only decodes a single, literal gzip content coding.
         if (encoded &&
-            (response.statusCode != HttpStatus.ok || encodings.singleOrNull != 'gzip')) {
+            (response.statusCode != HttpStatus.ok ||
+                encodings.singleOrNull != 'gzip')) {
           throw const HttpException('服务器返回了不支持的视频内容编码');
         }
         final contentLength = int.tryParse(
-            response.headers.value(HttpHeaders.contentLengthHeader) ?? '');
+          response.headers.value(HttpHeaders.contentLengthHeader) ?? '',
+        );
         final etag = response.headers[HttpHeaders.etagHeader]?.singleOrNull;
         final responseTag = etag != null && _strongETagPattern.hasMatch(etag)
             ? etag
@@ -814,7 +976,8 @@ class DownloadManager implements IDownloadManager {
           }
           expectedEnd = range.end + 1;
           totalSize = range.total;
-          if (contentLength != null && contentLength != expectedEnd - received) {
+          if (contentLength != null &&
+              contentLength != expectedEnd - received) {
             throw const HttpException('视频分段响应与声明的字节范围不符');
           }
         } else if (response.statusCode == HttpStatus.ok) {
@@ -838,7 +1001,8 @@ class DownloadManager implements IDownloadManager {
             if (raf == null) {
               // Keep the old prefix until a replacement actually delivers data.
               raf = await tmpFile.open(
-                  mode: received == 0 ? FileMode.write : FileMode.append);
+                mode: received == 0 ? FileMode.write : FileMode.append,
+              );
               if (received == 0) {
                 episode.totalBytes = 0;
                 episode.progressPercent = 0;
@@ -852,8 +1016,9 @@ class DownloadManager implements IDownloadManager {
             received += chunk.length;
             sessionBytes += chunk.length;
             episode.totalBytes = received;
-            episode.progressPercent =
-                totalSize != null && totalSize > 0 ? received / totalSize : 0;
+            episode.progressPercent = totalSize != null && totalSize > 0
+                ? received / totalSize
+                : 0;
             _speedTrackers[key]?.update(sessionBytes);
             _notifyProgress(task, episode);
           }
@@ -886,8 +1051,10 @@ class DownloadManager implements IDownloadManager {
       try {
         await validator.clear();
       } on FileSystemException catch (e) {
-        KazumiLogger().w('DownloadManager: cannot remove direct file validator',
-            error: e);
+        KazumiLogger().w(
+          'DownloadManager: cannot remove direct file validator',
+          error: e,
+        );
       }
 
       episode.status = DownloadStatus.completed;
@@ -914,7 +1081,8 @@ class DownloadManager implements IDownloadManager {
       _notifyProgress(task, episode);
       KazumiLogger().e('DownloadManager: file system error', error: e);
     } on NetworkException catch (e) {
-      if (task.cancelToken.isCancelled || e.type == NetworkExceptionType.cancel) {
+      if (task.cancelToken.isCancelled ||
+          e.type == NetworkExceptionType.cancel) {
         if (task.isPaused) {
           episode.status = DownloadStatus.paused;
         }
@@ -927,8 +1095,10 @@ class DownloadManager implements IDownloadManager {
       episode.status = DownloadStatus.failed;
       episode.errorMessage = e.toString();
       _notifyProgress(task, episode);
-      KazumiLogger()
-          .e('DownloadManager: direct file download failed', error: e);
+      KazumiLogger().e(
+        'DownloadManager: direct file download failed',
+        error: e,
+      );
     } finally {
       // Stop an unread response body when its headers or bytes were rejected.
       if (episode.status == DownloadStatus.failed) {
@@ -957,7 +1127,10 @@ class DownloadManager implements IDownloadManager {
   }
 
   Future<String> _fetchM3u8(
-      String url, Map<String, String> headers, CancelToken cancelToken) async {
+    String url,
+    Map<String, String> headers,
+    CancelToken cancelToken,
+  ) async {
     final fetchToken = CancelToken();
 
     if (cancelToken.isCancelled) {
@@ -999,8 +1172,12 @@ class DownloadManager implements IDownloadManager {
     }
   }
 
-  Future<void> _downloadFile(String url, String savePath,
-      Map<String, String> headers, CancelToken cancelToken) async {
+  Future<void> _downloadFile(
+    String url,
+    String savePath,
+    Map<String, String> headers,
+    CancelToken cancelToken,
+  ) async {
     await _http.download(
       url,
       savePath,
@@ -1044,45 +1221,125 @@ class DownloadManager implements IDownloadManager {
 
   @override
   Future<void> deleteEpisodeFiles(
-      int bangumiId, String pluginName, int episodeNumber,
-      {DownloadEpisode? episode}) async {
-    final dir = Directory(await _episodeDirForDeletion(
-        episode, bangumiId, pluginName, episodeNumber));
-    if (await dir.exists()) {
-      await dir.delete(recursive: true);
+    int bangumiId,
+    String bangumiName,
+    String pluginName,
+    int episodeNumber, {
+    DownloadEpisode? episode,
+  }) async {
+    final episodeDir = await _episodeDirForDeletion(
+      episode,
+      bangumiId,
+      bangumiName,
+      pluginName,
+      episodeNumber,
+    );
+    if (episode == null || episode.downloadFileStem.isEmpty) {
+      final dir = Directory(episodeDir);
+      if (await dir.exists()) await dir.delete(recursive: true);
+      return;
     }
-  }
 
-  @override
-  Future<void> deleteRecordFiles(int bangumiId, String pluginName,
-      {DownloadRecord? record}) async {
-    if (record == null) {
-      final dir = Directory(path.join(
-          await getDefaultDownloadDirectory(), '${bangumiId}_$pluginName'));
-      if (await dir.exists()) {
-        await dir.delete(recursive: true);
+    final playlistPath = episode.localM3u8Path;
+    final isHls = path.extension(playlistPath).toLowerCase() == '.m3u8';
+    if (isHls) {
+      final mediaDir = episode.downloadDirectory.isNotEmpty
+          ? episode.downloadDirectory
+          : path.dirname(playlistPath);
+      final dir = Directory(mediaDir);
+      if (await dir.exists()) await dir.delete(recursive: true);
+      try {
+        await Directory(path.dirname(mediaDir)).delete();
+      } on FileSystemException {
+        // Keep the shared Bangumi directory while it contains other episodes.
       }
       return;
     }
 
-    // Episodes may live under different base directories, so delete each
-    // episode directory individually.
-    final parentDirs = <String>{};
-    for (final entry in record.episodes.entries) {
-      final episodeDir = await _episodeDirForDeletion(
-          entry.value, bangumiId, pluginName, entry.key);
-      final dir = Directory(episodeDir);
-      if (await dir.exists()) {
-        await dir.delete(recursive: true);
+    final mediaPaths = playlistPath.isNotEmpty
+        ? <String>[playlistPath]
+        : episode.downloadFileStem.isEmpty
+        ? <String>[]
+        : [
+            for (final extension in _directFileExtensions)
+              path.join(episodeDir, '${episode.downloadFileStem}$extension'),
+          ];
+    for (final mediaPath in mediaPaths) {
+      for (final filePath in [
+        mediaPath,
+        '$mediaPath.tmp',
+        '$mediaPath.tmp.etag',
+      ]) {
+        final file = File(filePath);
+        if (await file.exists()) await file.delete();
       }
-      parentDirs.add(path.dirname(episodeDir));
+    }
+    if (episode.downloadDirectory.isNotEmpty &&
+        episode.downloadFileStem.isNotEmpty) {
+      final danmakuFile = File(
+        path.join(
+          episode.downloadDirectory,
+          '${episode.downloadFileStem}.danmaku.json',
+        ),
+      );
+      if (await danmakuFile.exists()) await danmakuFile.delete();
+    }
+    try {
+      await Directory(episodeDir).delete();
+    } on FileSystemException {
+      // Keep the shared Bangumi directory while it contains other episodes.
+    }
+  }
+
+  @override
+  Future<void> deleteRecordFiles(
+    int bangumiId,
+    String pluginName, {
+    DownloadRecord? record,
+  }) async {
+    final base = await getDefaultDownloadDirectory();
+    if (record == null) {
+      final dir = Directory(path.join(base, '${bangumiId}_$pluginName'));
+      if (await dir.exists()) await dir.delete(recursive: true);
+      return;
     }
 
-    for (final parentDir in parentDirs) {
+    final cleanupDirs = <String>{};
+    for (final entry in record.episodes.entries) {
+      final episode = entry.value;
+      final episodeDir = await _episodeDirForDeletion(
+        episode,
+        bangumiId,
+        record.bangumiName,
+        pluginName,
+        entry.key,
+      );
+      if (episode.downloadFileStem.isEmpty) {
+        cleanupDirs.add(path.dirname(episodeDir));
+      } else if (path.extension(episode.localM3u8Path).toLowerCase() ==
+          '.m3u8') {
+        cleanupDirs.add(path.dirname(episodeDir));
+      } else {
+        cleanupDirs.add(episodeDir);
+      }
+      await deleteEpisodeFiles(
+        bangumiId,
+        record.bangumiName,
+        pluginName,
+        entry.key,
+        episode: episode,
+      );
+    }
+    cleanupDirs.add(path.join(base, '${bangumiId}_$pluginName'));
+    cleanupDirs.add(
+      path.join(base, downloadBangumiDirectoryName(record.bangumiName)),
+    );
+
+    for (final dirPath in cleanupDirs) {
       try {
-        await Directory(parentDir).delete();
+        await Directory(dirPath).delete();
       } on FileSystemException {
-        // Parent is missing or still holds other files; leave it.
+        // Keep directories that still contain files.
       }
     }
   }

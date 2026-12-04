@@ -24,17 +24,18 @@ class HistoryPlaybackUnavailable extends HistoryPlaybackResult {
   final String reason;
 }
 
-/// 把一条历史记录还原成播放路由能接收的参数。
+/// Restores a history entry into arguments the player route can take.
 ///
-/// 历史页与「我的」页共用这一条解析路径；卡片自己不带任何源查找逻辑。
+/// The history page and the my page share this one resolution path; cards
+/// carry no source-lookup logic of their own.
 class HistoryPlaybackService {
   HistoryPlaybackService(this._pluginsController, this._downloadController);
 
   final PluginsController _pluginsController;
   final DownloadController _downloadController;
 
-  /// [cancelToken] 让调用方能中断在线查找，
-  /// 例如它弹出的加载对话框被用户关掉时。
+  /// [cancelToken] lets the caller abort the online lookup, e.g. when the
+  /// loading dialog it put up is dismissed.
   Future<HistoryPlaybackResult> open(
     History history, {
     RuleCancelToken? cancelToken,
@@ -102,7 +103,7 @@ class HistoryPlaybackService {
       return null;
     }
 
-    // 页面 URL 能精确定位到那一集；集号是老数据才用的兜底。
+    // The page url pins the exact episode; the number is the legacy fallback.
     DownloadEpisode? targetEpisode;
     DownloadEpisode? numberMatch;
     for (final episode in downloadedEpisodes) {
@@ -123,7 +124,7 @@ class HistoryPlaybackService {
     final localPath = _downloadController.getLocalVideoPath(
       history.bangumiItem.id,
       history.adapterName,
-      targetEpisode.episodeNumber,
+      targetEpisode.taskNumber,
     );
     if (localPath == null) {
       return null;
@@ -133,6 +134,7 @@ class HistoryPlaybackService {
       bangumiItem: history.bangumiItem,
       pluginName: history.adapterName,
       episodeNumber: targetEpisode.episodeNumber,
+      taskNumber: targetEpisode.taskNumber,
       road: targetEpisode.road,
       downloadedEpisodes: downloadedEpisodes,
     );

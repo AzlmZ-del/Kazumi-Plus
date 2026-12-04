@@ -45,7 +45,7 @@ class DownloadEpisode {
   @HiveField(2)
   int road;
 
-  /// 取值见 [DownloadStatus]（0 等待、1 解析中、2 下载中、3 完成、4 失败、5 暂停）。
+  /// 0=pending 1=resolving 2=downloading 3=completed 4=failed 5=paused
   @HiveField(3)
   int status;
 
@@ -79,13 +79,21 @@ class DownloadEpisode {
   @HiveField(13, defaultValue: '')
   String episodePageUrl;
 
-  /// 缓存的弹幕数据 (JSON 字符串格式)
+  /// Cached danmaku data as a JSON string.
   @HiveField(14, defaultValue: '')
   String danmakuData;
 
-  /// DanDanPlay 番剧 ID (用于弹幕查询缓存)
+  /// DanDanPlay bangumi ID used to cache danmaku queries.
   @HiveField(15, defaultValue: 0)
   int danDanBangumiID;
+
+  @HiveField(16)
+  int? storageSlot;
+
+  @HiveField(17, defaultValue: '')
+  String downloadFileStem;
+
+  int get taskNumber => storageSlot ?? episodeNumber;
 
   DownloadEpisode(
     this.episodeNumber,
@@ -104,6 +112,8 @@ class DownloadEpisode {
     this.episodePageUrl, {
     this.danmakuData = '',
     this.danDanBangumiID = 0,
+    this.storageSlot,
+    this.downloadFileStem = '',
   });
 }
 

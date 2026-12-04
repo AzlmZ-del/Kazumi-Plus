@@ -41,6 +41,74 @@ void main() {
     expect(downloads.saved, {record.key});
   });
 
+  test(
+    'retains title folders, HLS subfolders and legacy collision paths',
+    () async {
+      final oldRoot = path.join('old', 'downloads');
+      final newRoot = path.join('new', 'downloads');
+      final directDirectory = path.join(oldRoot, 'Stored anime title');
+      final hlsDirectory = path.join(directDirectory, '第01话_abcd');
+      final legacyCollision = path.join(oldRoot, '123_source', '1', 'url-hash');
+      final direct = _episode(
+        directDirectory,
+        path.join(directDirectory, '第02话.mkv'),
+      )..downloadFileStem = '第02话';
+      final hls =
+          _episode(hlsDirectory, path.join(hlsDirectory, 'playlist.m3u8'))
+            ..downloadFileStem = '第01话_abcd'
+            ..storageSlot = -1;
+      final pending = _episode(directDirectory, '')..downloadFileStem = '第03话';
+      final legacy = _episode(
+        legacyCollision,
+        path.join(legacyCollision, 'video.mp4'),
+      )..storageSlot = -2;
+      final withoutDirectory = _episode(
+        '',
+        path.join(hlsDirectory, 'playlist.m3u8'),
+      )..downloadFileStem = '第01话_abcd';
+      final record = _record({
+        1: direct,
+        -1: hls,
+        3: pending,
+        -2: legacy,
+        4: withoutDirectory,
+      });
+      record.bangumiName = 'Renamed metadata title';
+      final downloads = _MemoryDownloads({record.key: record});
+
+      await rebaseIosDownloadPaths(
+        downloads,
+        downloadDirectory: () async => newRoot,
+      );
+
+      final titleDirectory = path.join(newRoot, 'Stored anime title');
+      expect(direct.downloadDirectory, titleDirectory);
+      expect(direct.localM3u8Path, path.join(titleDirectory, '第02话.mkv'));
+      expect(hls.downloadDirectory, path.join(titleDirectory, '第01话_abcd'));
+      expect(
+        hls.localM3u8Path,
+        path.join(titleDirectory, '第01话_abcd', 'playlist.m3u8'),
+      );
+      expect(pending.downloadDirectory, titleDirectory);
+      expect(pending.localM3u8Path, isEmpty);
+      expect(
+        legacy.downloadDirectory,
+        path.join(newRoot, '123_source', '1', 'url-hash'),
+      );
+      expect(withoutDirectory.downloadDirectory, hls.downloadDirectory);
+      expect(withoutDirectory.localM3u8Path, hls.localM3u8Path);
+      expect(hls.taskNumber, -1);
+      expect(legacy.taskNumber, -2);
+      downloads.saved.clear();
+
+      await rebaseIosDownloadPaths(
+        downloads,
+        downloadDirectory: () async => newRoot,
+      );
+      expect(downloads.saved, isEmpty);
+    },
+  );
+
   test('a failed directory lookup leaves records untouched', () async {
     final directory = path.join('old', 'downloads', '123_source', '1');
     final record = _record({1: _episode(directory, '')});

@@ -122,6 +122,7 @@ void main() {
     final request = DownloadRequest(
       recordKey: 'record',
       bangumiId: 1,
+      bangumiName: 'Test Bangumi',
       pluginName: 'test',
       episodeNumber: 1,
       m3u8Url: 'http://127.0.0.1:${server.port}/video.mp4',

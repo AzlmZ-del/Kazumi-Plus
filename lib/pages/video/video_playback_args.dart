@@ -3,9 +3,9 @@ import 'package:kazumi/modules/download/download_module.dart';
 import 'package:kazumi/modules/roads/road_module.dart';
 import 'package:kazumi/plugins/plugins.dart';
 
-/// '/video/' 的路由参数。各入口通过路由把播放上下文传进来，
-/// 而不是预先写进一个共享控制器——这样 [VideoPageController]
-/// 的生命周期就与路由一致。
+/// Route arguments for '/video/'. Entry points hand playback context over
+/// through the route instead of pre-filling a shared controller, which lets
+/// [VideoPageController] live and die with the route.
 sealed class VideoPlaybackArgs {
   const VideoPlaybackArgs({required this.bangumiItem});
 
@@ -29,14 +29,14 @@ class OnlineVideoPlaybackArgs extends VideoPlaybackArgs {
   final String src;
   final List<Road> roads;
 
-  /// 1 起的集数，供规则测试页「测试播放」直接跳到指定集。
+  /// One-based episode number for jumping directly to an episode during rule test playback.
   final int initialEpisode;
 
-  /// 0 起的线路序号。
+  /// Zero-based road index.
   final int initialRoad;
 
-  /// 为 true 时 [initialEpisode]/[initialRoad] 是硬指定，不再被观看记录覆盖。
-  /// 普通入口走默认值，仍然按历史记录续播。
+  /// When true, [initialEpisode]/[initialRoad] are explicit and must not be overridden by watch history.
+  /// Regular entry points use the defaults and continue to resume from watch history.
   final bool pinInitialEpisode;
 }
 
@@ -45,12 +45,14 @@ class OfflineVideoPlaybackArgs extends VideoPlaybackArgs {
     required super.bangumiItem,
     required this.pluginName,
     required this.episodeNumber,
+    this.taskNumber,
     required this.road,
     required this.downloadedEpisodes,
   });
 
   final String pluginName;
   final int episodeNumber;
+  final int? taskNumber;
   final int road;
   final List<DownloadEpisode> downloadedEpisodes;
 }
