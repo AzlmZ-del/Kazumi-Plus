@@ -42,6 +42,7 @@ class DownloadRecordCard extends StatelessWidget {
     final activeCount = episodes
         .where((e) =>
             e.status == DownloadStatus.downloading ||
+            e.status == DownloadStatus.converting ||
             e.status == DownloadStatus.resolving ||
             e.status == DownloadStatus.pending)
         .length;
@@ -197,6 +198,7 @@ class DownloadEpisodeTile extends StatelessWidget {
     final textTheme = Theme.of(context).textTheme;
     final isError = episode.status == DownloadStatus.failed;
     final showProgress = episode.status == DownloadStatus.downloading ||
+        episode.status == DownloadStatus.converting ||
         (episode.status == DownloadStatus.paused &&
             episode.progressPercent > 0);
 
@@ -269,6 +271,17 @@ class _EpisodeStatusBadge extends StatelessWidget {
         );
         break;
       case DownloadStatus.downloading:
+        background = Colors.transparent;
+        child = SizedBox(
+          width: 22,
+          height: 22,
+          child: CircularProgressIndicator(
+            value: episode.progressPercent,
+            strokeWidth: 2.5,
+          ),
+        );
+        break;
+      case DownloadStatus.converting:
         background = Colors.transparent;
         child = SizedBox(
           width: 22,

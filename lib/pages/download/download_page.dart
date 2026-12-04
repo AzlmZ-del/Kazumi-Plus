@@ -132,7 +132,11 @@ class _DownloadPageState extends State<DownloadPage> {
   String _getStatusText(DownloadRecord record, DownloadEpisode episode) {
     switch (episode.status) {
       case DownloadStatus.completed:
-        return '已完成 · ${formatBytes(episode.totalBytes)}';
+        return episode.errorMessage.isNotEmpty
+            ? '已下载 · ${episode.errorMessage}'
+            : '已完成 · ${formatBytes(episode.totalBytes)}';
+      case DownloadStatus.converting:
+        return '${(episode.progressPercent * 100).toStringAsFixed(0)}% · 转换 MP4（保留弹幕）';
       case DownloadStatus.downloading:
         final speed = downloadController.getSpeed(
           record.bangumiId,
@@ -244,6 +248,30 @@ class _DownloadPageState extends State<DownloadPage> {
         break;
     }
 
+    if (episode.status == DownloadStatus.completed &&
+        downloadController.supportsMp4Conversion &&
+        episode.localM3u8Path.toLowerCase().endsWith('.m3u8')) {
+      buttons.add(
+        IconButton(
+          icon: const Icon(Icons.video_file_outlined, size: 20),
+          tooltip: '转为 MP4（保留弹幕）',
+          onPressed: () => _convertEpisode(record, episode),
+        ),
+      );
+    }
+    if (episode.status == DownloadStatus.converting) {
+      buttons.add(
+        IconButton(
+          icon: const Icon(Icons.cancel_outlined, size: 20),
+          tooltip: '取消转换，保留原切片',
+          onPressed: () => downloadController.cancelMp4Conversion(
+            record.bangumiId,
+            record.pluginName,
+            episode.taskNumber,
+          ),
+        ),
+      );
+    }
     buttons.add(
       IconButton(
         icon: Icon(
@@ -258,6 +286,40 @@ class _DownloadPageState extends State<DownloadPage> {
     );
 
     return buttons;
+  }
+
+  Future<void> _convertEpisode(
+    DownloadRecord record,
+    DownloadEpisode episode,
+  ) async {
+    KazumiDialog.showToast(message: '正在转换为 MP4…');
+    try {
+      await downloadController.convertToMp4(
+        record.bangumiId,
+        record.pluginName,
+        episode.taskNumber,
+      );
+      if (!mounted) return;
+      final current = downloadController
+          .getRecordSnapshot(record.key)
+          ?.episodes[episode.taskNumber];
+      if (current?.localM3u8Path.toLowerCase().endsWith('.mp4') == true) {
+        KazumiDialog.showToast(message: 'MP4 转换完成，弹幕缓存已保留');
+      } else {
+        KazumiDialog.showToast(
+          message: current?.errorMessage.isNotEmpty == true
+              ? current!.errorMessage
+              : '转换没有启动，请刷新下载列表后重试',
+          duration: const Duration(seconds: 5),
+        );
+      }
+    } catch (error) {
+      if (!mounted) return;
+      KazumiDialog.showToast(
+        message: error.toString().replaceFirst(RegExp(r'^Bad state: '), ''),
+        duration: const Duration(seconds: 5),
+      );
+    }
   }
 
   void _playEpisode(DownloadRecord record, DownloadEpisode episode) {

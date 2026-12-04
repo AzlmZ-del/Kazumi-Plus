@@ -48,7 +48,13 @@ final coreModule = createModule(
       ..addSingleton<CollectController>(CollectController.new)
       ..addSingleton<HistoryController>(HistoryController.new)
       ..addSingleton<MyController>(MyController.new)
-      ..addSingleton<DownloadController>(DownloadController.new)
+      ..addSingleton<DownloadController>(
+        (
+          IDownloadRepository repository,
+          IDownloadManager manager,
+          PluginsController plugins,
+        ) => DownloadController(repository, manager, plugins),
+      )
       // Tab content state must outlive the shell. Deep links replace the root stack and dispose the `/tab` module;
       // keeping these controllers here preserves data and scroll positions when Popular and Timeline are reopened.
       ..addSingleton<PopularController>(PopularController.new)

@@ -39,6 +39,7 @@ class MainActivity: AudioServiceActivity() {
     private var pipChannel: MethodChannel? = null
     private var downloadDirectoryChannel: MethodChannel? = null
     private var downloadDirectoryHandler: DownloadDirectoryHandler? = null
+    private var downloadRemuxHandler: DownloadRemuxHandler? = null
 
     private var pipIsPlaying = false
     private var pipDanmakuEnabled = false
@@ -86,6 +87,8 @@ class MainActivity: AudioServiceActivity() {
         downloadDirectoryChannel = null
         downloadDirectoryHandler?.dispose()
         downloadDirectoryHandler = null
+        downloadRemuxHandler?.dispose()
+        downloadRemuxHandler = null
         unregisterPipActionReceiverIfNeeded()
         // audio_service stays bound for the whole activity lifetime, so its
         // own stopSelf() never destroys a service started for playback.
@@ -151,6 +154,12 @@ class MainActivity: AudioServiceActivity() {
             flutterEngine.dartExecutor.binaryMessenger, DownloadDirectoryHandler.CHANNEL
         )
         downloadDirectoryChannel?.setMethodCallHandler(downloadDirectoryHandler)
+        downloadRemuxHandler?.dispose()
+        val remuxChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger, DownloadRemuxHandler.CHANNEL
+        )
+        downloadRemuxHandler = DownloadRemuxHandler(remuxChannel)
+        remuxChannel.setMethodCallHandler(downloadRemuxHandler)
         // Direct route that bypasses the VPN: the Android side of the
         // rule-level "direct" switch (see DirectHttpHandler).
         MethodChannel(

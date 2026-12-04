@@ -1,0 +1,204 @@
+import 'dart:async';
+import 'dart:io';
+import 'package:flutter/services.dart';
+import 'package:path/path.dart' as path;
+import 'package:kazumi/modules/download/download_module.dart';
+
+abstract class DownloadRemuxEngine {
+  bool get supported;
+  Future<void> remux(
+    String id,
+    String input,
+    String output, {
+    required void Function(double progress) onProgress,
+  });
+  Future<void> cancel(String id);
+}
+
+class AndroidDownloadRemuxEngine implements DownloadRemuxEngine {
+  AndroidDownloadRemuxEngine() {
+    channel.setMethodCallHandler((call) async {
+      if (call.method == 'progress' && call.arguments is Map) {
+        final arguments = call.arguments as Map;
+        final id = arguments['id'];
+        final progress = arguments['progress'];
+        if (id is String && progress is num && progress.isFinite) {
+          _progressCallbacks[id]?.call(
+            progress.toDouble().clamp(0.0, 1.0).toDouble(),
+          );
+        }
+        return null;
+      }
+      throw MissingPluginException('Unknown remux callback: ${call.method}');
+    });
+  }
+  static const channel = MethodChannel('com.predidit.kazumi/download_remux');
+  final Map<String, void Function(double)> _progressCallbacks = {};
+  @override
+  bool get supported => Platform.isAndroid;
+  @override
+  Future<void> remux(
+    String id,
+    String input,
+    String output, {
+    required void Function(double progress) onProgress,
+  }) async {
+    _progressCallbacks[id] = onProgress;
+    try {
+      await channel.invokeMethod<Object?>('remux', {
+        'id': id,
+        'input': input,
+        'output': output,
+      });
+    } finally {
+      _progressCallbacks.remove(id);
+    }
+  }
+
+  @override
+  Future<void> cancel(String id) async {
+    await channel.invokeMethod<Object?>('cancel', {'id': id});
+  }
+}
+
+class DownloadRemuxCancelled implements Exception {}
+
+class DownloadRemuxJob {
+  DownloadRemuxJob(this.id);
+  final String id;
+  bool cancelled = false;
+}
+
+class DownloadRemuxService {
+  DownloadRemuxService(this.engine);
+  final DownloadRemuxEngine engine;
+  bool get supported => engine.supported;
+  Future<void> cancel(DownloadRemuxJob job) async {
+    job.cancelled = true;
+    await engine.cancel(job.id);
+  }
+
+  Future<void> convert({
+    required DownloadRemuxJob job,
+    required DownloadEpisode episode,
+    required String stem,
+    required Future<void> Function(DownloadEpisode) persist,
+    void Function(double progress)? onProgress,
+  }) async {
+    final input = File(episode.localM3u8Path).absolute;
+    final source = input.parent;
+    if (!supported || path.extension(input.path).toLowerCase() != '.m3u8') {
+      return;
+    }
+    if (!await input.exists()) throw const FileSystemException('本地播放列表不存在');
+    // A dedicated episode folder owns the TS assets; never remove its siblings.
+    final target = source.parent;
+    var output = File(path.join(target.path, '$stem.mp4'));
+    var suffix = 2;
+    while (await output.exists() ||
+        await File(
+          path.join(
+            target.path,
+            '${path.basenameWithoutExtension(output.path)}.danmaku.json',
+          ),
+        ).exists()) {
+      output = File(path.join(target.path, '${stem}_${suffix++}.mp4'));
+    }
+    final temporary = File(
+      path.join(
+        target.path,
+        '.${path.basenameWithoutExtension(output.path)}.${job.id}.partial.mp4',
+      ),
+    );
+    final copiedCaches = <File>[];
+    var committed = false;
+    var persistAttempted = false;
+    var createdOutput = false;
+    final oldPath = episode.localM3u8Path;
+    final oldDirectory = episode.downloadDirectory;
+    final oldStem = episode.downloadFileStem;
+    final oldBytes = episode.totalBytes;
+    final oldProgress = episode.progressPercent;
+    try {
+      if (job.cancelled) throw DownloadRemuxCancelled();
+      await engine.remux(
+        job.id,
+        input.path,
+        temporary.path,
+        onProgress: (progress) {
+          if (!job.cancelled) onProgress?.call(progress);
+        },
+      );
+      if (job.cancelled) throw DownloadRemuxCancelled();
+      if (!await temporary.exists() || await temporary.length() == 0) {
+        throw const FileSystemException('转换未生成有效 MP4');
+      }
+      // Rename only after native stream/duration validation has completed.
+      if (await output.exists()) throw const FileSystemException('目标文件已存在');
+      await temporary.rename(output.path);
+      createdOutput = true;
+      final actualStem = path.basenameWithoutExtension(output.path);
+      for (final cacheName in {
+        if (oldStem.isNotEmpty) '$oldStem.danmaku.json',
+        'danmaku.json',
+      }) {
+        final cache = File(path.join(source.path, cacheName));
+        if (await cache.exists()) {
+          final destination = File(
+            path.join(target.path, '$actualStem.danmaku.json'),
+          );
+          if (await destination.exists()) {
+            throw const FileSystemException('目标弹幕缓存已存在');
+          }
+          await cache.copy(destination.path);
+          copiedCaches.add(destination);
+          break;
+        }
+      }
+      if (job.cancelled) throw DownloadRemuxCancelled();
+      episode.localM3u8Path = output.path;
+      episode.downloadDirectory = target.path;
+      episode.downloadFileStem = actualStem;
+      episode.totalBytes = await output.length();
+      episode.progressPercent = 1;
+      episode.status = DownloadStatus.completed;
+      episode.errorMessage = '';
+      persistAttempted = true;
+      await persist(episode);
+      committed = true;
+    } finally {
+      if (!committed) {
+        episode.localM3u8Path = oldPath;
+        episode.downloadDirectory = oldDirectory;
+        episode.downloadFileStem = oldStem;
+        episode.totalBytes = oldBytes;
+        episode.progressPercent = oldProgress;
+        if (await temporary.exists()) await temporary.delete();
+        // A failed flush may already have stored the new path; retain both copies.
+        if (!persistAttempted) {
+          if (createdOutput && await output.exists()) await output.delete();
+          for (final cache in copiedCaches) {
+            if (await cache.exists()) await cache.delete();
+          }
+        }
+      }
+    }
+    // Cleanup is best-effort after durable commit, never a reason to roll back MP4.
+    try {
+      await for (final entity in source.list(followLinks: false)) {
+        if (entity is! File) continue;
+        final name = path.basename(entity.path);
+        if (entity.path == input.path ||
+            RegExp(r'^seg_\d+\.ts(?:\.tmp)?$').hasMatch(name) ||
+            RegExp(r'^key_\d+\.key$').hasMatch(name) ||
+            name == 'danmaku.json' ||
+            (oldStem.isNotEmpty && name == '$oldStem.danmaku.json')) {
+          await entity.delete();
+        }
+      }
+      await source.delete();
+    } on FileSystemException {
+      // A remaining unrelated file or failed cleanup must not invalidate playback.
+    }
+  }
+}

@@ -173,6 +173,7 @@ flutter:
     - assets/statements/
     - assets/cert/
     - licenses/ech_http/
+    - licenses/media3/
   fonts:
     - family: MI_Sans_Regular
       fonts:

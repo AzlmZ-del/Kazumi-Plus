@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:kazumi/services/deep_links/app_deep_links.dart';
 import 'package:kazumi/services/storage/storage.dart';
 import 'package:kazumi/services/plugin/plugin_credentials_store.dart';
+import 'package:kazumi/services/download/download_remux_licenses.dart';
 import 'package:kazumi/services/download/download_directory_service.dart';
 import 'package:hive_ce_flutter/hive_flutter.dart';
 import 'package:kazumi/services/network/metered_network_service.dart';
@@ -30,6 +31,7 @@ void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   AppDeepLinks().start();
   registerEchHttpLicenses();
+  registerDownloadRemuxLicenses();
   await ExtraTrustStore.load();
   MediaKit.ensureInitialized();
   if (Platform.isAndroid || Platform.isIOS) {

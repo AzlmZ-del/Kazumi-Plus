@@ -10,6 +10,7 @@ import 'package:kazumi/plugins/plugins.dart';
 import 'package:kazumi/plugins/plugins_controller.dart';
 import 'package:kazumi/repositories/download_repository.dart';
 import 'package:kazumi/services/download/background_download_service.dart';
+import 'package:kazumi/services/download/download_remux_service.dart';
 import 'package:kazumi/services/download/download_manager.dart';
 import 'package:kazumi/utils/format.dart';
 import 'package:kazumi/services/logging/logger.dart';
@@ -26,8 +27,15 @@ abstract class _DownloadController with Store {
   _DownloadController(
     this._repository,
     this._downloadManager,
-    this._pluginsController,
-  );
+    this._pluginsController, {
+    DownloadRemuxService? remuxService,
+  }) : _remuxService =
+           remuxService ?? DownloadRemuxService(AndroidDownloadRemuxEngine());
+
+  final DownloadRemuxService _remuxService;
+  final _remuxQueue = AsyncSerialQueue();
+  final Map<String, ({DownloadRemuxJob job, Future<void> future})> _remuxJobs =
+      {};
 
   final IDownloadRepository _repository;
   final IDownloadManager _downloadManager;
@@ -55,6 +63,11 @@ abstract class _DownloadController with Store {
     for (final record in records) {
       bool changed = false;
       for (final entry in record.episodes.entries) {
+        if (entry.value.status == DownloadStatus.converting) {
+          entry.value.status = DownloadStatus.completed;
+          entry.value.errorMessage = '上次 MP4 转换中断，原切片已保留，可重试转换';
+          changed = true;
+        }
         if (entry.value.status == DownloadStatus.downloading ||
             entry.value.status == DownloadStatus.resolving ||
             entry.value.status == DownloadStatus.pending) {
@@ -157,6 +170,12 @@ abstract class _DownloadController with Store {
     if (record == null || !record.episodes.containsKey(episodeNumber)) {
       return;
     }
+    if (episode.status == DownloadStatus.completed &&
+        _remuxService.supported &&
+        path.extension(episode.localM3u8Path).toLowerCase() == '.m3u8') {
+      unawaited(_convertDownloadedHls(record, episodeNumber, episode));
+      return;
+    }
     _repository.updateEpisode(recordKey, episodeNumber, episode);
 
     // Download directories are created only when downloading starts; cache danmaku on completion for queued or resumed episodes.
@@ -240,7 +259,8 @@ abstract class _DownloadController with Store {
     for (final record in _repository.getAllRecords()) {
       for (final entry in record.episodes.entries) {
         final episode = entry.value;
-        if (episode.status == DownloadStatus.downloading) {
+        if (episode.status == DownloadStatus.downloading ||
+            episode.status == DownloadStatus.converting) {
           activeCount++;
           totalCount++;
           totalProgress += episode.progressPercent;
@@ -882,6 +902,174 @@ abstract class _DownloadController with Store {
     );
   }
 
+  Future<void> _convertDownloadedHls(
+    DownloadRecord record,
+    int taskNumber,
+    DownloadEpisode episode,
+  ) async {
+    try {
+      await _repository.updateEpisode(record.key, taskNumber, episode);
+      await convertToMp4(record.bangumiId, record.pluginName, taskNumber);
+    } catch (error) {
+      KazumiLogger().w('DownloadController: cannot start remux', error: error);
+      _refreshRecord(record.key);
+    }
+  }
+
+  bool get supportsMp4Conversion => _remuxService.supported;
+
+  void _updateRemuxProgress(
+    String recordKey,
+    int taskNumber,
+    DownloadEpisode episode,
+    DownloadRemuxJob job,
+    double progress,
+  ) {
+    final key = _resolveTaskKey(recordKey, taskNumber);
+    if (job.cancelled ||
+        !identical(_remuxJobs[key]?.job, job) ||
+        episode.status != DownloadStatus.converting) {
+      return;
+    }
+    final value = progress.clamp(0.0, 0.99).toDouble();
+    if (value <= episode.progressPercent) return;
+    episode.progressPercent = value;
+    _refreshRecord(recordKey);
+  }
+
+  Future<void> convertToMp4(int bangumiId, String pluginName, int taskNumber) {
+    final recordKey = '${pluginName}_$bangumiId';
+    final key = _resolveTaskKey(recordKey, taskNumber);
+    final running = _remuxJobs[key];
+    if (running != null) return running.future;
+    final episode = _repository.getEpisode(bangumiId, pluginName, taskNumber);
+    if (!_remuxService.supported) {
+      return Future.error(StateError('此设备不支持 MP4 转换'));
+    }
+    if (episode == null) {
+      return Future.error(StateError('找不到对应下载任务，请刷新下载列表后重试'));
+    }
+    if (episode.status != DownloadStatus.completed) {
+      final reason = switch (episode.status) {
+        DownloadStatus.pending => '下载仍在排队',
+        DownloadStatus.resolving => '正在解析视频源',
+        DownloadStatus.downloading => '下载尚未完成',
+        DownloadStatus.paused => '下载已暂停，请恢复并等待完成',
+        DownloadStatus.failed => '下载失败，请先重试下载',
+        DownloadStatus.converting => '该剧集已在转换',
+        _ => '当前下载状态不支持转换',
+      };
+      return Future.error(StateError('无法转换为 MP4：$reason'));
+    }
+    if (path.extension(episode.localM3u8Path).toLowerCase() != '.m3u8') {
+      return Future.error(StateError('本地播放列表无效，无法转换'));
+    }
+    final job = DownloadRemuxJob(
+      'r${DateTime.now().microsecondsSinceEpoch}_${taskNumber.abs()}',
+    );
+    final done = Completer<void>();
+    _remuxJobs[key] = (job: job, future: done.future);
+    episode.status = DownloadStatus.converting;
+    episode.progressPercent = 0;
+    episode.errorMessage = '';
+    _refreshRecord(recordKey);
+    unawaited(
+      _remuxQueue.run(() async {
+        try {
+          await _repository.updateEpisode(recordKey, taskNumber, episode);
+          if (job.cancelled) throw DownloadRemuxCancelled();
+          await _startBackgroundServiceIfNeeded();
+          await _remuxService.convert(
+            job: job,
+            episode: episode,
+            stem: episode.downloadFileStem.isEmpty
+                ? downloadFileStem(episode)
+                : episode.downloadFileStem,
+            onProgress: (progress) => _updateRemuxProgress(
+              recordKey,
+              taskNumber,
+              episode,
+              job,
+              progress,
+            ),
+            persist: (converted) async {
+              if (job.cancelled) throw DownloadRemuxCancelled();
+              // Force a durable path write; progress caching alone is insufficient.
+              final record = _repository.getRecord(recordKey);
+              if (record == null || !record.episodes.containsKey(taskNumber)) {
+                throw DownloadRemuxCancelled();
+              }
+              record.episodes[taskNumber] = converted;
+              await _repository.putRecord(record);
+            },
+          );
+        } catch (error) {
+          episode.status = DownloadStatus.completed;
+          episode.progressPercent = 1;
+          episode.errorMessage = job.cancelled
+              ? 'MP4 转换已取消，原切片已保留'
+              : 'MP4 转换失败（原切片已保留）：${error.toString().replaceFirst(RegExp(r'^(Exception: |Bad state: )'), '')}';
+          try {
+            final record = _repository.getRecord(recordKey);
+            if (record != null && record.episodes.containsKey(taskNumber)) {
+              record.episodes[taskNumber] = episode;
+              await _repository.putRecord(record);
+            }
+          } catch (persistError) {
+            KazumiLogger().w(
+              'DownloadController: cannot persist remux fallback',
+              error: persistError,
+            );
+          }
+          KazumiLogger().w(
+            'DownloadController: remux retained HLS',
+            error: error,
+          );
+        } finally {
+          _remuxJobs.remove(key);
+          _refreshRecord(recordKey);
+          try {
+            if (!job.cancelled &&
+                GStorage.getSetting(SettingsKeys.downloadDanmaku) &&
+                !await File(
+                  _danmakuFilePath(
+                    episode.downloadDirectory,
+                    fileStem: episode.downloadFileStem,
+                  ),
+                ).exists()) {
+              _fetchAndCacheDanmakuAsync(bangumiId, episode);
+            }
+          } catch (error) {
+            KazumiLogger().w(
+              'DownloadController: remux cache check failed',
+              error: error,
+            );
+          } finally {
+            _queueBackgroundNotificationUpdate();
+            done.complete();
+          }
+        }
+      }),
+    );
+    return done.future;
+  }
+
+  Future<void> cancelMp4Conversion(
+    int bangumiId,
+    String pluginName,
+    int taskNumber,
+  ) async {
+    final running =
+        _remuxJobs[_resolveTaskKey('${pluginName}_$bangumiId', taskNumber)];
+    if (running == null) return;
+    try {
+      await _remuxService.cancel(running.job);
+    } catch (error) {
+      KazumiLogger().w('DownloadController: remux cancel failed', error: error);
+    }
+    await running.future;
+  }
+
   Future<void> pauseDownload(
     int bangumiId,
     String pluginName,
@@ -907,6 +1095,12 @@ abstract class _DownloadController with Store {
     KazumiLogger().i('DownloadController: pausing all downloads');
 
     _cancelAllResolves();
+    for (final running in _remuxJobs.values.toList()) {
+      try {
+        await _remuxService.cancel(running.job);
+      } catch (_) {}
+      await running.future;
+    }
 
     for (final record in records) {
       for (final entry in record.episodes.entries) {
@@ -1047,6 +1241,13 @@ abstract class _DownloadController with Store {
     Map<int, DownloadEpisode> episodes,
   ) async {
     for (final episodeNumber in episodes.keys) {
+      final running = _remuxJobs[_resolveTaskKey(recordKey, episodeNumber)];
+      if (running != null) {
+        try {
+          await _remuxService.cancel(running.job);
+        } catch (_) {}
+        await running.future;
+      }
       _downloadManager.cancel(recordKey, episodeNumber);
       _speeds.remove('${recordKey}_$episodeNumber');
     }
