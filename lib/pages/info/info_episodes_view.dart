@@ -280,15 +280,15 @@ class _EpisodeRow extends StatefulWidget {
   State<_EpisodeRow> createState() => _EpisodeRowState();
 }
 
-class _EpisodeRowState extends State<_EpisodeRow>
-    with SingleTickerProviderStateMixin {
-  /// Matches `ExpansionTile`: 200ms with `Curves.easeIn` by default.
+class _EpisodeRowState extends State<_EpisodeRow> {
+  /// Matches the sync settings `ExpansionTile` duration and `Curves.easeIn`.
   static const Duration _expandDuration = Duration(milliseconds: 200);
+  static final Animatable<double> _iconTurnsTween = Tween<double>(
+    begin: 0.0,
+    end: 0.25,
+  ).chain(CurveTween(curve: Curves.easeIn));
 
-  late final AnimationController _expandController;
-  late final CurvedAnimation _heightFactor;
-
-  bool _expanded = false;
+  final ExpansibleController _controller = ExpansibleController();
 
   String get _metaLine {
     final parts = <String>[];
@@ -299,23 +299,15 @@ class _EpisodeRowState extends State<_EpisodeRow>
     return parts.join(' · ');
   }
 
-  @override
-  void initState() {
-    super.initState();
-    _expandController = AnimationController(
-      duration: _expandDuration,
-      vsync: this,
-    );
-    _heightFactor = CurvedAnimation(
-      parent: _expandController,
-      curve: Curves.easeOutCubic,
-    );
+  String get _originalTitle {
+    final raw = widget.episode.name.trim();
+    if (raw.isEmpty || raw == widget.episode.displayTitle()) return '';
+    return raw;
   }
 
   @override
   void dispose() {
-    _heightFactor.dispose();
-    _expandController.dispose();
+    _controller.dispose();
     super.dispose();
   }
 
@@ -324,21 +316,10 @@ class _EpisodeRowState extends State<_EpisodeRow>
     super.didUpdateWidget(oldWidget);
     // A recycled row must not carry the previous episode's expansion over.
     if (oldWidget.episode.id != widget.episode.id ||
-        oldWidget.episode.episode != widget.episode.episode) {
-      _expanded = false;
-      _expandController.value = 0;
+        oldWidget.episode.episode != widget.episode.episode ||
+        widget.episode.desc.trim().isEmpty) {
+      _controller.collapse();
     }
-  }
-
-  void _toggleExpanded() {
-    setState(() {
-      _expanded = !_expanded;
-      if (_expanded) {
-        _expandController.forward();
-      } else {
-        _expandController.reverse();
-      }
-    });
   }
 
   /// Discussions get their own page: dozens of replies inline would stretch the
@@ -353,127 +334,171 @@ class _EpisodeRowState extends State<_EpisodeRow>
     );
   }
 
+  Widget _buildHeaderContent({
+    required BuildContext context,
+    required Color titleColor,
+    required Color metaColor,
+    required bool upcoming,
+    Widget? chevron,
+  }) {
+    final theme = Theme.of(context);
+    final episode = widget.episode;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _EpisodeIndexBadge(label: episode.episodeLabel(), upcoming: upcoming),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: Text(
+                        episode.displayTitle(),
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          color: titleColor,
+                          fontWeight: FontWeight.w600,
+                          height: 1.35,
+                        ),
+                      ),
+                    ),
+                    if (widget.countdownDays != null) ...[
+                      const SizedBox(width: 8),
+                      _CountdownBadge(days: widget.countdownDays!),
+                    ],
+                    if (chevron != null) ...[const SizedBox(width: 6), chevron],
+                  ],
+                ),
+                if (_metaLine.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    _metaLine,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: metaColor,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 8),
+                _CommentToggle(
+                  count: episode.commentCount,
+                  upcoming: upcoming,
+                  onTap: _openComments,
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final episode = widget.episode;
-    final hasDesc = episode.desc.trim().isNotEmpty;
+    final desc = episode.desc.trim();
+    final hasDesc = desc.isNotEmpty;
     final upcoming = episode.isUpcoming(widget.now);
     final faded = colors.onSurfaceVariant.withValues(alpha: 0.6);
     final titleColor = upcoming ? faded : colors.onSurface;
     final metaColor = upcoming
         ? colors.onSurfaceVariant.withValues(alpha: 0.5)
         : colors.onSurfaceVariant;
+    final expandedIconColor = upcoming
+        ? colors.onSurfaceVariant
+        : colors.primary;
+    final originalTitle = _originalTitle;
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+
+    if (!hasDesc) {
+      return SplitListRow(
+        first: widget.first,
+        last: widget.last,
+        child: _buildHeaderContent(
+          context: context,
+          titleColor: titleColor,
+          metaColor: metaColor,
+          upcoming: upcoming,
+        ),
+      );
+    }
 
     return SplitListRow(
       first: widget.first,
       last: widget.last,
-      onTap: hasDesc ? _toggleExpanded : null,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _EpisodeIndexBadge(
-                  label: episode.episodeLabel(),
-                  upcoming: upcoming,
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Expanded(
-                            child: Text(
-                              episode.displayTitle(),
-                              style: theme.textTheme.titleSmall?.copyWith(
-                                color: titleColor,
-                                fontWeight: FontWeight.w600,
-                                height: 1.35,
-                              ),
-                            ),
-                          ),
-                          if (widget.countdownDays != null) ...[
-                            const SizedBox(width: 8),
-                            _CountdownBadge(days: widget.countdownDays!),
-                          ],
-                          if (hasDesc) ...[
-                            const SizedBox(width: 6),
-                            AnimatedRotation(
-                              turns: _expanded ? 0.25 : 0,
-                              duration: MediaQuery.disableAnimationsOf(context)
-                                  ? Duration.zero
-                                  : _expandDuration,
-                              child: Icon(
-                                Icons.expand_more_rounded,
-                                size: 20,
-                                color: metaColor,
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                      if (_metaLine.isNotEmpty) ...[
-                        const SizedBox(height: 4),
-                        Text(
-                          _metaLine,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: metaColor,
-                            fontFeatures: const [
-                              FontFeature.tabularFigures(),
-                            ],
-                          ),
-                        ),
-                      ],
-                      const SizedBox(height: 8),
-                      _CommentToggle(
-                        count: episode.commentCount,
-                        upcoming: upcoming,
-                        onTap: _openComments,
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            if (hasDesc)
-              ClipRect(
-                child: AnimatedBuilder(
-                  animation: _heightFactor,
-                  builder: (context, child) => Align(
-                    alignment: Alignment.topCenter,
-                    heightFactor: _heightFactor.value,
-                    child: child,
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.only(top: 12, bottom: 10),
-                        child: Divider(
-                          height: 1,
-                          thickness: 0.5,
-                          color: colors.outlineVariant.withValues(alpha: 0.45),
-                        ),
-                      ),
-                      Text(
-                        episode.desc,
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: colors.onSurfaceVariant,
-                          height: 1.55,
-                        ),
-                      ),
-                    ],
+      child: Expansible(
+        key: PageStorageKey<String>('episode_${episode.id}_${episode.episode}'),
+        controller: _controller,
+        animationStyle: disableAnimations
+            ? AnimationStyle.noAnimation
+            : const AnimationStyle(
+                duration: _expandDuration,
+                curve: Curves.easeIn,
+              ),
+        headerBuilder: (context, animation) {
+          final iconColor = Color.lerp(
+            metaColor,
+            expandedIconColor,
+            Curves.easeIn.transform(animation.value),
+          );
+          return Semantics(
+            expanded: _controller.isExpanded,
+            child: InkWell(
+              onTap: _controller.toggle,
+              child: _buildHeaderContent(
+                context: context,
+                titleColor: titleColor,
+                metaColor: metaColor,
+                upcoming: upcoming,
+                chevron: RotationTransition(
+                  turns: _iconTurnsTween.animate(animation),
+                  child: Icon(
+                    Icons.chevron_right_rounded,
+                    size: 22,
+                    color: iconColor,
                   ),
                 ),
               ),
+            ),
+          );
+        },
+        bodyBuilder: (context, _) => Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Divider(height: 1, indent: 14, endIndent: 14),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (originalTitle.isNotEmpty) ...[
+                    Text(
+                      originalTitle,
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        color: colors.primary,
+                        fontWeight: FontWeight.w600,
+                        height: 1.35,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                  ],
+                  Text(
+                    desc,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: colors.onSurfaceVariant,
+                      height: 1.55,
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ],
         ),
       ),
@@ -482,10 +507,7 @@ class _EpisodeRowState extends State<_EpisodeRow>
 }
 
 class _EpisodeIndexBadge extends StatelessWidget {
-  const _EpisodeIndexBadge({
-    required this.label,
-    required this.upcoming,
-  });
+  const _EpisodeIndexBadge({required this.label, required this.upcoming});
 
   final String label;
   final bool upcoming;
@@ -613,10 +635,7 @@ class _CountdownBadge extends StatelessWidget {
 }
 
 class _EpisodeSkeletonRow extends StatelessWidget {
-  const _EpisodeSkeletonRow({
-    this.first = false,
-    this.last = false,
-  });
+  const _EpisodeSkeletonRow({this.first = false, this.last = false});
 
   final bool first;
   final bool last;
