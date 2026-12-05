@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -5,18 +6,21 @@ import 'package:kazumi/bean/card/network_img_layer.dart';
 import 'package:kazumi/modules/bangumi/bangumi_item.dart';
 import 'package:kazumi/modules/bangumi/site_schedule.dart';
 
-/// 时间轴上的一个时刻分组。
+/// A moment group on the timeline.
 ///
-/// 同一天里放送时刻相同的条目合并成一组，与参考界面「同一时刻 · N部」一致。
+/// Entries on the same day that air at the same time are merged into one group,
+/// matching the "same moment · N titles" badge of the reference design.
 class AgendaGroup {
   const AgendaGroup({this.time, required this.entries});
 
-  /// 该组的放送时刻；整组都拿不到时刻时为 null。
+  /// The group's airing time; null when no entry in the group has one.
   final DateTime? time;
 
   final List<AgendaEntry> entries;
 
   bool get isShared => entries.length > 1;
+
+  bool hasReached(DateTime now) => time != null && !time!.isAfter(now);
 
   String get timeLabel {
     final value = time;
@@ -27,7 +31,7 @@ class AgendaGroup {
   }
 }
 
-/// 时间轴上的一条番剧。
+/// A single bangumi entry on the timeline.
 class AgendaEntry {
   const AgendaEntry({
     required this.item,
@@ -38,16 +42,17 @@ class AgendaEntry {
 
   final BangumiItem item;
 
-  /// 当日平台档期；没有 bangumi-data 数据时为 null。
+  /// Platform schedule for the day; null when bangumi-data is unavailable.
   final SiteSchedule? schedule;
 
-  /// 已解析的单集文案，形如 `第 7 话 · 潜入黑暗斗技场`。
+  /// Resolved episode label, e.g. "episode 7 · title".
   final String? episodeLabel;
 
-  /// 文案缺失时退回 AniList 的集号，只显示「第 N 集」。
+  /// Falls back to the AniList episode number when the label is missing,
+  /// showing only "episode N".
   final int? fallbackEpisode;
 
-  /// 单集行的最终文案；三处都没有时给占位语。
+  /// Final label for the episode row; a placeholder when all three sources are absent.
   String get episodeLine {
     final label = episodeLabel;
     if (label != null && label.isNotEmpty) return label;
@@ -67,16 +72,18 @@ class AgendaEntry {
   DateTime? get time => schedule?.airTime;
 }
 
-/// 把一天的条目按放送时刻分桶。
+/// Buckets a day's entries by airing time.
 ///
-/// [items] 的原始顺序（页面排序按钮的结果）只在同一时刻内保留：时间轴一旦
-/// 按时刻排列，跨时刻的排序就没有意义了。
+/// The original order of [items] (the page sort button's result) is kept only
+/// within the same moment: once the timeline is ordered by time, sorting across
+/// moments is meaningless.
 List<AgendaGroup> groupAgenda(List<AgendaEntry> entries) {
   final indexed = <(int, AgendaEntry)>[];
   for (var i = 0; i < entries.length; i++) {
     indexed.add((i, entries[i]));
   }
-  // List.sort 不稳定，用原始下标兜底，保证同一时刻内沿用页面排序。
+  // List.sort is not stable; fall back to the original index so the page sort
+  // is kept within the same moment.
   indexed.sort((a, b) {
     final left = a.$2.time;
     final right = b.$2.time;
@@ -102,8 +109,8 @@ List<AgendaGroup> groupAgenda(List<AgendaEntry> entries) {
   return groups;
 }
 
-/// 时间表内容区：左侧时刻 + 圆点 + 竖线，右侧封面与文案。
-class AgendaSliver extends StatelessWidget {
+/// Timeline content area: time, dot, and vertical line on the left; cover and text on the right.
+class AgendaSliver extends StatefulWidget {
   const AgendaSliver({
     super.key,
     required this.groups,
@@ -112,33 +119,42 @@ class AgendaSliver extends StatelessWidget {
     required this.onTap,
     required this.onPlatforms,
     this.compact = false,
+    this.now = DateTime.now,
   });
+
+  final DateTime Function() now;
+
+  @override
+  State<AgendaSliver> createState() => _AgendaSliverState();
 
   final List<AgendaGroup> groups;
   final bool showRating;
   final Set<int> collectedIds;
   final void Function(BangumiItem item) onTap;
 
-  /// 点击条目里的平台行时回调，由页面弹出平台列表。
+  /// Called when the platform row of an entry is tapped; the page opens the platform list.
   final void Function(AgendaEntry entry) onPlatforms;
 
   final bool compact;
 
   static const double _dotRadius = 3.0;
   static const double _lineWidth = 1.5;
-  static const double _timeGap = 8;
-  static const double _groupGap = 4;
+  static const double _timeGap = 10;
+  static const double _groupGap = 16;
+  static const double _cardOuterRadius = 16;
+  static const double _cardInnerRadius = 6;
 
-  /// 时刻字号。比「时间待定」大，两者宽度才对得齐。
-  static const double _timeFontSize = 23;
+  /// Reference size for time labels.
+  static const double _timeFontSize = 22;
 
-  /// 「时间待定」的下限：再小就成灰点，读不出来。
+  /// Minimum readable size for the pending label.
   static const double _pendingMinFontSize = 11;
 
-  /// 轴线占用宽度：圆点直径。竖线比它细，不额外占位。
+  /// Axis footprint: the dot diameter. The line is thinner and adds no extra space.
   static const double _axisWidth = _dotRadius * 2;
+  static const Color _reachedColor = Colors.green;
 
-  /// 只在给定字号下量一次文本宽度。
+  /// Measures the text width once for the given font size.
   static double _measureWidth(TextScaler scaler, String text, double fontSize) {
     final painter =
         TextPainter(
@@ -150,7 +166,9 @@ class AgendaSliver extends StatelessWidget {
             text: text,
             style: TextStyle(
               fontSize: fontSize,
-              // 与渲染时一致：等宽数字让 `23:00` 的宽度稳定可测。
+              fontWeight: FontWeight.w600,
+              letterSpacing: -0.3,
+              // Match rendering: tabular figures keep the width of `23:00` stable and measurable.
               fontFeatures: const [FontFeature.tabularFigures()],
             ),
           );
@@ -158,15 +176,14 @@ class AgendaSliver extends StatelessWidget {
     return painter.width;
   }
 
-  /// 算出「时刻」与「时间待定」各自该用多大字号，使两者渲染宽度相等。
+  /// Computes the font size for the time and the pending label so both render equally wide.
   ///
-  /// `23:00` 是 5 个半角字符、`时间待定` 是 4 个全角汉字，同字号下后者明显更宽
-  /// （20sp 时约 50 vs 80）。这里按实测宽度比反推：时刻放大到 [_timeFontSize]，
-  /// 「时间待定」缩到同宽。宽比随字体与文字缩放变化，所以每次都实测，不写死。
+  /// Scales the pending label by its actual text width to match the time width,
+  /// adapting to the font and text scaling.
   static (double time, double pending) fontSizes(BuildContext context) {
     final scaler = MediaQuery.textScalerOf(context);
     final timeWidth = _measureWidth(scaler, '00:00', _timeFontSize);
-    final pendingWidth = _measureWidth(scaler, '时间待定', _timeFontSize);
+    final pendingWidth = _measureWidth(scaler, '待定', _timeFontSize);
     if (pendingWidth <= 0) {
       return (_timeFontSize, _timeFontSize);
     }
@@ -174,49 +191,99 @@ class AgendaSliver extends StatelessWidget {
     return (_timeFontSize, pending.clamp(_pendingMinFontSize, _timeFontSize));
   }
 
-  /// 时刻列宽度：两种文本等宽后，取任一个即可。
+  /// Width of the time column: either text works once both are equally wide.
   ///
-  /// 曾经写死 62：扣掉圆点与间距后只剩 43px，`22:56` 在 20sp 下要 55px，
-  /// 文字被自己的段落框裁掉右侧——看上去就像被白色盖住了一截。
+  /// Was hard-coded to 62: after the dot and gap only 43px remained, while `22:56`
+  /// at 20sp needs 55px, so the text was clipped on the right by its own paragraph
+  /// box — looking as if a white block covered part of it.
   static double timeColumnWidth(BuildContext context) =>
       textAreaWidth(context) + _axisWidth + _timeGap;
 
-  /// 文字区宽度：两种文本共同的右对齐宽度。
+  /// Width of the text area: the shared right-aligned width for both texts.
   ///
-  /// 靠字号比例只能让宽度「接近」，字体回退、字距、CJK 度量都会带来偏差。
-  /// 这里直接给同一个固定宽度让各自右对齐，两段文字的盒子宽度必然相等。
+  /// Scaling by font-size ratio only gets "close": font fallback, letter spacing,
+  /// and CJK metrics all introduce drift. Here both texts get the same fixed width
+  /// and right alignment, so their boxes are necessarily equal.
   static double textAreaWidth(BuildContext context) {
     final scaler = MediaQuery.textScalerOf(context);
     final (timeSize, pendingSize) = fontSizes(context);
     return math
         .max(
           _measureWidth(scaler, '00:00', timeSize),
-          _measureWidth(scaler, '时间待定', pendingSize),
+          _measureWidth(scaler, '待定', pendingSize),
         )
         .ceilToDouble();
+  }
+}
+
+class _AgendaSliverState extends State<AgendaSliver>
+    with WidgetsBindingObserver {
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _scheduleTick();
+  }
+
+  void _scheduleTick() {
+    _timer?.cancel();
+    final now = widget.now();
+    final nextMinute = DateTime(
+      now.year,
+      now.month,
+      now.day,
+      now.hour,
+      now.minute + 1,
+    );
+    _timer = Timer(nextMinute.difference(now), () {
+      if (!mounted) return;
+      setState(() {});
+      _scheduleTick();
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      setState(() {});
+      _scheduleTick();
+    } else if (state != AppLifecycleState.inactive) {
+      _timer?.cancel();
+    }
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final columnWidth = timeColumnWidth(context);
-    final textWidth = textAreaWidth(context);
-    final (timeSize, pendingSize) = fontSizes(context);
+    final columnWidth = AgendaSliver.timeColumnWidth(context);
+    final textWidth = AgendaSliver.textAreaWidth(context);
+    final (timeSize, pendingSize) = AgendaSliver.fontSizes(context);
+    final now = widget.now();
     return SliverPadding(
-      padding: EdgeInsets.only(right: compact ? 12 : 16),
+      padding: EdgeInsets.fromLTRB(0, 4, widget.compact ? 12 : 16, 16),
       sliver: SliverList.builder(
-        itemCount: groups.length,
+        itemCount: widget.groups.length,
         itemBuilder: (context, index) => _AgendaGroupRow(
-          group: groups[index],
+          group: widget.groups[index],
+          reached: widget.groups[index].hasReached(now),
           columnWidth: columnWidth,
           textWidth: textWidth,
           timeFontSize: timeSize,
           pendingFontSize: pendingSize,
-          showRating: showRating,
-          collectedIds: collectedIds,
-          onTap: onTap,
-          onPlatforms: onPlatforms,
-          compact: compact,
-          gap: index == groups.length - 1 ? 0 : _groupGap,
+          showRating: widget.showRating,
+          collectedIds: widget.collectedIds,
+          onTap: widget.onTap,
+          onPlatforms: widget.onPlatforms,
+          compact: widget.compact,
+          gap: index == widget.groups.length - 1 ? 0 : AgendaSliver._groupGap,
         ),
       ),
     );
@@ -226,6 +293,7 @@ class AgendaSliver extends StatelessWidget {
 class _AgendaGroupRow extends StatelessWidget {
   const _AgendaGroupRow({
     required this.group,
+    required this.reached,
     required this.columnWidth,
     required this.showRating,
     required this.collectedIds,
@@ -239,9 +307,11 @@ class _AgendaGroupRow extends StatelessWidget {
   });
 
   final AgendaGroup group;
+  final bool reached;
   final double columnWidth;
 
-  /// 文字区固定宽度，两段文字右对齐到同一盒子里才算真正等宽。
+  /// Fixed width of the text area: text is truly equal-width only when both are
+  /// right-aligned in the same box.
   final double textWidth;
   final bool showRating;
   final Set<int> collectedIds;
@@ -250,15 +320,16 @@ class _AgendaGroupRow extends StatelessWidget {
   final bool compact;
   final double gap;
 
-  /// 已按等宽目标算好的字号，见 [AgendaSliver.fontSizes]。
+  /// Font sizes already computed for the equal-width target; see [AgendaSliver.fontSizes].
   final double timeFontSize;
   final double pendingFontSize;
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    // 竖线要贯穿整组，需要 Row 的高度先由右侧内容定下来，所以套 IntrinsicHeight：
-    // 直接在 SliverList 里用 stretch 会把无限高度约束传给左侧 SizedBox。
+    // The line must span the whole group, so the Row height must first be set by
+    // the right side; hence IntrinsicHeight: using stretch directly in SliverList
+    // would pass unbounded height constraints to the left SizedBox.
     return IntrinsicHeight(
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -267,11 +338,13 @@ class _AgendaGroupRow extends StatelessWidget {
             key: const ValueKey('agenda-axis-column'),
             width: columnWidth,
             child: Stack(
-              // 圆点与竖线都留在 Stack 内，靠边距对齐而不是负偏移；
-              // 负偏移会被 Stack 默认的 clip 裁掉一半。
+              // Dot and line stay inside the Stack and align via padding instead of
+              // negative offsets; negative offsets would be half-clipped by the
+              // Stack's default clip.
               children: [
-                // 竖线贯穿整组高度，与下一组的线首尾相接，形成连续时间轴。
-                // 右边缘退半个线宽，让线中心与圆点中心落在同一个 x 上。
+                // The line spans the group height and joins the next group's line,
+                // forming a continuous timeline. The right edge is inset by half the
+                // line width so the line center lands on the same x as the dot center.
                 Positioned(
                   right: AgendaSliver._dotRadius - AgendaSliver._lineWidth / 2,
                   top: 0,
@@ -279,16 +352,21 @@ class _AgendaGroupRow extends StatelessWidget {
                   child: Container(
                     key: const ValueKey('agenda-axis-line'),
                     width: AgendaSliver._lineWidth,
-                    color: colors.outlineVariant.withValues(alpha: .55),
+                    color: reached
+                        ? AgendaSliver._reachedColor
+                        : colors.outlineVariant.withValues(alpha: .55),
                   ),
                 ),
-                // 圆点右边缘贴住 Stack 的右边界，中心正好落在距右边界
-                // dotRadius 处——也就是竖线的中心。
+                // The dot's right edge sits on the Stack's right boundary, so its
+                // center lands exactly dotRadius from the right edge — the center of
+                // the vertical line.
                 Positioned(
                   right: 0,
-                  // 垂直居中要跟着「这一组实际显示的那行字」的首行高度走：
-                  // 时刻与「时间待定」字号不同，行高也就不同，用同一个值会让
-                  // 圆点在某一边明显偏离文字中心。
+                  // Vertical centering must follow the first-line height of the text
+                  // actually shown in this group: the time and pending labels use
+                  // different font sizes, so their line heights differ, and a single
+                  // value would noticeably shift the dot away from the text center on
+                  // one side.
                   top:
                       _lineHeight(
                             context,
@@ -303,33 +381,36 @@ class _AgendaGroupRow extends StatelessWidget {
                     width: AgendaSliver._dotRadius * 2,
                     height: AgendaSliver._dotRadius * 2,
                     decoration: BoxDecoration(
-                      color: colors.primary,
+                      color: reached
+                          ? AgendaSliver._reachedColor
+                          : colors.primary,
                       shape: BoxShape.circle,
                     ),
                   ),
                 ),
                 Padding(
-                  // 右边距等于轴线宽度 + 间距，文字因此不会压到轴线。
+                  // Right padding equals axis width + gap, so the text never overlaps the axis.
                   padding: const EdgeInsets.only(
                     right: AgendaSliver._axisWidth + AgendaSliver._timeGap,
                   ),
-                  // 固定文字区宽度 + 右对齐：两种文本的盒子宽度完全一致，
-                  // 这才是「等宽」——只靠字号比例只能做到接近。
+                  // Fixed text width + right alignment: the boxes of both texts are
+                  // identical — this is true equal width; a font-size ratio can only
+                  // get close.
                   child: SizedBox(
                     width: textWidth,
                     child: Align(
                       alignment: Alignment.topRight,
                       child: group.timeLabel.isEmpty
                           ? Text(
-                              '时间待定',
+                              '待定',
                               key: const ValueKey('agenda-axis-pending'),
                               maxLines: 1,
                               softWrap: false,
                               style: TextStyle(
                                 fontSize: pendingFontSize,
                                 height: _timeRowHeightFactor,
-                                fontWeight: FontWeight.w400,
-                                color: colors.primary,
+                                fontWeight: FontWeight.w500,
+                                color: colors.onSurfaceVariant,
                                 fontFeatures: const [
                                   FontFeature.tabularFigures(),
                                 ],
@@ -342,8 +423,11 @@ class _AgendaGroupRow extends StatelessWidget {
                               style: TextStyle(
                                 fontSize: timeFontSize,
                                 height: _timeRowHeightFactor,
-                                fontWeight: FontWeight.w400,
-                                color: colors.primary,
+                                fontWeight: FontWeight.w600,
+                                letterSpacing: -0.3,
+                                color: reached
+                                    ? colors.onSurfaceVariant
+                                    : colors.primary,
                                 fontFeatures: const [
                                   FontFeature.tabularFigures(),
                                 ],
@@ -366,11 +450,11 @@ class _AgendaGroupRow extends StatelessWidget {
                 children: [
                   if (group.isShared)
                     Padding(
-                      padding: const EdgeInsets.only(bottom: 8),
+                      padding: const EdgeInsets.only(bottom: 6),
                       child: _SharedTimeBadge(count: group.entries.length),
                     ),
                   for (var i = 0; i < group.entries.length; i++) ...[
-                    if (i > 0) const SizedBox(height: 14),
+                    if (i > 0) const SizedBox(height: 4),
                     _AgendaEntryTile(
                       entry: group.entries[i],
                       showRating: showRating,
@@ -378,6 +462,18 @@ class _AgendaGroupRow extends StatelessWidget {
                         group.entries[i].item.id,
                       ),
                       compact: compact,
+                      borderRadius: BorderRadius.vertical(
+                        top: Radius.circular(
+                          i == 0
+                              ? AgendaSliver._cardOuterRadius
+                              : AgendaSliver._cardInnerRadius,
+                        ),
+                        bottom: Radius.circular(
+                          i == group.entries.length - 1
+                              ? AgendaSliver._cardOuterRadius
+                              : AgendaSliver._cardInnerRadius,
+                        ),
+                      ),
                       onTap: () => onTap(group.entries[i].item),
                       onPlatforms: onPlatforms,
                     ),
@@ -393,12 +489,12 @@ class _AgendaGroupRow extends StatelessWidget {
 
   static const double _timeRowHeightFactor = 1.25;
 
-  /// 指定字号下的单行行高（已含文字缩放）。
+  /// Single-line height at the given font size (text scaling included).
   double _lineHeight(BuildContext context, double fontSize) =>
       MediaQuery.textScalerOf(context).scale(fontSize) * _timeRowHeightFactor;
 }
 
-/// 「同一时刻 · 2部」胶囊。
+/// "Same moment · N titles" capsule.
 class _SharedTimeBadge extends StatelessWidget {
   const _SharedTimeBadge({required this.count});
 
@@ -411,16 +507,28 @@ class _SharedTimeBadge extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
       decoration: ShapeDecoration(
-        color: colors.surfaceContainerHighest,
+        color: colors.secondaryContainer.withValues(alpha: 0.7),
         shape: const StadiumBorder(),
       ),
-      child: Text(
-        '同一时刻 · $count部',
-        maxLines: 1,
-        style: theme.textTheme.labelMedium?.copyWith(
-          fontSize: 12,
-          color: colors.onSurfaceVariant,
-        ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            Icons.layers_outlined,
+            size: 13,
+            color: colors.onSecondaryContainer,
+          ),
+          const SizedBox(width: 4),
+          Text(
+            '同一时刻 · $count部',
+            maxLines: 1,
+            style: theme.textTheme.labelMedium?.copyWith(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w600,
+              color: colors.onSecondaryContainer,
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -432,6 +540,7 @@ class _AgendaEntryTile extends StatelessWidget {
     required this.showRating,
     required this.collected,
     required this.compact,
+    required this.borderRadius,
     required this.onTap,
     required this.onPlatforms,
   });
@@ -440,9 +549,10 @@ class _AgendaEntryTile extends StatelessWidget {
   final bool showRating;
   final bool collected;
   final bool compact;
+  final BorderRadius borderRadius;
   final VoidCallback onTap;
 
-  /// 点击平台行时回调，由页面弹出平台列表。
+  /// Called when the platform row is tapped; the page opens the platform list.
   final void Function(AgendaEntry entry) onPlatforms;
 
   static const double _coverWidth = 84;
@@ -451,9 +561,10 @@ class _AgendaEntryTile extends StatelessWidget {
   static const double _labelFontSize = 12.5;
   static const double _ratingIconSize = 16;
 
-  /// 与旧卡片一致的元信息行：`12 话 · TV · 日本`。
+  /// Metadata row consistent with the old card: "12 episodes · TV · Japan".
   ///
-  /// 沿用同一条取值链（info 里的集数 + metaTags/tags），换布局不改数据口径。
+  /// Reuses the same value chain (episode count from info + metaTags/tags);
+  /// changing the layout does not change the data source.
   String _supportingText(String title) {
     final episodes = RegExp(
       r'^\s*([1-9]\d*)\s*[话話集](?=\s*(?:[/／]|$))',
@@ -482,52 +593,84 @@ class _AgendaEntryTile extends StatelessWidget {
         ? translatedName
         : entry.item.name.trim();
     final supportingText = _supportingText(title);
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(12),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 4),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _buildCover(context),
-            SizedBox(width: compact ? 10 : 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    maxLines: 3,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      fontSize: _titleFontSize,
-                      fontWeight: FontWeight.w600,
-                      height: 1.45,
-                      color: collected ? colors.primary : colors.onSurface,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    entry.episodeLine,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      fontSize: _labelFontSize,
-                      height: 1.45,
-                      color: colors.onSurfaceVariant,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  // 评分行沿用旧卡片的格式：胶囊评分 + 元信息。
-                  if (showRating || supportingText.isNotEmpty)
-                    _buildRatingRow(context, supportingText),
-                  const SizedBox(height: 4),
-                  _buildPlatformRow(context),
-                ],
+    return Material(
+      color: colors.surfaceContainerLow,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: borderRadius,
+        side: collected
+            ? BorderSide(color: colors.primary, width: 1.5)
+            : BorderSide(
+                color: colors.outlineVariant.withValues(alpha: 0.25),
+                width: 0.5,
               ),
-            ),
-          ],
+      ),
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: EdgeInsets.all(compact ? 10 : 12),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _buildCover(context),
+              SizedBox(width: compact ? 10 : 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(
+                          child: Text(
+                            title,
+                            maxLines: 3,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              fontSize: _titleFontSize,
+                              fontWeight: FontWeight.w600,
+                              height: 1.4,
+                              color: collected
+                                  ? colors.primary
+                                  : colors.onSurface,
+                            ),
+                          ),
+                        ),
+                        if (collected) ...[
+                          const SizedBox(width: 6),
+                          Padding(
+                            padding: const EdgeInsets.only(top: 2),
+                            child: Icon(
+                              Icons.bookmark_rounded,
+                              size: 16,
+                              color: colors.primary,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 5),
+                    Text(
+                      entry.episodeLine,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        fontSize: _labelFontSize,
+                        height: 1.4,
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ),
+                    if (showRating || supportingText.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      _buildRatingRow(context, supportingText),
+                    ],
+                    const SizedBox(height: 8),
+                    _buildPlatformRow(context),
+                  ],
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -600,15 +743,18 @@ class _AgendaEntryTile extends StatelessWidget {
     );
   }
 
-  /// 平台行：显示首个平台与数量，点击弹出平台列表页。
+  /// Platform row: shows the first platform and the count; tapping opens the
+  /// platform list page.
   ///
-  /// 单独包一层 GestureDetector，避免点它时触发整条的跳转。
+  /// Wrapped in its own GestureDetector so tapping it does not trigger the whole
+  /// tile's navigation.
   Widget _buildPlatformRow(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final style = theme.textTheme.bodySmall?.copyWith(
       fontSize: _labelFontSize - .5,
-      height: 1.45,
+      height: 1.35,
+      fontWeight: FontWeight.w500,
       color: colors.onSurfaceVariant,
     );
     final schedule = entry.schedule;
@@ -616,26 +762,36 @@ class _AgendaEntryTile extends StatelessWidget {
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: () => onPlatforms(entry),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(
-            primary == null
-                ? Icons.help_outline_rounded
-                : Icons.play_circle_outline_rounded,
-            size: _labelFontSize + 1.5,
-            color: colors.onSurfaceVariant,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: colors.surfaceContainerHighest.withValues(alpha: 0.7),
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Icon(
+                primary == null
+                    ? Icons.help_outline_rounded
+                    : Icons.play_circle_outline_rounded,
+                size: _labelFontSize + 1.5,
+                color: primary == null ? colors.onSurfaceVariant : colors.primary,
+              ),
+              const SizedBox(width: 5),
+              Flexible(
+                child: Text(
+                  entry.platformLine,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: style,
+                ),
+              ),
+            ],
           ),
-          const SizedBox(width: 4),
-          Expanded(
-            child: Text(
-              entry.platformLine,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: style,
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -644,12 +800,22 @@ class _AgendaEntryTile extends StatelessWidget {
     final colors = Theme.of(context).colorScheme;
     final url = entry.item.images['large'] ?? '';
     return ExcludeSemantics(
-      child: ClipRRect(
-        borderRadius: const BorderRadius.all(Radius.circular(10)),
-        child: SizedBox(
-          width: _coverWidth,
-          height: _coverHeight,
-          child: url.isEmpty
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          borderRadius: const BorderRadius.all(Radius.circular(10)),
+          border: Border.all(
+            color: colors.outlineVariant.withValues(alpha: 0.3),
+            width: 0.5,
+          ),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(0.5),
+          child: ClipRRect(
+            borderRadius: const BorderRadius.all(Radius.circular(9.5)),
+            child: SizedBox(
+              width: _coverWidth,
+              height: _coverHeight,
+              child: url.isEmpty
               ? ColoredBox(
                   color: colors.surfaceContainerHighest,
                   child: Icon(
@@ -662,6 +828,8 @@ class _AgendaEntryTile extends StatelessWidget {
                   width: _coverWidth,
                   height: _coverHeight,
                 ),
+            ),
+          ),
         ),
       ),
     );
