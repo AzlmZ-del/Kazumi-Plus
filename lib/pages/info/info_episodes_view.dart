@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_modular/flutter_modular.dart';
 import 'package:kazumi/bean/widget/empty_state_widget.dart';
 import 'package:kazumi/bean/widget/error_widget.dart';
+import 'package:kazumi/bean/widget/split_list_row.dart';
 import 'package:kazumi/modules/bangumi/episode_item.dart';
 import 'package:kazumi/pages/info/episode_comments_page.dart';
 import 'package:skeletonizer/skeletonizer.dart';
@@ -98,18 +99,26 @@ class InfoEpisodesView extends StatelessWidget {
                     ((constraints.crossAxisExtent - _maxWidth) / 2)
                         .clamp(16.0, double.infinity)
                         .toDouble();
+                final bottomPadding =
+                    96.0 + MediaQuery.paddingOf(context).bottom;
 
                 if (!hasLoaded || isLoading) {
+                  const skeletonCount = 5;
                   return SliverPadding(
                     padding: EdgeInsets.fromLTRB(
                       horizontalPadding,
                       16,
                       horizontalPadding,
-                      24,
+                      bottomPadding,
                     ),
-                    sliver: SliverList.builder(
-                      itemCount: 5,
-                      itemBuilder: (context, _) => const _EpisodeSkeletonRow(),
+                    sliver: SliverList.separated(
+                      itemCount: skeletonCount,
+                      separatorBuilder: (_, _) =>
+                          const SizedBox(height: splitListRowGap),
+                      itemBuilder: (context, index) => _EpisodeSkeletonRow(
+                        first: index == 0,
+                        last: index == skeletonCount - 1,
+                      ),
                     ),
                   );
                 }
@@ -124,12 +133,19 @@ class InfoEpisodesView extends StatelessWidget {
                   children.add(
                     _GroupHeader(title: entry.key, count: entry.value.length),
                   );
-                  for (final episode in entry.value) {
+                  final items = entry.value;
+                  for (var i = 0; i < items.length; i++) {
+                    if (i > 0) {
+                      children.add(const SizedBox(height: splitListRowGap));
+                    }
+                    final episode = items[i];
                     children.add(
                       _EpisodeRow(
                         episode: episode,
                         subjectTitle: subjectTitle,
                         now: now,
+                        first: i == 0,
+                        last: i == items.length - 1,
                         countdownDays: identical(episode, nearestUpcoming)
                             ? episode.daysUntilAir(now)
                             : null,
@@ -141,9 +157,9 @@ class InfoEpisodesView extends StatelessWidget {
                 return SliverPadding(
                   padding: EdgeInsets.fromLTRB(
                     horizontalPadding,
-                    8,
+                    4,
                     horizontalPadding,
-                    24,
+                    bottomPadding,
                   ),
                   sliver: SliverList.list(children: children),
                 );
@@ -201,6 +217,7 @@ class _GroupHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final colors = theme.colorScheme;
     return Padding(
       padding: const EdgeInsets.fromLTRB(4, 16, 4, 8),
       child: Row(
@@ -208,15 +225,24 @@ class _GroupHeader extends StatelessWidget {
           Text(
             title,
             style: theme.textTheme.titleSmall?.copyWith(
-              fontWeight: FontWeight.w700,
-              color: theme.colorScheme.onSurface,
+              fontWeight: FontWeight.w600,
+              color: colors.primary,
             ),
           ),
           const SizedBox(width: 8),
-          Text(
-            '$count 集',
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+            decoration: BoxDecoration(
+              color: colors.surfaceContainerHigh,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Text(
+              '$count 集',
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: colors.onSurfaceVariant,
+                fontWeight: FontWeight.w600,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
             ),
           ),
         ],
@@ -230,6 +256,8 @@ class _EpisodeRow extends StatefulWidget {
     required this.episode,
     required this.subjectTitle,
     required this.now,
+    this.first = false,
+    this.last = false,
     this.countdownDays,
   });
 
@@ -241,6 +269,9 @@ class _EpisodeRow extends StatefulWidget {
   /// The clock used to decide "not aired yet", passed in once per list build so
   /// rows do not each read it.
   final DateTime now;
+
+  final bool first;
+  final bool last;
 
   /// Set only on the nearest upcoming episode, to render "in N days".
   final int? countdownDays;
@@ -259,7 +290,14 @@ class _EpisodeRowState extends State<_EpisodeRow>
 
   bool _expanded = false;
 
-  String get _metaLine => widget.episode.metaLine();
+  String get _metaLine {
+    final parts = <String>[];
+    final airDate = widget.episode.airDate.trim();
+    final duration = widget.episode.duration.trim();
+    if (airDate.isNotEmpty) parts.add('首播 $airDate');
+    if (duration.isNotEmpty) parts.add('时长 $duration');
+    return parts.join(' · ');
+  }
 
   @override
   void initState() {
@@ -270,7 +308,7 @@ class _EpisodeRowState extends State<_EpisodeRow>
     );
     _heightFactor = CurvedAnimation(
       parent: _expandController,
-      curve: Curves.easeIn,
+      curve: Curves.easeOutCubic,
     );
   }
 
@@ -328,113 +366,155 @@ class _EpisodeRowState extends State<_EpisodeRow>
         ? colors.onSurfaceVariant.withValues(alpha: 0.5)
         : colors.onSurfaceVariant;
 
-    return Card(
-      elevation: 0,
-      margin: const EdgeInsets.only(bottom: 8),
-      color: colors.surfaceContainerLow,
-      clipBehavior: Clip.antiAlias,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-      child: InkWell(
-        onTap: hasDesc ? _toggleExpanded : null,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  SizedBox(
-                    width: 42,
-                    child: Text(
-                      episode.episodeLabel(),
-                      style: theme.textTheme.titleMedium?.copyWith(
-                        // An unaired episode fades its number along with the row.
-                        color: upcoming ? faded : colors.primary,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Expanded(
-                              child: Text(
-                                episode.displayTitle(),
-                                style: theme.textTheme.bodyLarge?.copyWith(
-                                  color: titleColor,
-                                ),
+    return SplitListRow(
+      first: widget.first,
+      last: widget.last,
+      onTap: hasDesc ? _toggleExpanded : null,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _EpisodeIndexBadge(
+                  label: episode.episodeLabel(),
+                  upcoming: upcoming,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(
+                            child: Text(
+                              episode.displayTitle(),
+                              style: theme.textTheme.titleSmall?.copyWith(
+                                color: titleColor,
+                                fontWeight: FontWeight.w600,
+                                height: 1.35,
                               ),
                             ),
-                            if (widget.countdownDays != null) ...[
-                              const SizedBox(width: 8),
-                              _CountdownBadge(days: widget.countdownDays!),
-                            ],
+                          ),
+                          if (widget.countdownDays != null) ...[
+                            const SizedBox(width: 8),
+                            _CountdownBadge(days: widget.countdownDays!),
                           ],
-                        ),
-                        if (_metaLine.isNotEmpty) ...[
-                          const SizedBox(height: 2),
-                          Text(
-                            _metaLine,
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: metaColor,
+                          if (hasDesc) ...[
+                            const SizedBox(width: 6),
+                            AnimatedRotation(
+                              turns: _expanded ? 0.25 : 0,
+                              duration: MediaQuery.disableAnimationsOf(context)
+                                  ? Duration.zero
+                                  : _expandDuration,
+                              child: Icon(
+                                Icons.expand_more_rounded,
+                                size: 20,
+                                color: metaColor,
+                              ),
                             ),
-                          ),
+                          ],
                         ],
-                        const SizedBox(height: 4),
-                        _CommentToggle(
-                          count: episode.commentCount,
-                          color: upcoming ? faded : colors.primary,
-                          onTap: _openComments,
-                        ),
-                      ],
-                    ),
-                  ),
-                  if (hasDesc)
-                    AnimatedRotation(
-                      turns: _expanded ? 0.25 : 0,
-                      duration: MediaQuery.disableAnimationsOf(context)
-                          ? Duration.zero
-                          : _expandDuration,
-                      child: Icon(
-                        Icons.chevron_right_rounded,
-                        size: 20,
-                        color: metaColor,
                       ),
-                    ),
-                ],
-              ),
-              if (hasDesc)
-                ClipRect(
-                  child: AnimatedBuilder(
-                    animation: _heightFactor,
-                    builder: (context, child) => Align(
-                      alignment: Alignment.topCenter,
-                      heightFactor: _heightFactor.value,
-                      child: child,
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const SizedBox(height: 10),
+                      if (_metaLine.isNotEmpty) ...[
+                        const SizedBox(height: 4),
                         Text(
-                          episode.desc,
-                          style: theme.textTheme.bodyMedium?.copyWith(
-                            color: colors.onSurfaceVariant,
-                            height: 1.5,
+                          _metaLine,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: metaColor,
+                            fontFeatures: const [
+                              FontFeature.tabularFigures(),
+                            ],
                           ),
                         ),
                       ],
-                    ),
+                      const SizedBox(height: 8),
+                      _CommentToggle(
+                        count: episode.commentCount,
+                        upcoming: upcoming,
+                        onTap: _openComments,
+                      ),
+                    ],
                   ),
                 ),
-            ],
-          ),
+              ],
+            ),
+            if (hasDesc)
+              ClipRect(
+                child: AnimatedBuilder(
+                  animation: _heightFactor,
+                  builder: (context, child) => Align(
+                    alignment: Alignment.topCenter,
+                    heightFactor: _heightFactor.value,
+                    child: child,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(top: 12, bottom: 10),
+                        child: Divider(
+                          height: 1,
+                          thickness: 0.5,
+                          color: colors.outlineVariant.withValues(alpha: 0.45),
+                        ),
+                      ),
+                      Text(
+                        episode.desc,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: colors.onSurfaceVariant,
+                          height: 1.55,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _EpisodeIndexBadge extends StatelessWidget {
+  const _EpisodeIndexBadge({
+    required this.label,
+    required this.upcoming,
+  });
+
+  final String label;
+  final bool upcoming;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final bgColor = upcoming
+        ? colors.surfaceContainerHigh
+        : colors.primaryContainer.withValues(alpha: 0.72);
+    final fgColor = upcoming
+        ? colors.onSurfaceVariant.withValues(alpha: 0.65)
+        : colors.onPrimaryContainer;
+
+    return Container(
+      constraints: const BoxConstraints(minWidth: 42, minHeight: 40),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: bgColor,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Text(
+        label,
+        style: theme.textTheme.titleSmall?.copyWith(
+          color: fgColor,
+          fontWeight: FontWeight.w700,
+          fontFeatures: const [FontFeature.tabularFigures()],
         ),
       ),
     );
@@ -448,55 +528,57 @@ class _EpisodeRowState extends State<_EpisodeRow>
 class _CommentToggle extends StatelessWidget {
   const _CommentToggle({
     required this.count,
-    required this.color,
+    required this.upcoming,
     required this.onTap,
   });
 
   final int count;
-  final Color color;
+  final bool upcoming;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final colors = theme.colorScheme;
     final label = count > 0 ? '$count 条讨论' : '讨论';
+    final fgColor = upcoming
+        ? colors.onSurfaceVariant.withValues(alpha: 0.6)
+        : colors.primary;
+    final bgColor = upcoming
+        ? colors.surfaceContainerHigh.withValues(alpha: 0.6)
+        : colors.primary.withValues(alpha: 0.08);
+
     return Semantics(
       button: true,
       label: label,
       excludeSemantics: true,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(8),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              // Nudge both icons down 1.5px so they sit visually centered against
-              // the "N discussions" label.
-              Transform.translate(
-                offset: const Offset(0, 1.5),
-                child: Icon(
+      child: Material(
+        color: bgColor,
+        borderRadius: BorderRadius.circular(12),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
                   Icons.chat_bubble_outline_rounded,
                   size: 13,
-                  color: color,
+                  color: fgColor,
                 ),
-              ),
-              const SizedBox(width: 4),
-              Text(
-                label,
-                style: theme.textTheme.bodySmall?.copyWith(color: color),
-              ),
-              const SizedBox(width: 2),
-              Transform.translate(
-                offset: const Offset(0, 1.5),
-                child: Icon(
-                  Icons.chevron_right_rounded,
-                  size: 14,
-                  color: color,
+                const SizedBox(width: 5),
+                Text(
+                  label,
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    color: fgColor,
+                    fontWeight: FontWeight.w500,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -517,12 +599,13 @@ class _CountdownBadge extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
       decoration: BoxDecoration(
         color: colors.secondaryContainer,
-        borderRadius: BorderRadius.circular(999),
+        borderRadius: BorderRadius.circular(12),
       ),
       child: Text(
         '还有 $days 天',
         style: theme.textTheme.labelSmall?.copyWith(
           color: colors.onSecondaryContainer,
+          fontFeatures: const [FontFeature.tabularFigures()],
         ),
       ),
     );
@@ -530,29 +613,36 @@ class _CountdownBadge extends StatelessWidget {
 }
 
 class _EpisodeSkeletonRow extends StatelessWidget {
-  const _EpisodeSkeletonRow();
+  const _EpisodeSkeletonRow({
+    this.first = false,
+    this.last = false,
+  });
+
+  final bool first;
+  final bool last;
 
   @override
   Widget build(BuildContext context) {
-    return Card(
-      elevation: 0,
-      margin: const EdgeInsets.only(bottom: 8),
-      color: Theme.of(context).colorScheme.surfaceContainerLow,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+    return SplitListRow(
+      first: first,
+      last: last,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
         child: Skeletonizer.zone(
           child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Bone.text(fontSize: 16, width: 26),
+              Bone.square(size: 40, borderRadius: BorderRadius.circular(12)),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Bone.text(width: 180),
+                    const Bone.text(width: 180),
                     const SizedBox(height: 6),
-                    Bone.text(fontSize: 11, width: 120),
+                    const Bone.text(fontSize: 11, width: 140),
+                    const SizedBox(height: 10),
+                    Bone.button(uniRadius: 12, width: 84, height: 24),
                   ],
                 ),
               ),
