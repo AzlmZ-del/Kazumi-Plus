@@ -14,7 +14,9 @@ import 'package:kazumi/bean/widget/loading_indicator.dart';
 import 'package:kazumi/bean/widget/split_list_row.dart';
 import 'package:kazumi/bean/widget/state_presentation.dart';
 import 'package:kazumi/modules/bangumi/airing_slot.dart';
+import 'package:kazumi/modules/bangumi/bangumi_data_snapshot.dart';
 import 'package:kazumi/modules/bangumi/bangumi_item.dart';
+import 'package:kazumi/modules/bangumi/site_schedule.dart';
 import 'package:kazumi/pages/timeline/platform_sheet.dart';
 import 'package:kazumi/pages/timeline/timeline_agenda.dart';
 import 'package:kazumi/pages/timeline/timeline_controller.dart';
@@ -41,33 +43,36 @@ class _TimelinePageState extends State<TimelinePage> {
   TimelineController get _controller => widget.controller;
   late final bool _showRating;
 
-  /// 当前季的放送时刻表：bgmId -> 该番最近一集的放送信息。
-  ///
-  /// 只对「当前季」拉取：历史季的番不会再有新集，拉排期没有意义，
-  /// 而且能省掉切季度时的网络请求。
-  Map<int, AiringSlot> _airingSlots = const {};
+  /// Keep the loading surface until all data for the selected day is ready.
+  bool _contentLoading = true;
+  bool _contentFailed = false;
+  bool _contentCommitted = false;
+  DateTime? _publishedDate;
+  int _loadGeneration = 0;
 
-  /// 正在拉排期的季度，避免重复触发。
-  bool _airingLoading = false;
+  static const _missingDataTimeout = Duration(seconds: 8);
+
+  /// Data snapshot frozen when the current page is published.
+  Map<int, AiringSlot> _airingSlots = const {};
+  Map<int, Map<String, String>?> _publishedLabels = const {};
+  Map<int, String> _publishedFallbackLabels = const {};
+  Map<int, Map<String, SiteSchedule>> _publishedWeek = const {};
+  bool _publishedCurrentSeason = false;
 
   late final _week = TimelineWeekSchedule(
     selectedSeason: () => _controller.selectedDate,
     buildWeek: BangumiDataService.instance.buildWeek,
   );
 
-  /// 单集文案缓存：bgmId -> 「日期 → 第 N 话 · 标题」。
-  late final EpisodeLabelsStore _labels = EpisodeLabelsStore(
-    onChanged: () {
-      if (mounted) setState(() {});
-    },
+  /// Episode label cache: bgmId -> "date -> episode N · title".
+  final EpisodeLabelsStore _labels = EpisodeLabelsStore(
+    loader: EpisodeLabelService.instance.loadWithEpisodeIndex,
   );
 
-  Map<int, Map<String, String>?> get _episodeLabels => _labels.labels;
+  Map<int, Map<String, String>?> get _episodeLabels =>
+      _contentCommitted ? _publishedLabels : _labels.labels;
 
   late final Future<void> _labelsReady;
-  late final AppLifecycleListener _labelsLifecycle;
-  TabController? _observedDayTabs;
-  int? _lastDayTab;
 
   @override
   void initState() {
@@ -75,30 +80,8 @@ class _TimelinePageState extends State<TimelinePage> {
     _week.start();
     _week.addListener(_onWeekChanged);
     _labelsReady = EpisodeLabelService.instance.ensureLoaded();
-    _labelsLifecycle = AppLifecycleListener(onResume: _refreshWeekLabels);
     _showRating = GStorage.getSetting(SettingsKeys.showRating);
-    AiringScheduleService.instance.revision.addListener(_onScheduleRevision);
-    // 与日历加载并行：磁盘读盘（毫秒级）和 Bangumi 日历请求同时开跑。
-    // 日历是网络请求，通常要几百毫秒；把读盘塞进它的等待窗口里，等日历
-    // 回来时排期缓存已经就位，chips 就能跟列表同帧出现，不会「先出列表、
-    // 再补 chips」。这一步不 await，失败也只是退回原来的行为。
-    unawaited(AiringScheduleService.instance.ensureCacheLoaded());
-    BangumiDataService.instance.revision.addListener(_onScheduleRevision);
-    unawaited(_loadWeekSchedule());
-    _refreshWeekLabels();
-    // 先同步读一次内存缓存，预热已完成的场景首帧就能带 chip。
-    _airingSlots = AiringScheduleService.instance.resolveCachedLatest(
-      _calendarIds(),
-    );
-    if (_controller.bangumiCalendar.isEmpty) {
-      _controller.loadSeason(_controller.selectedDate).then((_) {
-        if (!mounted) return;
-        _refreshWeekLabels();
-        _refreshAiringSlots();
-      });
-    } else {
-      _refreshAiringSlots();
-    }
+    unawaited(_prepareContent());
   }
 
   List<int> _calendarIds() => [
@@ -108,104 +91,194 @@ class _TimelinePageState extends State<TimelinePage> {
 
   @override
   void dispose() {
-    AiringScheduleService.instance.revision.removeListener(_onScheduleRevision);
-    BangumiDataService.instance.revision.removeListener(_onScheduleRevision);
-    _labelsLifecycle.dispose();
-    _observedDayTabs?.removeListener(_onDayTabChanged);
     _week.dispose();
     super.dispose();
   }
 
-  /// 载入本周平台档期。
-  ///
-  /// 分两段：先读磁盘缓存立刻出内容，再后台刷新上游。只有当前季才做，
-  /// 历史季的循环规则展开出来也不会再更新。
-  Future<void> _loadWeekSchedule() async {
-    await BangumiDataService.instance.ensureLoaded();
+  /// Publish a complete timeline snapshot for the initial load or season change.
+  /// Wait for missing visible data, then freeze labels and airing information.
+  Future<void> _prepareContent({
+    DateTime? date,
+    bool reloadCalendar = false,
+  }) async {
+    final generation = ++_loadGeneration;
+    final selected = date ?? _controller.selectedDate;
     if (!mounted) return;
-    _week.refresh();
-    unawaited(BangumiDataService.instance.refreshInBackground());
-  }
+    _contentCommitted = false;
+    _contentFailed = false;
+    _publishedDate = null;
+    _publishedLabels = const {};
+    _publishedFallbackLabels = const {};
+    _publishedWeek = const {};
+    _publishedCurrentSeason = false;
+    if (mounted && generation > 1) {
+      setState(() {
+        _contentLoading = true;
+        _airingSlots = const {};
+      });
+    } else {
+      _contentLoading = true;
+      _airingSlots = const {};
+    }
 
-  void _onWeekChanged() {
-    setState(() {});
-    _refreshWeekLabels();
-  }
-
-  void _refreshWeekLabels() {
-    if (!_week.isCurrentSeason || _week.ids.isEmpty) return;
-    unawaited(
-      _labelsReady.then((_) async {
-        if (!mounted || !_week.isCurrentSeason) return;
-        final ids = _week.ids.toSet().intersection(_calendarIds().toSet());
-        _labels.merge(EpisodeLabelService.instance.cachedLabels(ids));
-        await _labels.loadAll(ids);
-      }),
-    );
-  }
-
-  void _observeDayTabs(TabController tabs) {
-    if (identical(_observedDayTabs, tabs)) return;
-    _observedDayTabs?.removeListener(_onDayTabChanged);
-    _observedDayTabs = tabs;
-    _lastDayTab = tabs.index;
-    tabs.addListener(_onDayTabChanged);
-  }
-
-  void _onDayTabChanged() {
-    final index = _observedDayTabs!.index;
-    if (index == _lastDayTab) return;
-    _lastDayTab = index;
-    _refreshWeekLabels();
-  }
-
-  /// 拉取当前季番单的放送排期。
-  ///
-  /// 分两段：
-  /// 1) 先用磁盘缓存立刻渲染 chip（本地读盘，毫秒级）；
-  /// 2) 再走网络拉最新排期，拿到后覆盖。
-  ///
-  /// 之前只在 initState 里读一次缓存，但那时 bangumiCalendar 还是空的，
-  /// `_calendarIds()` 返回空列表，缓存等于没读——chips 仍要等「日历加载 +
-  /// AniList 请求」两段网络，实测冷启动空白 1 秒以上。
-  ///
-  /// 失败时保持已有的（缓存）数据，卡片不显示空 chip，不影响列表本身。
-  Future<void> _refreshAiringSlots() async {
-    if (_airingLoading) return;
-    if (!_week.isCurrentSeason) return;
-    _airingLoading = true;
     try {
-      final bgmIds = _calendarIds();
-      // 日历还没就位：不把 _airingLoading 卡住，等日历回来后由调用方再触发。
-      if (bgmIds.isEmpty) return;
+      final scheduleCacheFuture = AiringScheduleService.instance
+          .ensureCacheLoaded();
+      final platformFuture = _loadWeekSchedule().timeout(
+        _missingDataTimeout,
+        onTimeout: () => false,
+      );
+      final calendarFuture =
+          !reloadCalendar && _controller.canReuseSeason(selected)
+          ? Future<void>.value()
+          : _controller.loadSeason(selected);
+      await Future.wait([
+        calendarFuture,
+        platformFuture,
+        scheduleCacheFuture,
+        _labelsReady,
+      ]);
+      final hadPlatformCache = await platformFuture;
+      if (!mounted || generation != _loadGeneration) return;
 
-      // --- 第一段：磁盘缓存，立刻出 chip ---
-      // initState 里已经 unawaited 过 ensureCacheLoaded，这里只是保证完成；
-      // 若早已读完，这个 await 立即返回，不会多等。
-      await AiringScheduleService.instance.ensureCacheLoaded();
-      if (!mounted) return;
-      final cached = AiringScheduleService.instance.resolveCachedLatest(bgmIds);
-      if (cached.isNotEmpty && mounted) {
-        setState(() => _airingSlots = cached);
+      _week.refresh();
+      final preparedDate = _week.today;
+      final currentSeason = _week.isCurrentSeason;
+      final snapshot = BangumiDataService.instance.snapshot;
+      final monday = DateTime(
+        preparedDate.year,
+        preparedDate.month,
+        preparedDate.day - preparedDate.weekday + 1,
+      );
+      final preparedWeek = currentSeason && snapshot != null
+          ? _buildPublishedWeek(monday, snapshot: snapshot)
+          : <int, Map<String, SiteSchedule>>{};
+      final ids = _calendarIds().toSet();
+      final labelIds = currentSeason ? ids : <int>{};
+      // Keep legacy date labels while upgrading caches that lack the episode index.
+      _labels.merge(EpisodeLabelService.instance.cachedLabels(labelIds));
+      final airingFuture = currentSeason
+          ? _loadAiringSlots(ids.toList())
+          : Future.value(const <int, AiringSlot>{});
+      final labelsFuture = _labels
+          .loadAll(
+            EpisodeLabelService.instance.episodeIndexesToRefresh(labelIds),
+          )
+          .timeout(_missingDataTimeout, onTimeout: () {});
+      final results = await Future.wait([airingFuture, labelsFuture]);
+      if (!mounted || generation != _loadGeneration) return;
+
+      final airing = results.first as Map<int, AiringSlot>;
+      final fallbackLabels = _buildFallbackLabels(
+        _controller.bangumiCalendar.expand((day) => day),
+        airing,
+        preparedDate,
+      );
+      setState(() {
+        _airingSlots = airing;
+        _publishedLabels = Map.unmodifiable({
+          for (final id in labelIds)
+            if (_labels.labels[id] case final labels?)
+              id: Map<String, String>.unmodifiable(labels),
+        });
+        _publishedFallbackLabels = fallbackLabels;
+        _publishedDate = preparedDate;
+        _publishedWeek = preparedWeek;
+        _publishedCurrentSeason = currentSeason;
+        _contentLoading = false;
+        _contentCommitted = true;
+      });
+      if (hadPlatformCache && currentSeason) {
+        unawaited(BangumiDataService.instance.refreshInBackground());
       }
-
-      // --- 第二段：网络补齐 ---
-      // resolveLatest 会跳过已缓存的 ID，命中的话这一步近乎无请求。
-      final slots = await AiringScheduleService.instance.resolveLatest(bgmIds);
-      if (!mounted) return;
-      if (slots.isNotEmpty) setState(() => _airingSlots = slots);
-    } finally {
-      _airingLoading = false;
+      // Revalidate service caches without touching this page's published snapshot.
+      unawaited(Future.wait(labelIds.map(EpisodeLabelService.instance.load)));
+    } catch (error, stackTrace) {
+      debugPrint('Timeline: content preparation failed: $error\n$stackTrace');
+      if (mounted && generation == _loadGeneration) {
+        setState(() {
+          _contentFailed = true;
+          _contentLoading = false;
+          _contentCommitted = false;
+        });
+      }
     }
   }
 
-  /// 缓存补齐后自动重算，避免页面停在空状态。
-  void _onScheduleRevision() {
-    if (!mounted) return;
-    _week.refresh();
-    if (_airingLoading) return;
-    if (_calendarIds().isEmpty) return;
-    unawaited(_refreshAiringSlots());
+  /// Load the local platform snapshot; stale network refresh starts after publish.
+  Future<bool> _loadWeekSchedule() async {
+    final snapshot = await BangumiDataService.instance.ensureLoaded();
+    if (snapshot == null) {
+      await BangumiDataService.instance.refreshInBackground().timeout(
+        _missingDataTimeout,
+        onTimeout: () {},
+      );
+      if (mounted) _week.refresh();
+      return false;
+    }
+    if (mounted) _week.refresh();
+    return true;
+  }
+
+  Map<int, Map<String, SiteSchedule>> _buildPublishedWeek(
+    DateTime monday, {
+    BangumiDataSnapshot? snapshot,
+  }) => snapshot == null
+      ? const {}
+      : {
+          for (final entry
+              in BangumiDataService.instance
+                  .buildWeek(monday, fromSnapshot: snapshot)
+                  .entries)
+            entry.key: Map<String, SiteSchedule>.unmodifiable({
+              for (final day in entry.value.entries)
+                day.key: SiteSchedule(
+                  airTime: day.value.airTime,
+                  platforms: List.unmodifiable(day.value.platforms),
+                ),
+            }),
+        };
+
+  Map<int, String> _buildFallbackLabels(
+    Iterable<BangumiItem> items,
+    Map<int, AiringSlot> airing,
+    DateTime now,
+  ) {
+    final labels = <int, String>{};
+    for (final item in items) {
+      final label = EpisodeLabelService.instance.fallbackLabelFor(
+        item.id,
+        episode: airing[item.id]?.episode,
+        now: now,
+      );
+      if (label != null) labels[item.id] = label;
+    }
+    return Map.unmodifiable(labels);
+  }
+
+  Future<Map<int, AiringSlot>> _loadAiringSlots(List<int> bgmIds) async {
+    if (bgmIds.isEmpty) return const {};
+    final cached = await AiringScheduleService.instance
+        .resolveCachedLatestAsync(bgmIds);
+    if (cached.length == bgmIds.toSet().length) return cached;
+    return AiringScheduleService.instance
+        .resolveLatest(bgmIds)
+        .timeout(_missingDataTimeout, onTimeout: () => cached);
+  }
+
+  void _onWeekChanged() {
+    if (!mounted || _contentLoading) return;
+    if (_contentCommitted) {
+      final today = DateTime(
+        _week.today.year,
+        _week.today.month,
+        _week.today.day,
+      );
+      if (today == _publishedDate) return;
+      unawaited(_prepareContent(date: _controller.selectedDate));
+      return;
+    }
+    setState(() {});
   }
 
   String _seasonLabel(DateTime date) {
@@ -287,13 +360,9 @@ class _TimelinePageState extends State<TimelinePage> {
       onPressed: !date.isAfter(now)
           ? () {
               Navigator.of(context).pop();
-              // 切季度后重新拉排期：只有切回当前季才会真的发请求。
-              setState(() => _airingSlots = const {});
-              _controller.loadSeason(date).then((_) {
-                if (!mounted) return;
-                _week.refresh();
-                _refreshAiringSlots();
-              });
+              // Refetch the schedule after switching seasons; only switching back
+              // to the current season actually issues a request.
+              _prepareContent(date: date);
             }
           : null,
       child: Text('${getSeasonStringByMonth(date.month)}季'),
@@ -318,12 +387,7 @@ class _TimelinePageState extends State<TimelinePage> {
       animationDuration: MediaQuery.disableAnimationsOf(context)
           ? Duration.zero
           : null,
-      child: Builder(
-        builder: (context) {
-          _observeDayTabs(DefaultTabController.of(context));
-          return _buildContent(context);
-        },
-      ),
+      child: _buildContent(context),
     );
   }
 
@@ -347,10 +411,11 @@ class _TimelinePageState extends State<TimelinePage> {
             .clamp(1, 3);
         return Observer(
           builder: (context) {
-            final loading = _controller.isLoading;
-            final failed = _controller.isTimeOut;
+            final loading = _controller.isLoading || _contentLoading;
+            final failed = _controller.isTimeOut || _contentFailed;
             final watchingIds = _controller.loadWatchingBangumiIds();
-            // 已收藏（任意类型）用于卡片边框高亮，与「只看追番」筛选无关。
+            // Collected (any type) drives the card border highlight and is
+            // unrelated to the "watching only" filter.
             final collectedIds = _controller.loadCollectedBangumiIds();
             final calendar = _controller.filterCalendar(watchingIds);
             final today = _week.today;
@@ -362,8 +427,9 @@ class _TimelinePageState extends State<TimelinePage> {
                     loading: loading,
                     compact: constraints.maxHeight < 500,
                   );
-            // toolbar 压到 50 后，按钮下方只剩 8；这里补 4 的 top padding，
-            // 让「按钮底边 → 星期栏」仍然保持 12，与卡片间距一致。
+            // With the toolbar squeezed to 50, only 8 remains below the button;
+            // adding 4 top padding here keeps "button bottom edge -> week bar"
+            // at 12, consistent with the card spacing.
             final weekHeight = _TimelineWeekSelector.heightFor(scaler) + 16;
             final weekSelector = Padding(
               padding: EdgeInsets.fromLTRB(inset, 4, inset, 12),
@@ -376,8 +442,9 @@ class _TimelinePageState extends State<TimelinePage> {
             return Scaffold(
               appBar: SysAppBar(
                 needTopOffset: false,
-                // 按钮高 34，toolbar 高 50 → 上下各留 8。
-                // 留白同时决定「按钮上方」和「按钮到星期栏」的距离。
+                // Button height 34, toolbar height 50 -> 8 above and below.
+                // This padding sets both the space above the button and the
+                // distance from the button to the week bar.
                 toolbarHeight: 50,
                 title: narrowPortrait
                     ? _buildSeasonPicker(
@@ -407,7 +474,7 @@ class _TimelinePageState extends State<TimelinePage> {
                 top: false,
                 child: LayoutBuilder(
                   builder: (context, viewport) => NestedScrollView(
-                    // 外层视口保持收窄且不拉伸，标签栏才会固定不动。
+                    // Keep the outer viewport clamped and unstretched so tabs stay fixed.
                     physics: const ClampingScrollPhysics(),
                     scrollBehavior: ScrollConfiguration.of(
                       context,
@@ -434,7 +501,7 @@ class _TimelinePageState extends State<TimelinePage> {
                         ),
                       ),
                     ],
-                    body: loading && calendar.every((day) => day.isEmpty)
+                    body: loading
                         ? _buildLoading(viewport.maxHeight, weekHeight)
                         : failed
                         ? _TimelineScrollView(
@@ -444,13 +511,7 @@ class _TimelinePageState extends State<TimelinePage> {
                                 sliver: SliverToBoxAdapter(
                                   child: BangumiMirrorErrorWidget(
                                     onRetry: () {
-                                      _controller
-                                          .loadSeason(_controller.selectedDate)
-                                          .then((_) {
-                                            if (!mounted) return;
-                                            _refreshWeekLabels();
-                                            _refreshAiringSlots();
-                                          });
+                                      _prepareContent(reloadCalendar: true);
                                     },
                                     onSettingsReturned: () {
                                       if (mounted) setState(() {});
@@ -488,7 +549,7 @@ class _TimelinePageState extends State<TimelinePage> {
   Widget _buildLoading(double viewportHeight, double overlapHeight) {
     return LayoutBuilder(
       builder: (context, constraints) {
-        // 加载态在整个视口内居中，把滚动表头也算进去。
+        // Center loading in the full viewport, including the scroll headers.
         final contentHeight = (constraints.maxHeight - overlapHeight).clamp(
           0.0,
           double.infinity,
@@ -539,8 +600,8 @@ class _TimelinePageState extends State<TimelinePage> {
           onTap: loading ? null : () => _showSeasonBottomSheet(context),
           borderRadius: BorderRadius.circular(20),
           child: Padding(
-            // 竖直内边距归零，整体高度由文字行高决定（约 34），
-            // 与右侧「热度优先」按钮齐平。
+            // Zero vertical padding: the overall height comes from the text line
+            // height (about 34), aligning with the "popularity first" button on the right.
             padding: EdgeInsets.zero,
             child: Row(
               mainAxisSize: MainAxisSize.min,
@@ -608,18 +669,34 @@ class _TimelinePageState extends State<TimelinePage> {
     required double inset,
     required bool compact,
   }) {
-    final showSchedule = _week.isCurrentSeason;
+    final showSchedule = _contentCommitted
+        ? _publishedCurrentSeason
+        : _week.isCurrentSeason;
+    final publishedDate = _publishedDate;
+    final monday = publishedDate == null
+        ? null
+        : DateTime(
+            publishedDate.year,
+            publishedDate.month,
+            publishedDate.day - publishedDate.weekday + 1,
+          );
     final entries = items.map((item) {
-      final schedule = showSchedule ? _week.scheduleFor(item.id, day) : null;
+      final schedule = !showSchedule
+          ? null
+          : _contentCommitted && monday != null
+          ? TimelineWeekSchedule.lookup(_publishedWeek, monday, item.id, day)
+          : _week.scheduleFor(item.id, day);
+      final episodeLabel = showSchedule
+          ? EpisodeLabelService.resolveLabel(
+              _episodeLabels[item.id],
+              schedule?.airTime,
+              _contentCommitted ? _publishedFallbackLabels[item.id] : null,
+            )
+          : null;
       return AgendaEntry(
         item: item,
         schedule: schedule,
-        episodeLabel: showSchedule
-            ? EpisodeLabelService.labelFor(
-                _episodeLabels[item.id],
-                schedule?.airTime,
-              )
-            : null,
+        episodeLabel: episodeLabel,
         fallbackEpisode: showSchedule ? _airingSlots[item.id]?.episode : null,
       );
     }).toList();

@@ -42,7 +42,18 @@ class TimelineWeekSchedule extends ChangeNotifier with WidgetsBindingObserver {
     final monday = _monday;
     final dates = _entries[bgmId];
     if (monday == null || dates == null || !isCurrentSeason) return null;
-    // 优先精确日期，兼容日本深夜档换算到本地后跨到邻日。
+    return lookup(_entries, monday, bgmId, day);
+  }
+
+  /// Preserve adjacent-day matching for live and published schedules alike.
+  static SiteSchedule? lookup(
+    Map<int, Map<String, SiteSchedule>> entries,
+    DateTime monday,
+    int bgmId,
+    int day,
+  ) {
+    final dates = entries[bgmId];
+    if (dates == null) return null;
     for (final delta in const [0, 1, -1]) {
       final date = _localDay(monday, day + delta);
       final schedule = dates[localDateKey(date)];

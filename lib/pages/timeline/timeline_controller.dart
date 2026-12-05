@@ -32,16 +32,16 @@ abstract class _TimelineController with Store {
   bool isTimeOut = false;
 
   @observable
-  late bool notShowAbandonedBangumis =
-      _collectRepository.getTimelineNotShowAbandonedBangumis();
+  late bool notShowAbandonedBangumis = _collectRepository
+      .getTimelineNotShowAbandonedBangumis();
 
   @observable
-  late bool notShowWatchedBangumis =
-      _collectRepository.getTimelineNotShowWatchedBangumis();
+  late bool notShowWatchedBangumis = _collectRepository
+      .getTimelineNotShowWatchedBangumis();
 
   @observable
-  late bool onlyShowWatchingBangumis =
-      _collectRepository.getTimelineOnlyShowWatchingBangumis();
+  late bool onlyShowWatchingBangumis = _collectRepository
+      .getTimelineOnlyShowWatchingBangumis();
 
   @readonly
   TimelineSort _sort = TimelineSort.popularity;
@@ -49,9 +49,50 @@ abstract class _TimelineController with Store {
   bool get _bangumiMirrorEnabled =>
       BangumiAcceleration.current == BangumiAcceleration.mirror;
 
+  Future<void>? _seasonLoadFuture;
+  DateTime? _loadingDate;
+  DateTime? _calendarLoadedAt;
+  String? _calendarSource;
+
+  bool canReuseSeason(DateTime date) {
+    final now = DateTime.now();
+    final loadedAt = _calendarLoadedAt;
+    return _seasonLoadFuture == null &&
+        !isLoading &&
+        !isTimeOut &&
+        bangumiCalendar.length == 7 &&
+        bangumiCalendar.any((day) => day.isNotEmpty) &&
+        isSameSeason(date, _selectedDate) &&
+        loadedAt != null &&
+        loadedAt.year == now.year &&
+        loadedAt.month == now.month &&
+        loadedAt.day == now.day &&
+        _calendarSource == BangumiAcceleration.current.toString();
+  }
+
   @action
   Future<void> loadSeason(DateTime date) async {
-    if (isLoading) return;
+    final previous = _seasonLoadFuture;
+    if (previous != null && _loadingDate == date) {
+      await previous;
+      return;
+    }
+    final loading = (previous ?? Future<void>.value()).then(
+      (_) => _loadSeason(date),
+    );
+    _loadingDate = date;
+    _seasonLoadFuture = loading;
+    try {
+      await loading;
+    } finally {
+      if (identical(_seasonLoadFuture, loading)) {
+        _seasonLoadFuture = null;
+        _loadingDate = null;
+      }
+    }
+  }
+
+  Future<void> _loadSeason(DateTime date) async {
     isLoading = true;
     isTimeOut = false;
     try {
@@ -59,28 +100,36 @@ abstract class _TimelineController with Store {
       bangumiCalendar.clear();
       if (isSameSeason(date, DateTime.now())) {
         bangumiCalendar.addAll(await BangumiApi.getCalendar());
-        isTimeOut = bangumiCalendar.isEmpty;
+        isTimeOut = bangumiCalendar.every((day) => day.isEmpty);
       } else {
         await _getSchedulesBySeason(date);
         isTimeOut = bangumiCalendar.every((day) => day.isEmpty);
       }
-      if (!isTimeOut) changeSort(_sort);
+      if (!isTimeOut) {
+        changeSort(_sort);
+        _calendarLoadedAt = DateTime.now();
+        _calendarSource = BangumiAcceleration.current.toString();
+      }
     } catch (error, stackTrace) {
       isTimeOut = true;
-      KazumiLogger().e('Timeline: loading season failed',
-          error: error, stackTrace: stackTrace);
+      KazumiLogger().e(
+        'Timeline: loading season failed',
+        error: error,
+        stackTrace: stackTrace,
+      );
     } finally {
       isLoading = false;
     }
   }
 
-  // MobX 会把 await 之间的 clear/addAll 合成一批，观察者看不到中间的空列表状态。
+  // MobX batches clear/addAll between awaits so observers never see a partial update.
   @action
   Future<void> _getSchedulesBySeason(DateTime date) async {
     final dateRange = AnimeSeason(date).toSeasonStartAndEnd();
     if (_bangumiMirrorEnabled) {
-      bangumiCalendar
-          .addAll(await BangumiApi.getBangumiMirrorSeasonCalendar(dateRange));
+      bangumiCalendar.addAll(
+        await BangumiApi.getBangumiMirrorSeasonCalendar(dateRange),
+      );
       return;
     }
 
@@ -88,8 +137,11 @@ abstract class _TimelineController with Store {
     const limit = 20;
     final resBangumiCalendar = List.generate(7, (_) => <BangumiItem>[]);
     for (var page = 0; page < pageCount; page++) {
-      final newList =
-          await BangumiApi.getCalendarBySearch(dateRange, limit, page * limit);
+      final newList = await BangumiApi.getCalendarBySearch(
+        dateRange,
+        limit,
+        page * limit,
+      );
       for (int i = 0; i < resBangumiCalendar.length; ++i) {
         resBangumiCalendar[i].addAll(newList[i]);
       }
@@ -136,9 +188,10 @@ abstract class _TimelineController with Store {
     return _collectRepository.getBangumiIdsByType(CollectType.watching);
   }
 
-  /// 已收藏的番剧 ID（任意收藏类型，含在看/想看/看过/搁置/抛弃）。
+  /// IDs of collected bangumi (any collect type, including watching/wish/watched/on-hold/dropped).
   ///
-  /// 时间线用它在卡片上做边框高亮，与「只看追番」筛选是两回事。
+  /// The timeline uses this for card border highlights; it is unrelated to the
+  /// "watching only" filter.
   Set<int> loadCollectedBangumiIds() {
     return _collectRepository.getBangumiIdsByTypes(
       CollectType.values.where((type) => type.isCollected).toList(),
@@ -146,10 +199,10 @@ abstract class _TimelineController with Store {
   }
 
   int get activeFilterCount => [
-        onlyShowWatchingBangumis,
-        notShowWatchedBangumis,
-        notShowAbandonedBangumis,
-      ].where((enabled) => enabled).length;
+    onlyShowWatchingBangumis,
+    notShowWatchedBangumis,
+    notShowAbandonedBangumis,
+  ].where((enabled) => enabled).length;
 
   List<List<BangumiItem>> filterCalendar(Set<int> watchingIds) {
     final abandonedIds = notShowAbandonedBangumis
@@ -162,10 +215,12 @@ abstract class _TimelineController with Store {
     return List.generate(7, (day) {
       if (day >= bangumiCalendar.length) return <BangumiItem>[];
       return bangumiCalendar[day]
-          .where((item) =>
-              !abandonedIds.contains(item.id) &&
-              !watchedIds.contains(item.id) &&
-              (!onlyWatching || watchingIds.contains(item.id)))
+          .where(
+            (item) =>
+                !abandonedIds.contains(item.id) &&
+                !watchedIds.contains(item.id) &&
+                (!onlyWatching || watchingIds.contains(item.id)),
+          )
           .toList();
     });
   }

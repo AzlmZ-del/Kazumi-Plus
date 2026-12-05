@@ -9,13 +9,17 @@ import 'package:kazumi/request/apis/bangumi_api.dart';
 import 'package:kazumi/services/logging/logger.dart';
 import 'package:path_provider/path_provider.dart';
 
-/// 单集文案：`第 7 话 · 潜入黑暗斗技场`。
+/// Per-episode label, e.g. "Episode 7 - Enter the Dark Colosseum".
 ///
-/// 集数与集名都取自 Bangumi 的章节接口，与放送时刻（bangumi-data）是两套
-/// 独立来源，日期未必同日，调用方要用 [labelFor] 做多时区回退匹配。
+/// Episode numbers and titles both come from Bangumi's episode API, an
+/// independent source from the airing time (bangumi-data); the dates are not
+/// necessarily the same day, so callers must use [labelFor] for
+/// multi-time-zone fallback matching.
 ///
-/// 数据落盘：章节文案很少变，冷启动必须能立刻显示，否则整列先出「第 N 集」
-/// 兜底、再逐条替换成「第 N 话 · 标题」，看上去就是严重滞后。
+/// Persistence: episode labels rarely change, and a cold start must show them
+/// immediately; otherwise the whole column first shows the "Episode N"
+/// fallback and then gets replaced one by one with "Episode N - title", which
+/// reads as severe lag.
 class EpisodeLabelService {
   EpisodeLabelService._(
     this._now,
@@ -27,7 +31,8 @@ class EpisodeLabelService {
   EpisodeLabelService.inMemory({
     required DateTime Function() now,
     required Future<List<EpisodeInfo>> Function(int) fetchEpisodes,
-  }) : this._(now, fetchEpisodes);
+    Future<File> Function()? resolveCacheFile,
+  }) : this._(now, fetchEpisodes, resolveCacheFile);
 
   static final EpisodeLabelService instance = EpisodeLabelService._(
     DateTime.now,
@@ -39,19 +44,21 @@ class EpisodeLabelService {
   final Future<List<EpisodeInfo>> Function(int) _fetchEpisodes;
   final Future<File> Function()? _resolveCacheFile;
 
-  /// 内存有效期：同一次运行内不必反复查。
+  /// In-memory lifetime: no need to re-query within the same run.
   static const Duration _ttl = Duration(minutes: 30);
 
-  /// 磁盘有效期：隔夜的章节文案基本不变，一天足够。
+  /// Disk lifetime: episode labels overnight rarely change; one day is enough.
   static const Duration _diskTtl = Duration(hours: 24);
 
-  /// 同时最多 4 个在途请求。原来串行 2 个，一天 11 部要等 5 秒以上。
+  /// At most 4 in-flight requests at a time. Previously 2 serial ones; 11
+  /// shows a day waited over 5 seconds.
   static const int _maxConcurrent = 4;
 
   final Map<int, _LabelCache> _cache = {};
   final Map<int, Future<Map<String, String>?>> _inFlight = {};
 
-  /// 并发闸门：先到先得的等待队列，取代原来每 120ms 轮询一次的忙等。
+  /// Concurrency gate: first-come-first-served wait queue, replacing the
+  /// previous busy wait that polled every 120 ms.
   final List<Completer<void>> _queue = [];
   int _running = 0;
 
@@ -59,12 +66,14 @@ class EpisodeLabelService {
   Future<void>? _saving;
   bool _dirty = false;
 
-  /// 只读本地缓存，不联网；首次调用返回后 [cachedLabels] 才有内容。
+  /// Reads the local cache only, with no network; [cachedLabels] only has
+  /// content after the first call returns.
   Future<void> ensureLoaded() {
     return _loading ??= _loadFromDisk();
   }
 
-  /// 已缓存条目的文案，供页面首帧直接渲染。
+  /// Labels of cached entries, for the page to render the first frame
+  /// directly.
   Map<int, Map<String, String>?> cachedLabels(Iterable<int> ids) {
     final result = <int, Map<String, String>?>{};
     for (final id in ids) {
@@ -72,6 +81,38 @@ class EpisodeLabelService {
       if (entry != null) result[id] = entry.labels;
     }
     return result;
+  }
+
+  Set<int> episodeIndexesToRefresh(Iterable<int> ids) => {
+    for (final id in ids)
+      if (_cache[id] == null ||
+          _cache[id]!.episodes == null ||
+          _now().difference(_cache[id]!.at) >= _ttl)
+        id,
+  };
+
+  String? fallbackLabelFor(int bgmId, {num? episode, DateTime? now}) {
+    final episodes = _cache[bgmId]?.episodes;
+    if (episodes == null) return null;
+    if (episode != null) {
+      for (final entry in episodes) {
+        if (entry.number == episode) return entry.label;
+      }
+      return null;
+    }
+    final instant = now ?? _now();
+    final today = DateTime(instant.year, instant.month, instant.day);
+    _EpisodeLabel? latest;
+    for (final entry in episodes) {
+      final date = entry.airDate;
+      if (date == null || date.isAfter(today)) continue;
+      if (latest == null ||
+          date.isAfter(latest.airDate!) ||
+          (date == latest.airDate && entry.number > latest.number)) {
+        latest = entry;
+      }
+    }
+    return latest?.label;
   }
 
   Future<void> _loadFromDisk() async {
@@ -95,10 +136,17 @@ class EpisodeLabelService {
         if (now.difference(fetchedAt) > _diskTtl) return;
         final current = _cache[id];
         if (current != null && !fetchedAt.isAfter(current.at)) return;
+        final rawEpisodes = value['episodes'];
+        final episodes = rawEpisodes is List
+            ? rawEpisodes
+                  .map(_EpisodeLabel.fromJson)
+                  .whereType<_EpisodeLabel>()
+                  .toList()
+            : null;
         _cache[id] = _LabelCache(fetchedAt, {
           for (final entry in labels.entries)
             if (entry.value is String) '${entry.key}': entry.value as String,
-        });
+        }, episodes);
       });
       if (_cache.isNotEmpty) {
         KazumiLogger().i('EpisodeLabelService: 从磁盘恢复 ${_cache.length} 条章节文案');
@@ -114,10 +162,34 @@ class EpisodeLabelService {
     }
   }
 
-  /// 取某条目的「日期 → 单集文案」映射；失败返回 null（不是空表）。
-  Future<Map<String, String>?> load(int bgmId) {
+  @visibleForTesting
+  void debugLoadLegacyCache(
+    int bgmId,
+    DateTime fetchedAt,
+    Map<String, String> labels,
+  ) {
+    _cache[bgmId] = _LabelCache(fetchedAt, Map.unmodifiable(labels));
+  }
+
+  @visibleForTesting
+  Future<void> flushForTesting() async {
+    await _saving;
+  }
+
+  /// Load date labels; return null on failure rather than caching a failed result.
+  Future<Map<String, String>?> load(int bgmId) => _load(bgmId);
+
+  Future<Map<String, String>?> loadWithEpisodeIndex(int bgmId) =>
+      _load(bgmId, requireEpisodeIndex: true);
+
+  Future<Map<String, String>?> _load(
+    int bgmId, {
+    bool requireEpisodeIndex = false,
+  }) {
     final cached = _cache[bgmId];
-    if (cached != null && _now().difference(cached.at) < _ttl) {
+    if (cached != null &&
+        (!requireEpisodeIndex || cached.episodes != null) &&
+        _now().difference(cached.at) < _ttl) {
       return Future.value(cached.labels);
     }
     return _inFlight[bgmId] ??= _fetch(bgmId).whenComplete(() {
@@ -130,28 +202,35 @@ class EpisodeLabelService {
     try {
       final episodes = await _fetchEpisodes(bgmId);
       final labels = <String, StringBuffer>{};
+      final indexed = <_EpisodeLabel>[];
       for (final episode in episodes) {
-        final date = episode.airDate;
-        if (date.isEmpty) continue;
         final number = episode.episode;
+        final date = episode.parsedAirDate();
+        final rawDate = episode.airDate.trim();
         final parts = <String>[];
         if (number > 0) {
           parts.add('第 $number 话');
         }
         final title = episode.displayTitle();
-        // 章节标题常常就是占位符（`第06話`），与集数拼接后重复。
+        // Episode titles are often placeholders themselves (e.g. `EP06` or a
+        // localized "Episode 06"), which duplicate the episode number once
+        // concatenated.
         if (title.isNotEmpty && !_isPlaceholder(title, number)) {
           parts.add(title);
         }
-        if (parts.isEmpty) continue;
-        final buffer = labels.putIfAbsent(date, StringBuffer.new);
+        final label = parts.join(' · ');
+        if (episode.type == 0 && number.isFinite && number > 0) {
+          indexed.add(_EpisodeLabel(number, date, label));
+        }
+        if (rawDate.isEmpty || label.isEmpty) continue;
+        final buffer = labels.putIfAbsent(rawDate, StringBuffer.new);
         if (buffer.isNotEmpty) buffer.write('\n');
-        buffer.write(parts.join(' · '));
+        buffer.write(label);
       }
       final result = {
         for (final entry in labels.entries) entry.key: entry.value.toString(),
       };
-      _cache[bgmId] = _LabelCache(_now(), result);
+      _cache[bgmId] = _LabelCache(_now(), result, List.unmodifiable(indexed));
       if (_resolveCacheFile != null) {
         _dirty = true;
         unawaited(_persist());
@@ -170,9 +249,11 @@ class EpisodeLabelService {
     }
   }
 
-  /// 上游不少章节没有正式标题，只有 `第06話` / `EP06` / `08` 这类占位符。
+  /// Many upstream episodes have no proper title, only placeholders such as
+  /// localized "Episode 06" labels, `EP06` or `08`.
   ///
-  /// 截图里 `第 8 话 · 08` 就是没过滤掉的纯数字标题，与集数重复。
+  /// The screenshot showed an "Episode 8 - 08" label: the bare-number title was
+  /// not filtered out and duplicated the episode number.
   static bool _isPlaceholder(String title, num number) {
     final compact = title.replaceAll(RegExp(r'\s'), '');
     final digits = number == number.round() ? '${number.toInt()}' : '$number';
@@ -183,7 +264,8 @@ class EpisodeLabelService {
         compact == '第$digits集' ||
         lower == 'ep$digits' ||
         lower == 'ep.$digits' ||
-        // 纯数字标题：`8` / `08` / `008` 都视为与集数重复。
+        // Bare-number titles: `8` / `08` / `008` all count as duplicates of
+        // the episode number.
         (RegExp(r'^\d+$').hasMatch(compact) &&
             (int.tryParse(compact) == number ||
                 compact == padded ||
@@ -202,14 +284,15 @@ class EpisodeLabelService {
 
   void _release() {
     if (_queue.isNotEmpty) {
-      // 直接把名额转交给下一个等待者，不减计数。
+      // Hand the slot directly to the next waiter instead of decrementing the
+      // count.
       _queue.removeAt(0).complete();
       return;
     }
     _running--;
   }
 
-  /// 串行化落盘，避免并发写坏文件。
+  /// Serializes persistence to avoid concurrent writes corrupting the file.
   Future<void> _persist() {
     final existing = _saving;
     if (existing != null) return _saving = existing.then((_) => _write());
@@ -225,9 +308,11 @@ class EpisodeLabelService {
           '${entry.key}': {
             'at': entry.value.at.millisecondsSinceEpoch,
             'labels': entry.value.labels,
+            if (entry.value.episodes case final episodes?)
+              'episodes': [for (final episode in episodes) episode.toJson()],
           },
       };
-      final file = await _cacheFile();
+      final file = await _resolveCacheFile!();
       final temp = File('${file.path}.tmp');
       await temp.writeAsString(jsonEncode(payload), flush: true);
       await temp.rename(file.path);
@@ -249,10 +334,11 @@ class EpisodeLabelService {
     return File('${target.path}/episode_labels.json');
   }
 
-  /// 用放送时刻找当天的单集文案。
+  /// Finds the episode label of the day from the airing time.
   ///
-  /// 上游 airdate 的时区约定并不统一（实测多数按 UTC 日、少量按 JST），
-  /// 这里按「UTC → +9 → +8」依次试探，命中即用。
+  /// Upstream airdates do not follow a consistent time zone convention
+  /// (measured: mostly UTC days, a few JST), so this probes "UTC -> +9 -> +8"
+  /// in order and uses the first hit.
   static String? labelFor(Map<String, String>? labels, DateTime? airTime) {
     if (labels == null || labels.isEmpty || airTime == null) return null;
     final utc = airTime.toUtc();
@@ -265,6 +351,12 @@ class EpisodeLabelService {
     return null;
   }
 
+  static String? resolveLabel(
+    Map<String, String>? labels,
+    DateTime? airTime,
+    String? fallback,
+  ) => labelFor(labels, airTime) ?? fallback;
+
   static String _dateKey(DateTime value) {
     final month = value.month.toString().padLeft(2, '0');
     final day = value.day.toString().padLeft(2, '0');
@@ -273,16 +365,58 @@ class EpisodeLabelService {
 }
 
 class _LabelCache {
-  const _LabelCache(this.at, this.labels);
+  const _LabelCache(this.at, this.labels, [this.episodes]);
 
   final DateTime at;
   final Map<String, String> labels;
+  // Null identifies legacy caches that cannot resolve an episode number.
+  final List<_EpisodeLabel>? episodes;
 }
 
-/// 时间表页面的单集文案状态。
+class _EpisodeLabel {
+  const _EpisodeLabel(this.number, this.airDate, this.label);
+
+  final num number;
+  final DateTime? airDate;
+  final String label;
+
+  Map<String, dynamic> toJson() => {
+    'number': number,
+    'airDate': airDate == null ? '' : EpisodeLabelService._dateKey(airDate!),
+    'label': label,
+  };
+
+  static _EpisodeLabel? fromJson(dynamic raw) {
+    if (raw is! Map) return null;
+    final number = raw['number'];
+    final label = raw['label'];
+    final airDate = raw['airDate'];
+    if (number is! num ||
+        !number.isFinite ||
+        number <= 0 ||
+        label is! String ||
+        label.isEmpty ||
+        airDate is! String) {
+      return null;
+    }
+    final parsed = EpisodeInfo(
+      id: 0,
+      episode: number,
+      type: 0,
+      name: '',
+      nameCn: '',
+      airDate: airDate,
+    ).parsedAirDate();
+    return _EpisodeLabel(number, parsed, label);
+  }
+}
+
+/// Per-episode label state for the schedule page.
 ///
-/// 从页面里抽出来是为了能单测：之前「加载完只 setState、忘了写回返回值」
-/// 这个 bug 一路发到了真机，因为页面级的这段逻辑完全没被覆盖。
+/// Extracted from the page so it can be unit tested: the previous "after
+/// loading, only setState was called and writing back the return value was
+/// forgotten" bug shipped all the way to a real device because this
+/// page-level logic was completely uncovered.
 class EpisodeLabelsStore {
   EpisodeLabelsStore({
     Future<Map<String, String>?> Function(int bgmId)? loader,
@@ -292,15 +426,15 @@ class EpisodeLabelsStore {
 
   final Future<Map<String, String>?> Function(int bgmId) _loader;
 
-  /// 任何一次写入后回调，页面用它触发重建。
+  /// Called after any write; the page uses it to trigger a rebuild.
   final VoidCallback? _onChanged;
 
   Map<int, Map<String, String>?> _labels = const {};
-  final Set<int> _loading = <int>{};
+  final Map<int, Future<void>> _inFlight = {};
 
   Map<int, Map<String, String>?> get labels => _labels;
 
-  /// 已落盘的文案直接并进来，不发请求。
+  /// Merges persisted labels in directly without sending requests.
   void merge(Map<int, Map<String, String>?> cached) {
     final changed = {
       for (final entry in cached.entries)
@@ -311,22 +445,43 @@ class EpisodeLabelsStore {
     _onChanged?.call();
   }
 
-  /// 保留已显示文案，复查时由加载器决定是否联网。
-  Future<void> loadAll(Iterable<int> ids) {
-    final pending = ids.where(_loading.add).toList();
+  /// Keeps already shown labels; on re-check the loader decides whether to go
+  /// online.
+  Future<void> loadAll(Iterable<int> ids) =>
+      _load(ids.toSet().map(_loadOrJoin));
+
+  /// Loads missing labels; existing disk or in-memory labels do not trigger a
+  /// network re-check.
+  Future<void> loadMissing(Iterable<int> ids) => _load(
+    ids
+        .toSet()
+        .where((id) => _inFlight.containsKey(id) || !_labels.containsKey(id))
+        .map(_loadOrJoin),
+  );
+
+  Future<void> _load(Iterable<Future<void>> futures) {
+    final pending = futures.toList();
     if (pending.isEmpty) return Future.value();
-    return Future.wait(
-      pending.map((id) async {
-        try {
-          final labels = await _loader(id);
-          if (labels != null && !mapEquals(_labels[id], labels)) {
-            _labels = {..._labels, id: labels};
-            _onChanged?.call();
-          }
-        } finally {
-          _loading.remove(id);
-        }
-      }),
-    );
+    return Future.wait(pending);
+  }
+
+  Future<void> _loadOrJoin(int id) {
+    final existing = _inFlight[id];
+    if (existing != null) return existing;
+
+    late final Future<void> tracked;
+    tracked = _loadOne(id).whenComplete(() {
+      if (identical(_inFlight[id], tracked)) _inFlight.remove(id);
+    });
+    _inFlight[id] = tracked;
+    return tracked;
+  }
+
+  Future<void> _loadOne(int id) async {
+    final labels = await _loader(id);
+    if (labels != null && !mapEquals(_labels[id], labels)) {
+      _labels = {..._labels, id: labels};
+      _onChanged?.call();
+    }
   }
 }

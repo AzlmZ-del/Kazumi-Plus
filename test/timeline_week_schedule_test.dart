@@ -5,6 +5,22 @@ import 'package:kazumi/modules/bangumi/site_schedule.dart';
 import 'package:kazumi/pages/timeline/timeline_week_schedule.dart';
 
 void main() {
+  test('published lookup preserves exact and adjacent-day matching', () {
+    final monday = DateTime(2026, 11, 23);
+    final exact = SiteSchedule(airTime: monday);
+    final next = SiteSchedule(airTime: DateTime(2026, 11, 24));
+    final previous = SiteSchedule(airTime: DateTime(2026, 11, 22));
+    final entries = {
+      1: {'2026-11-22': previous, '2026-11-23': exact, '2026-11-24': next},
+    };
+    expect(TimelineWeekSchedule.lookup(entries, monday, 1, 0), same(exact));
+    entries[1]!.remove('2026-11-23');
+    expect(TimelineWeekSchedule.lookup(entries, monday, 1, 0), same(next));
+    entries[1]!.remove('2026-11-24');
+    expect(TimelineWeekSchedule.lookup(entries, monday, 1, 0), same(previous));
+    expect(TimelineWeekSchedule.lookup(entries, monday, 2, 0), isNull);
+  });
+
   testWidgets('midnight switches the cache and day lookup to the new week', (
     tester,
   ) async {

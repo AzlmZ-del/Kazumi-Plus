@@ -15,7 +15,7 @@ void main() {
 
       await store.loadAll([646154]);
 
-      // 这条断言就是当初发到真机的 bug：请求发出去了，结果没写回状态。
+      // This assertion is the bug that shipped to a real device: the request went out but the result never reached the state.
       expect(store.labels[646154], isNotNull);
       expect(store.labels[646154]!['2026-11-18'], '第 7 话 · 潜入黑暗斗技场');
       expect(changes, 1);
@@ -34,7 +34,7 @@ void main() {
       stopwatch.stop();
 
       expect(store.labels.keys, containsAll([1, 2, 3, 4]));
-      // 并发而非串行：4 个 20ms 请求应在 60ms 内完成。
+      // Concurrent, not serial: the four 20 ms requests should finish within 60 ms.
       expect(stopwatch.elapsedMilliseconds, lessThan(60));
     });
 
@@ -64,7 +64,7 @@ void main() {
       );
 
       await expectLater(store.loadAll([1]), throwsA(isA<StateError>()));
-      // 异常条目可以重试。
+      // The throwing entry can be retried.
       await store.loadAll([2]);
       expect(store.labels[2], isNotNull);
     });
@@ -80,10 +80,14 @@ void main() {
       );
 
       final first = store.loadAll([1, 1]);
-      await store.loadAll([1]);
+      var secondCompleted = false;
+      final second = store.loadAll([1]).then((_) => secondCompleted = true);
+      await Future<void>.delayed(Duration.zero);
       expect(calls, 1);
+      expect(secondCompleted, isFalse);
       response.complete({'2026-11-18': '第 1 话'});
-      await first;
+      await Future.wait([first, second]);
+      expect(secondCompleted, isTrue);
       await store.loadAll([1]);
       expect(calls, 2);
     });
@@ -103,6 +107,118 @@ void main() {
 
       expect(store.labels[1]!['2026-11-18'], '第 1 话 · 缓存');
       expect(calls, 0);
+    });
+
+    test(
+      'loadMissing skips cached and empty entries, fetching only missing IDs',
+      () async {
+        final calls = <int>[];
+        final store = EpisodeLabelsStore(
+          loader: (id) async {
+            calls.add(id);
+            return {'2026-11-18': '第 $id 话'};
+          },
+        );
+        store.merge({
+          1: {'2026-11-18': '缓存'},
+          2: {},
+        });
+
+        await store.loadMissing([1, 2, 3]);
+
+        expect(calls, [3]);
+        expect(store.labels[1], {'2026-11-18': '缓存'});
+        expect(store.labels[2], isEmpty);
+        expect(store.labels[3], {'2026-11-18': '第 3 话'});
+      },
+    );
+
+    test(
+      'loadMissing joins an indexed refresh even when cached labels exist',
+      () async {
+        var calls = 0;
+        final response = Completer<Map<String, String>?>();
+        final store = EpisodeLabelsStore(
+          loader: (id) {
+            calls++;
+            return response.future;
+          },
+        );
+        store.merge({
+          1: {'2026-11-18': '旧标题'},
+        });
+
+        final first = store.loadAll([1]);
+        var secondCompleted = false;
+        final second = store
+            .loadMissing([1])
+            .then((_) => secondCompleted = true);
+        await Future<void>.delayed(Duration.zero);
+
+        expect(calls, 1);
+        expect(secondCompleted, isFalse);
+        response.complete({'2026-11-18': '新标题'});
+        await Future.wait([first, second]);
+
+        expect(secondCompleted, isTrue);
+        expect(store.labels[1], {'2026-11-18': '新标题'});
+      },
+    );
+
+    test(
+      'loadMissing waits for an in-flight refresh despite cached labels',
+      () async {
+        final response = Completer<Map<String, String>?>();
+        final store = EpisodeLabelsStore(loader: (_) => response.future);
+        store.merge({
+          1: {'2026-11-18': '旧标题'},
+        });
+        final refreshing = store.loadAll([1]);
+        var joined = false;
+        final waiter = store.loadMissing([1]).then((_) => joined = true);
+        await Future<void>.delayed(Duration.zero);
+
+        expect(joined, isFalse);
+        response.complete({'2026-11-18': '新标题'});
+        await Future.wait([refreshing, waiter]);
+
+        expect(joined, isTrue);
+        expect(store.labels[1], {'2026-11-18': '新标题'});
+      },
+    );
+
+    test(
+      'loadMissing does not retry cached successful empty results',
+      () async {
+        var calls = 0;
+        final store = EpisodeLabelsStore(
+          loader: (id) async {
+            calls++;
+            return <String, String>{};
+          },
+        );
+        store.merge({1: {}});
+
+        await store.loadMissing([1]);
+        expect(calls, 0);
+        expect(store.labels[1], isEmpty);
+      },
+    );
+
+    test('failed same-ID request can be retried', () async {
+      var calls = 0;
+      final store = EpisodeLabelsStore(
+        loader: (id) async {
+          if (calls++ == 0) throw StateError('offline');
+          return {'2026-11-18': '恢复后的标题'};
+        },
+      );
+
+      await expectLater(store.loadMissing([1]), throwsA(isA<StateError>()));
+      await store.loadMissing([1]);
+
+      expect(calls, 2);
+      expect(store.labels[1], {'2026-11-18': '恢复后的标题'});
     });
   });
 

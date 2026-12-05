@@ -3,30 +3,34 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart' show compute;
 import 'package:dio/dio.dart';
-import 'package:kazumi/request/config/api_endpoints.dart';
 import 'package:kazumi/request/core/dio_factory.dart';
 import 'package:kazumi/services/logging/logger.dart';
 import 'package:kazumi/services/network/rules_mirror.dart';
 import 'package:path_provider/path_provider.dart';
 
-/// Bangumi 条目 ID → AniList 番剧 ID 的离线映射。
+/// Offline mapping from Bangumi subject ID to AniList anime ID.
 ///
-/// 取自 BangumiExtLinker 的 anime_map.csv，精简成两列后缓存到应用私有目录。
+/// Taken from BangumiExtLinker's anime_map.csv, slimmed to two columns and
+/// cached in the app's private directory.
 class BgmAniListMap {
   BgmAniListMap._();
 
-  /// 直连档用它：无代理环境实测比 raw.githubusercontent.com 更通。
+  /// Used by the direct-connection tier: measured to connect better than
+  /// raw.githubusercontent.com without a proxy.
   static const String _csvUrlPages =
       'https://rhilip.github.io/BangumiExtLinker/data/anime_map.csv';
 
-  /// 镜像档用它：前缀式镜像只认 GitHub 域名，拼 github.io 会 404。
+  /// Used by the mirror tier: prefix mirrors only accept GitHub domains;
+  /// appending github.io returns 404.
   static const String _csvUrlRaw =
       'https://raw.githubusercontent.com/rhilip/BangumiExtLinker/'
       'master/data/anime_map.csv';
 
-  /// 前缀式镜像直接拼 GitHub raw，其余档位（含 gitcode）退回 Pages。
+  /// Prefix mirrors append GitHub raw directly; all other tiers (including
+  /// gitcode) fall back to Pages.
   ///
-  /// 不逐个列举枚举成员：镜像档还会增加，穷举式 switch 每加一档就要改这里。
+  /// Do not list the enum members one by one: mirror tiers keep being added,
+  /// and an exhaustive switch would need editing here for every new tier.
   static String get _csvUrl {
     final prefix = RulesMirror.current.prefixOrNull;
     return prefix == null ? _csvUrlPages : '$prefix$_csvUrlRaw';
@@ -37,19 +41,20 @@ class BgmAniListMap {
   static DateTime? _lastFetch;
   static String? _etag;
 
-  /// 上次拉取用的档位，切档后要重拉。
+  /// Tier used by the last fetch; switching tiers requires a refetch.
   static String? _lastFetchedSource;
 
-  static bool _refreshInFlight = false;
+  static Future<void>? _refreshFuture;
 
-  /// 只读本地缓存，不联网；刷新由 [refreshInBackground] 负责。
+  /// Reads the local cache only, with no network access; refreshing is left to
+  /// [refreshInBackground].
   static Future<Map<String, int>> ensureLoaded() {
     final cached = _cache;
     if (cached != null) return Future.value(cached);
     return _loading ??= _load();
   }
 
-  /// 上次拉取是否在 0 点之前（今天还没刷过）。
+  /// Whether the last fetch predates midnight (not refreshed today yet).
   static bool _stale() {
     final last = _lastFetch;
     if (last == null) return true;
@@ -84,19 +89,24 @@ class BgmAniListMap {
     return _cache ?? const {};
   }
 
-  /// 后台静默刷新：0 点后首次启动或切换了加速档位时触发。
-  ///
-  /// 成功覆盖缓存，失败静默忽略。调用方用 unawaited，不要 await。
-  static Future<void> refreshInBackground() async {
-    if (_refreshInFlight) return;
+  /// Return a shared refresh future so missing mappings can await startup refresh.
+  static Future<void> refreshInBackground() {
+    final existing = _refreshFuture;
+    if (existing != null) return existing;
     final sourceChanged =
         _lastFetchedSource != null &&
         _lastFetchedSource != RulesMirror.current.name;
-    if (!_stale() && !sourceChanged) return;
-    _refreshInFlight = true;
+    if (!_stale() && !sourceChanged) return Future.value();
+    return _refreshFuture = _refresh().whenComplete(() {
+      _refreshFuture = null;
+    });
+  }
+
+  static Future<void> _refresh() async {
     try {
       var response = await _fetchCsv();
-      // 304 配空缓存会永久锁死，丢弃 ETag 强制重拉。
+      // A 304 paired with an empty cache would be stuck forever; drop the ETag
+      // and force a refetch.
       if (response.statusCode == 304 && (_cache == null || _cache!.isEmpty)) {
         KazumiLogger().w(
           'BgmAniListMap: 304 but cache is empty, refetching without etag',
@@ -117,7 +127,7 @@ class BgmAniListMap {
       final slim = await compute(_slimCsv, raw);
       final newEtag = response.headers.value(HttpHeaders.etagHeader);
       final cacheFile = await _cacheFile();
-      // 原子写，避免进程被杀时留下半截 JSON。
+      // Atomic write so a killed process cannot leave a truncated JSON file.
       final temp = File('${cacheFile.path}.tmp');
       await temp.writeAsString('${newEtag ?? ''}\n$slim', flush: true);
       await temp.rename(cacheFile.path);
@@ -135,8 +145,6 @@ class BgmAniListMap {
         error: error,
         stackTrace: stackTrace,
       );
-    } finally {
-      _refreshInFlight = false;
     }
   }
 
@@ -159,7 +167,8 @@ class BgmAniListMap {
     } catch (_) {}
   }
 
-  /// 带 If-None-Match 条件请求；内容未变时返回 304 空体。
+  /// Conditional request with If-None-Match; returns an empty 304 body when the
+  /// content is unchanged.
   static Future<Response<String>> _fetchCsv() async {
     return DioFactory.pluginDio.get<String>(
       _csvUrl,
@@ -177,7 +186,8 @@ class BgmAniListMap {
 
   static Future<File> _cacheFile() async {
     final dir = await getApplicationSupportDirectory();
-    // writeAsString 不建父目录，首次落盘会 PathNotFoundException。
+    // writeAsString does not create parent directories; the first write would
+    // throw PathNotFoundException.
     final target = Directory('${dir.path}/anime_schedule');
     if (!target.existsSync()) {
       await target.create(recursive: true);
@@ -196,7 +206,7 @@ class BgmAniListMap {
     return result;
   }
 
-  /// 在 isolate 中执行；引号内的逗号由状态机处理。
+  /// Runs in an isolate; commas inside quotes are handled by the state machine.
   static String _slimCsv(String csv) {
     final result = <String, int>{};
     final rows = _splitCsvRows(csv);
@@ -217,7 +227,8 @@ class BgmAniListMap {
     return jsonEncode(result);
   }
 
-  /// 按RFC 4180 拆 CSV 行：引号内的逗号不算分隔符，"" 转义为 "。
+  /// Splits CSV rows per RFC 4180: commas inside quotes are not separators, and
+  /// "" escapes to ".
   static List<List<String>> _splitCsvRows(String csv) {
     final rows = <List<String>>[];
     final field = StringBuffer();
@@ -246,7 +257,8 @@ class BgmAniListMap {
         row.add(field.toString());
         rows.add(row);
         field.clear();
-        // 不能用 row.clear()：rows 里是同一个 List 引用，会清空历史行。
+        // Cannot use row.clear(): rows holds the same List reference, which
+        // would wipe the earlier rows.
         row = <String>[];
       } else {
         field.write(c);
@@ -259,6 +271,7 @@ class BgmAniListMap {
     return rows;
   }
 
-  /// 查 bgmId 对应的 AniList ID，无映射或未加载返回 null。
+  /// Looks up the AniList ID for bgmId; returns null when unmapped or not
+  /// loaded.
   static int? lookup(int bgmId) => _cache?['$bgmId'];
 }

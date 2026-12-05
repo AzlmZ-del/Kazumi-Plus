@@ -11,10 +11,12 @@ import 'package:kazumi/services/logging/logger.dart';
 import 'package:kazumi/services/network/rules_mirror.dart';
 import 'package:path_provider/path_provider.dart';
 
-/// 从 bangumi-data 取「每日放送时刻 + 平台」。
+/// Builds "daily airing time + platform" from bangumi-data.
 ///
-/// 上游是全量数据集（8 MB），这里在 isolate 里瘦身成只含最近一年在放送条目
-/// 的精简结构落盘，之后按周在本地展开循环规则，不再联网。
+/// The upstream dataset is a full dump (8 MB); it is slimmed here in an isolate
+/// into a compact structure covering only entries that aired within the last
+/// year, then persisted. Weekly recurrence rules are expanded locally
+/// afterwards, with no further network access.
 class BangumiDataService {
   BangumiDataService._();
 
@@ -22,21 +24,24 @@ class BangumiDataService {
 
   static const String _dataPath = 'dist/data.json';
 
-  /// 瘦身窗口：往前保留一年（历史季仍可回看），往后留半年（已定档的下一季）。
+  /// Slim window: keep one year back (past seasons stay viewable) and half a
+  /// year ahead (the next season already scheduled).
   static const int _keepPastDays = 400;
   static const int _keepFutureDays = 400;
 
-  /// 缓存有效期：bangumi-data 每天由 CI 更新一次，半天足够新。
+  /// Cache lifetime: bangumi-data is rebuilt by CI once a day, so half a day is
+  /// fresh enough.
   static const Duration _cacheTtl = Duration(hours: 12);
 
   static String get _dataUrlDirect =>
       'https://raw.githubusercontent.com/bangumi-data/bangumi-data/master/'
       '$_dataPath';
 
-  /// 按规则加速档位改写数据源地址。
+  /// Rewrites the data source URL according to the rules acceleration tier.
   ///
-  /// [RulesMirror.map] 只认内置规则仓库，这里用它的前缀/路径式改写能力，
-  /// 拿不到就退回 GitHub raw。
+  /// [RulesMirror.map] only accepts built-in rule repositories; this uses its
+  /// prefix/path-style rewrite capability and falls back to GitHub raw when
+  /// unavailable.
   static String get _dataUrl {
     final mirror = RulesMirror.current;
     final mapped = mirror.map(_dataUrlDirect);
@@ -48,21 +53,24 @@ class BangumiDataService {
 
   BangumiDataSnapshot? _snapshot;
   Future<BangumiDataSnapshot?>? _loading;
-  bool _refreshing = false;
+  Future<void>? _refreshFuture;
 
-  /// 每次快照更新后自增，页面据此重建。
+  /// Incremented on every snapshot update; the page rebuilds from it.
   final ValueNotifier<int> revision = ValueNotifier<int>(0);
 
   DateTime? get fetchedAt => _snapshot?.fetchedAt;
 
-  /// 直接注入快照，供测试与离线校验使用。
+  BangumiDataSnapshot? get snapshot => _snapshot;
+
+  /// Injects a snapshot directly, for tests and offline verification.
   @visibleForTesting
   void debugLoadSnapshot(BangumiDataSnapshot snapshot) {
     _snapshot = snapshot;
     revision.value++;
   }
 
-  /// 只读本地缓存；没有缓存时返回 null 且不联网。
+  /// Reads the local cache only; returns null without going online when there
+  /// is no cache.
   Future<BangumiDataSnapshot?> ensureLoaded() {
     final cached = _snapshot;
     if (cached != null) return Future.value(cached);
@@ -100,20 +108,28 @@ class BangumiDataService {
     return DateTime.now().difference(at) > _cacheTtl;
   }
 
-  /// 后台刷新：缓存过期或首次启动时拉取上游。
+  /// Background refresh: fetch upstream when the cache is stale or on first
+  /// launch.
   ///
-  /// 失败静默保留旧数据，调用方用 unawaited，不要 await。
-  Future<void> refreshInBackground({bool force = false}) async {
-    if (_refreshing) return;
-    if (!force && !_stale) return;
-    _refreshing = true;
+  /// Reuse an ongoing refresh; await only when no local snapshot is available.
+  Future<void> refreshInBackground({bool force = false}) {
+    final existing = _refreshFuture;
+    if (existing != null) return existing;
+    if (!force && !_stale) return Future.value();
+    return _refreshFuture = _refresh().whenComplete(() {
+      _refreshFuture = null;
+    });
+  }
+
+  Future<void> _refresh() async {
     try {
       final response = await DioFactory.pluginDio.get<String>(
         _dataUrl,
         options: Options(
           responseType: ResponseType.plain,
           receiveTimeout: const Duration(seconds: 60),
-          // 上游 CI 每天重建，拿不到 304 也无所谓，这里只按时间判断新旧。
+          // Upstream CI rebuilds daily, so a missing 304 does not matter;
+          // freshness is judged by time only.
           headers: {HttpHeaders.acceptEncodingHeader: 'gzip'},
         ),
       );
@@ -130,7 +146,7 @@ class BangumiDataService {
         return;
       }
       final file = await _cacheFile();
-      // 原子写：进程被杀时不留半截缓存。
+      // Atomic write: a killed process leaves no truncated cache.
       final temp = File('${file.path}.tmp');
       await temp.writeAsString(slim, flush: true);
       await temp.rename(file.path);
@@ -145,14 +161,13 @@ class BangumiDataService {
         error: error,
         stackTrace: stackTrace,
       );
-    } finally {
-      _refreshing = false;
     }
   }
 
   static Future<File> _cacheFile() async {
     final dir = await getApplicationSupportDirectory();
-    // writeAsString 不建父目录，首次落盘会 PathNotFoundException。
+    // writeAsString does not create parent directories; the first write would
+    // throw PathNotFoundException.
     final target = Directory('${dir.path}/anime_schedule');
     if (!target.existsSync()) {
       await target.create(recursive: true);
@@ -160,20 +175,27 @@ class BangumiDataService {
     return File('${target.path}/bangumi_data.json');
   }
 
-  /// 展开某一周的放送事件。
+  /// Expands the airing events of one week.
   ///
-  /// 返回 `bgmId -> 本地日期键(YYYY-MM-DD) -> 当日平台与时刻`。
-  /// [monday] 取本地时区当天 00:00，覆盖周一到周日。
-  Map<int, Map<String, SiteSchedule>> buildWeek(DateTime monday) {
-    final snapshot = _snapshot;
+  /// Returns `bgmId -> local date key (YYYY-MM-DD) -> platforms and times of
+  /// that day`.
+  /// [monday] is 00:00 of that day in the local time zone, covering Monday
+  /// through Sunday.
+  Map<int, Map<String, SiteSchedule>> buildWeek(
+    DateTime monday, {
+    BangumiDataSnapshot? fromSnapshot,
+  }) {
+    final snapshot = fromSnapshot ?? _snapshot;
     if (snapshot == null) return const {};
     final start = DateTime(monday.year, monday.month, monday.day);
-    // 多展开一天：周日深夜的平台档期可能落在下周一凌晨。
+    // Expand one extra day: a platform slot late on Sunday may land in the
+    // small hours of Monday.
     final end = DateTime(start.year, start.month, start.day + 8);
 
     final result = <int, Map<String, SiteSchedule>>{};
     for (final item in snapshot.items) {
-      // 已完结的条目即使循环规则还在也会被展开，先按区间挡掉。
+      // Finished entries would still expand while their recurrence rule
+      // remains; filter them out by range first.
       final finish = item.end;
       if (finish != null && finish.isBefore(start)) continue;
       final first = item.begin;
@@ -196,7 +218,7 @@ class BangumiDataService {
         ...expandRrule(item.broadcastRule!, start, end),
     ];
 
-    // 平台事件按本地日期分桶。
+    // Bucket platform events by local date.
     final platforms = <String, List<_PlatformEvent>>{};
     for (final site in item.sites) {
       final rule = site.rule;
@@ -228,7 +250,8 @@ class BangumiDataService {
       );
       final today = platforms[key] ?? const <_PlatformEvent>[];
 
-      // 放送日锚点：条目级规则落在这一本地日期的那一次。
+      // Airing-day anchor: the occurrence of the item-level rule that falls on
+      // this local date.
       DateTime? anchor;
       for (final at in broadcast) {
         final local = at.toLocal();
@@ -238,7 +261,8 @@ class BangumiDataService {
         }
       }
 
-      // 「次日」后缀：平台时刻落在放送日之后的那一天，且不超过 24 小时。
+      // "Next day" suffix: the platform time falls on the day after the airing
+      // day and within 24 hours.
       final following = <_PlatformEvent>[];
       if (anchor != null) {
         for (final event in platforms[nextKey] ?? const <_PlatformEvent>[]) {
@@ -291,9 +315,11 @@ class _PlatformEvent {
   final List<String> regions;
 }
 
-/// 展开 ISO 8601 循环规则，只支持 bangumi-data 实际出现的 `R/<时刻>/P<n>D`。
+/// Expands ISO 8601 recurrence rules; only `R/<time>/P<n>D`, as it actually
+/// appears in bangumi-data, is supported.
 ///
-/// 超出支持范围一律返回空列表：宁可少显示档期，也不猜一个错误时刻。
+/// Anything outside that scope returns an empty list: better to show fewer
+/// schedule entries than to guess a wrong time.
 List<DateTime> expandRrule(String rule, DateTime from, DateTime to) {
   if (!rule.startsWith('R/')) return const [];
   final parts = rule.split('/');
@@ -317,7 +343,8 @@ List<DateTime> expandRrule(String rule, DateTime from, DateTime to) {
     cursor = cursor.add(step * periods);
   }
   final result = <DateTime>[];
-  // 上限兜底：正常一周最多 8 次，防止异常规则把循环拖死。
+  // Upper bound as a fallback: a normal week has at most 8 occurrences; keeps
+  // abnormal rules from looping forever.
   while (!cursor.isAfter(endUtc) && result.length < 32) {
     result.add(cursor);
     cursor = cursor.add(step);
@@ -325,7 +352,7 @@ List<DateTime> expandRrule(String rule, DateTime from, DateTime to) {
   return result;
 }
 
-/// 在 isolate 中把全量 data.json 瘦身成时间表快照。
+/// Slims the full data.json down to a schedule snapshot in an isolate.
 @visibleForTesting
 String? pruneBangumiData(String raw) => _pruneBangumiData(raw);
 
@@ -399,7 +426,8 @@ BangumiDataItem? _pruneItem(
     if (key is! String || id is! String) continue;
     if (key == 'bangumi') bgmId = int.tryParse(id);
     final meta = sites[key];
-    // 只保留放送平台：资料站和资源站进不了时间表。
+    // Only keep airing platforms: info sites and resource sites never make it
+    // into the schedule.
     if (meta == null || !meta.isOnAir) continue;
     final rule = site['broadcast'];
     kept.add(
@@ -414,7 +442,8 @@ BangumiDataItem? _pruneItem(
 
   final begin = parseUtcIso(raw['begin']);
   final end = parseUtcIso(raw['end']);
-  // 无首播日的条目无法判断是否在放送窗口内，直接按区间外处理。
+  // An entry without a first air date cannot be judged against the airing
+  // window; treat it as out of range.
   if (begin == null && end == null) return null;
   if (end != null && end.isBefore(keepFrom)) return null;
   if (begin != null && begin.isAfter(keepTo)) return null;
