@@ -222,9 +222,11 @@ class SettingsSliderTile extends StatelessWidget {
     required this.title,
     required this.value,
     required this.valueLabel,
+    this.valueLabelWidthReference,
     required this.min,
     required this.max,
     required this.onChanged,
+    this.onChangeEnd,
     this.divisions,
     this.leading,
     this.description,
@@ -234,16 +236,37 @@ class SettingsSliderTile extends StatelessWidget {
   final IconData? leading;
   final Widget? description;
   final String valueLabel;
+  final String? valueLabelWidthReference;
   final double value;
   final double min;
   final double max;
   final int? divisions;
   final ValueChanged<double> onChanged;
+  final ValueChanged<double>? onChangeEnd;
 
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
+    final labelStyle = textTheme.labelMedium?.copyWith(
+      color: colorScheme.onSecondaryContainer,
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
+    double? labelWidth;
+    final reference = valueLabelWidthReference;
+    if (reference != null) {
+      final painter = TextPainter(
+        text: TextSpan(
+          text: reference,
+          style: DefaultTextStyle.of(context).style.merge(labelStyle),
+        ),
+        textDirection: Directionality.of(context),
+        textScaler: MediaQuery.textScalerOf(context),
+        locale: Localizations.maybeLocaleOf(context),
+      )..layout();
+      labelWidth = painter.width.ceilToDouble();
+      painter.dispose();
+    }
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
@@ -267,11 +290,12 @@ class SettingsSliderTile extends StatelessWidget {
                   color: colorScheme.secondaryContainer,
                   borderRadius: BorderRadius.circular(8),
                 ),
-                child: Text(
-                  valueLabel,
-                  style: textTheme.labelMedium?.copyWith(
-                    color: colorScheme.onSecondaryContainer,
-                    fontFeatures: const [FontFeature.tabularFigures()],
+                child: SizedBox(
+                  width: labelWidth,
+                  child: Text(
+                    valueLabel,
+                    textAlign: labelWidth == null ? null : TextAlign.center,
+                    style: labelStyle,
                   ),
                 ),
               ),
@@ -286,6 +310,7 @@ class SettingsSliderTile extends StatelessWidget {
             showValueIndicator: ShowValueIndicator.never,
             padding: EdgeInsets.zero,
             onChanged: onChanged,
+            onChangeEnd: onChangeEnd,
           ),
         ],
       ),

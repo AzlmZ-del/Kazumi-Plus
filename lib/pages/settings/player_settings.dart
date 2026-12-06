@@ -242,6 +242,34 @@ class _PlayerSettingsPageState extends State<PlayerSettingsPage> {
     });
   }
 
+  Widget _buildDeferredSlider({
+    required IconData leading,
+    required Widget title,
+    Widget? description,
+    required double value,
+    required double min,
+    required double max,
+    required int divisions,
+    required String Function(double) formatLabel,
+    required ValueChanged<double> onChanged,
+  }) {
+    var draft = value;
+    return StatefulBuilder(
+      builder: (context, setLocalState) => SettingsSliderTile(
+        leading: leading,
+        title: title,
+        description: description,
+        value: draft,
+        min: min,
+        max: max,
+        divisions: divisions,
+        valueLabel: formatLabel(draft),
+        onChanged: (value) => setLocalState(() => draft = value),
+        onChangeEnd: onChanged,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return SettingsDetailScaffold(
@@ -468,18 +496,19 @@ class _PlayerSettingsPageState extends State<PlayerSettingsPage> {
           SettingsSection(
             title: Text('播放参数'),
             tiles: [
-              SettingsSliderTile(
+              _buildDeferredSlider(
                 leading: Icons.speed_rounded,
                 title: Text('默认倍速'),
                 value: defaultPlaySpeed,
                 min: 0.25,
                 max: 3,
                 divisions: 11,
-                valueLabel: '${defaultPlaySpeed}x',
+                formatLabel: (value) =>
+                    '${double.parse(value.toStringAsFixed(2))}x',
                 onChanged: (value) => updateDefaultPlaySpeed(
                     double.parse(value.toStringAsFixed(2))),
               ),
-              SettingsSliderTile(
+              _buildDeferredSlider(
                 leading: Icons.fast_forward_rounded,
                 title: Text('长按倍速'),
                 description: Text('长按屏幕或按住方向键时的倍速'),
@@ -487,11 +516,12 @@ class _PlayerSettingsPageState extends State<PlayerSettingsPage> {
                 min: 1.25,
                 max: 3,
                 divisions: 7,
-                valueLabel: '${defaultShortcutForwardPlaySpeed}x',
+                formatLabel: (value) =>
+                    '${double.parse(value.toStringAsFixed(2))}x',
                 onChanged: (value) => updateDefaultShortcutForwardPlaySpeed(
                     double.parse(value.toStringAsFixed(2))),
               ),
-              SettingsSliderTile(
+              _buildDeferredSlider(
                 leading: Icons.swap_horiz_rounded,
                 title: Text('方向键跳转'),
                 description: Text('左右方向键的快进/快退秒数'),
@@ -499,7 +529,7 @@ class _PlayerSettingsPageState extends State<PlayerSettingsPage> {
                 min: 0,
                 max: 15,
                 divisions: 15,
-                valueLabel: '$playerArrowKeySkipTime 秒',
+                formatLabel: (value) => '${value.round()} 秒',
                 onChanged: (value) {
                   final newArrowKeySkipTime = value.toInt();
                   if (newArrowKeySkipTime == playerArrowKeySkipTime) {
@@ -521,7 +551,7 @@ class _PlayerSettingsPageState extends State<PlayerSettingsPage> {
                 description: Text('顶栏跳过按钮的秒数'),
                 value: Text('$playerButtonSkipTime 秒'),
               ),
-              SettingsSliderTile(
+              _buildDeferredSlider(
                 leading: Icons.timer_rounded,
                 title: Text('控制栏消失时间'),
                 description: Text('播放控制器自动隐藏前的停留时长'),
@@ -529,8 +559,7 @@ class _PlayerSettingsPageState extends State<PlayerSettingsPage> {
                 min: _minPlayerControllerLayerDisappearSeconds,
                 max: _maxPlayerControllerLayerDisappearSeconds,
                 divisions: _playerControllerLayerDisappearDivisions,
-                valueLabel: formatPlayerControllerLayerDisappearSeconds(
-                    playerControllerLayerDisappearSeconds),
+                formatLabel: formatPlayerControllerLayerDisappearSeconds,
                 onChanged: updatePlayerControllerLayerDisappearSeconds,
               ),
               SettingsDropdownTile<PlayerAspectRatio>(

@@ -16,10 +16,11 @@ import 'package:kazumi/services/sync/bangumi_sync_service.dart';
 import 'package:kazumi/services/sync/bangumi_web_session.dart';
 import 'package:kazumi/services/sync/webdav.dart';
 
-/// 同步设置里的「网页登录」卡片。
+/// The "Web login" card in sync settings.
 ///
-/// Bangumi 的 OpenAPI 没有删除收藏的接口，只有网页端能删。这里用账号密码
-/// 走一次网页登录拿到 `chii_auth`，之后删除收藏才走得了远端。
+/// Bangumi's OpenAPI has no endpoint for deleting collections; only the web
+/// page can. So we log in via the web page with the email and password to
+/// obtain `chii_auth`, which deletions then need to reach the remote side.
 class BangumiWebLoginCard extends StatefulWidget {
   const BangumiWebLoginCard({super.key});
 
@@ -40,35 +41,42 @@ class _BangumiWebLoginCardState extends State<BangumiWebLoginCard> {
   bool _checking = false;
   bool _loggedIn = false;
 
-  /// cookie 还在本地、但服务端判定已失效。此时副标题给「Cookie 失效，请重新登录」，
-  /// 与「从没登录过」区分开——后者是「登录后删除收藏可同步到 Bangumi」。
+  /// The cookie is still stored locally but the server deems it invalid. The
+  /// subtitle then reads "Cookie expired, please log in again", distinct from
+  /// "never logged in", which reads "log in to sync deletions to Bangumi".
   bool _expired = false;
 
-  /// 校验请求本身出错（断网 / 超时）。这时**不能**断言 cookie 失效，
-  /// 否则用户会以为要重新登录，白填一次验证码。
+  /// The validation request itself failed (offline / timeout). We must **not**
+  /// conclude the cookie is invalid then, or the user would assume a re-login is
+  /// needed and fill in a captcha for nothing.
   bool _checkFailed = false;
   String? _error;
 
-  /// Bangumi 昵称。网页登录只拿得到 UID，昵称要拿 Access Token 打一次
-  /// `/v0/me`；拿不到就退回 UID，不影响登录本身。
+  /// Bangumi nickname. Web login only yields the UID, so the nickname requires
+  /// one `/v0/me` call with the Access Token; if unavailable, fall back to the
+  /// UID, which does not affect login itself.
   String _nickname = '';
 
-  /// 检测登录状态的间隔（小时），1~24，默认 6。
-  late int _intervalHours;
+  /// Keep drag updates local to the interval control.
+  final _intervalHours = ValueNotifier<double>(6);
 
-  /// 卡片展开态，仅用于驱动右侧箭头。null 时退回 `initiallyExpanded`。
+  /// Card expanded state, used only to drive the trailing chevron. When null,
+  /// fall back to `initiallyExpanded`.
   bool? _expanded;
 
-  /// 面板展开/收起的真控制器：登录并保存成功后的自动收起必须走
-  /// `collapse()`，只改 `_expanded` 布尔只会转箭头、面板纹丝不动
-  /// （`ExpansionTile` 的展开动画由控制器驱动）。
+  /// The real controller for expanding/collapsing the panel: the auto-collapse
+  /// after a successful login-and-save must go through `collapse()`; flipping
+  /// only the `_expanded` boolean merely turns the chevron and leaves the panel
+  /// untouched (the `ExpansionTile` expand animation is driven by the
+  /// controller).
   final ExpansibleController _tileController = ExpansibleController();
 
   @override
   void initState() {
     super.initState();
     _loadFromStorage();
-    // 恢复本地备份会整份换掉账号信息，界面要按新 cookie 重读。
+    // Restoring a local backup replaces the whole account info, so the UI must
+    // re-read it from the new cookie.
     _settingsReloaded = GStorage.settingsReloaded.listen((_) {
       if (!mounted) return;
       setState(_loadFromStorage);
@@ -80,20 +88,25 @@ class _BangumiWebLoginCardState extends State<BangumiWebLoginCard> {
 
   void _notifyCredentialsChanged() => BangumiSyncService().webCredentialsChanged();
 
-  /// 按存储里的账号信息刷新本卡状态；首帧与「恢复备份后」共用同一条路径。
+  /// Refresh this card's state from the stored account info; the first frame
+  /// and "after restoring a backup" share the same path.
   void _loadFromStorage() {
-    // 「登录并保存」会把账号密码记下来，下次进来直接回填，不用再敲一遍。
+    // "Login and save" records the email and password, so they are prefilled
+    // next time instead of being typed again.
     _emailController.text = _session.savedEmail;
     _passwordController.text = _session.savedPassword;
-    _intervalHours = GStorage.getSetting(
+    _intervalHours.value = GStorage.getSetting(
       SettingsKeys.bangumiWebValidateIntervalHours,
-    ).clamp(1, 24);
+    ).clamp(1, 24).toDouble();
     if (_session.hasStoredCookie) {
-      // 昵称先同步读本地缓存，首帧就是「昵称 · UID」，不会先闪一下「已登录」。
-      // 真正的更新在下面 `_loadNickname()` 里做，界面不会跳。
+      // Read the nickname from the local cache synchronously so the first frame
+      // already shows "nickname · UID" without flashing "logged in" first.
+      // The real update happens in `_loadNickname()` below, so the UI does not
+      // jump.
       _nickname = _session.savedNickname;
-      // 缓存窗口内直接用上次结论，省掉进页面那次 /subject/1 请求；
-      // 没有缓存（从没校验过 / 已过期）才真去查。
+      // Within the cache window, reuse the previous result to skip the
+      // /subject/1 request on page entry; only query for real when there is no
+      // cache (never validated / already expired).
       final cached = _session.cachedValidation;
       if (cached != null) {
         _loggedIn = cached;
@@ -101,32 +114,38 @@ class _BangumiWebLoginCardState extends State<BangumiWebLoginCard> {
         if (cached) {
           _loadNickname();
         } else {
-          // 缓存里记着已失效（可能是启动预热查出来的）：过期 cookie 一样要清掉，
-          // 免得升级前留下的旧 cookie 一直躺在设置箱里。
+          // The cache records it as invalid (possibly found by the startup
+          // warm-up): an expired cookie must be cleared as well, so old cookies
+          // left over from before an upgrade do not linger in the settings box.
           _clearExpiredCookie();
         }
       } else {
         _validate();
       }
     } else {
-      // 恢复到的备份里没有网页登录：把上一份登录痕迹清干净，别继续显示旧账号。
+      // The restored backup has no web login: wipe the previous login traces so
+      // the old account is not shown any more.
       _loggedIn = false;
       _expired = false;
       _nickname = '';
     }
-    // 验证码不在这里预取：卡片默认收起，`_ensureCaptcha` 会自己判定
-    // 「折叠就不请求」，等用户真的展开（`onExpansionChanged`）时再拉。
+    // The captcha is not prefetched here: the card is collapsed by default and
+    // `_ensureCaptcha` decides "no request while collapsed", fetching only when
+    // the user actually expands it (`onExpansionChanged`).
   }
 
-  /// 验证码按需加载：没有图、没在加载、且不在登录中时才发请求。
+  /// Load the captcha on demand: request only when there is no image, nothing is
+  /// loading, and no login is in progress.
   ///
-  /// 验证码与登录必须共用同一条 cookie 会话（见 `fetchCaptcha` 的注释），
-  /// 所以不能提前缓存一张反复用，每次展开都重新抓。
+  /// The captcha and the login must share the same cookie session (see the
+  /// comment on `fetchCaptcha`), so an image cannot be cached in advance and
+  /// reused; fetch a fresh one on every expand.
   void _ensureCaptcha() {
     if (!mounted) return;
     if (_captcha != null || _loadingCaptcha || _loggingIn || _checking) return;
     if (_loggedIn) return;
-    // 折叠状态下表单根本看不见，别白花两条请求。
+    // The form is entirely invisible while collapsed, so do not waste two
+    // requests.
     if (!_isExpanded) return;
     _refreshCaptcha();
   }
@@ -135,18 +154,22 @@ class _BangumiWebLoginCardState extends State<BangumiWebLoginCard> {
   void dispose() {
     _settingsReloaded?.cancel();
     _tileController.dispose();
+    _intervalHours.dispose();
     _emailController.dispose();
     _passwordController.dispose();
     _captchaController.dispose();
     super.dispose();
   }
 
-  /// 清掉已失效的本地 cookie，并在后台把云端备份里的过期数据一起抹掉。
+  /// Clear the invalid local cookie and also wipe the stale data from the cloud
+  /// backup in the background.
   ///
-  /// 与「退出登录」的区别：只清登录态，记住的账号密码与检测间隔都留着，
-  /// 用户重新登录时输入框还是回填好的（2026-10-28 用户要求）。
+  /// Difference from "Log out": only the login state is cleared; the remembered
+  /// email, password and validation interval all stay, so the inputs are still
+  /// prefilled when the user logs in again (2026-10-28 user request).
   ///
-  /// 云端同步走 fire-and-forget，不等它——界面该立刻切回登录表单。
+  /// The cloud sync is fire-and-forget and not awaited — the UI should switch
+  /// back to the login form immediately.
   Future<void> _clearExpiredCookie() async {
     await _session.clearInvalidCookie();
     _notifyCredentialsChanged();
@@ -162,12 +185,15 @@ class _BangumiWebLoginCardState extends State<BangumiWebLoginCard> {
     try {
       final ok = await _session.validate();
       KazumiLogger().i('BangumiWebUI: session validate -> $ok');
-      // cookie 还在但校验失败 = 过期；从没登录过的情况根本不会走到这里。
-      // 必须在清理前取，清完 hasStoredCookie 就是 false 了。
+      // The cookie is still present but validation failed = expired; the
+      // never-logged-in case never gets here.
+      // It must be read before clearing: `hasStoredCookie` is false afterwards.
       final expired = !ok && _session.hasStoredCookie;
       if (expired) {
-        // 过期 cookie 留着没用，还会让下次进页面先闪一下「已登录」再退回表单。
-        // 清完顺手在后台同步云端备份，把过期数据一起抹掉。
+        // An expired cookie is useless and would flash "logged in" on the next
+        // page entry before falling back to the form.
+        // Sync the cloud backup in the background after clearing so the stale
+        // data is wiped there too.
         await _clearExpiredCookie();
       }
       if (mounted) {
@@ -184,22 +210,25 @@ class _BangumiWebLoginCardState extends State<BangumiWebLoginCard> {
         stackTrace: stackTrace,
       );
       if (mounted) {
-        // 请求本身失败（断网 / 超时）不代表 cookie 失效，只标记「检查失败」，
-        // 保留上一次的登录态，避免误报「请重新登录」。
+        // The request itself failing (offline / timeout) does not mean the
+        // cookie is invalid; only mark "check failed" and keep the previous
+        // login state to avoid a false "please log in again".
         setState(() => _checkFailed = true);
       }
     } finally {
       if (mounted) {
         setState(() => _checking = false);
-        // 校验完才发现 cookie 过期时，表单这时才露出来，补一张验证码。
+        // If the cookie turns out to be expired only after validation, the form
+        // shows up now, so add a captcha.
         if (!_loggedIn) _ensureCaptcha();
       }
     }
   }
 
-  /// 用已保存的 Access Token 取一次昵称，仅用于副标题显示。
+  /// Fetch the nickname once with the saved Access Token, only for the subtitle.
   ///
-  /// 网页登录这条链路只有 cookie，拿不到昵称；失败一律静默，退回 UID。
+  /// This web-login path only has a cookie and cannot obtain the nickname; any
+  /// failure is silent and falls back to the UID.
   Future<void> _loadNickname() async {
     final token = GStorage.getSetting(SettingsKeys.bangumiAccessToken).trim();
     if (token.isEmpty) return;
@@ -216,7 +245,8 @@ class _BangumiWebLoginCardState extends State<BangumiWebLoginCard> {
       }
       final name = user.nickname.trim();
       if (name.isEmpty) return;
-      // 落盘一份，下次进页面首帧就能直接显示，不用等这次请求。
+      // Persist a copy so the first frame of the next page entry can show it
+      // directly without waiting for this request.
       await _session.saveNickname(name);
       if (mounted) setState(() => _nickname = name);
     } catch (e) {
@@ -285,19 +315,23 @@ class _BangumiWebLoginCardState extends State<BangumiWebLoginCard> {
           _loggedIn = true;
           _expired = false;
           _nickname = '';
-          // 「登录并保存」：账号与密码留在输入框里，不随登录成功清空。
+          // "Login and save": keep the email and password in the input fields;
+          // they are not cleared on a successful login.
           _captchaController.clear();
           _captcha = null;
         });
         KazumiDialog.showToast(message: '已登录，账号密码已保存');
       }
       _notifyCredentialsChanged();
-      // 登录并保存成功 → 自动备份一次凭据（用户凭据开关开启时）。
-      // fire-and-forget：面板收起不等云端上传，失败由服务层弹提示。
+      // Login-and-save succeeded → back up the credentials once automatically
+      // (when the user credentials switch is on).
+      // fire-and-forget: the panel collapse does not wait for the cloud upload;
+      // the service layer raises a prompt on failure.
       unawaited(WebDav().autoBackupCredentialsAfterSave());
       unawaited(inject<LocalBackupService>().autoBackupCredentialsAfterSave());
-      // 配好就收起来（与「同步服务器」卡同款）：挪到本帧结束后执行，
-      // 避免被 toast/状态刷新触发的 rebuild 盖回去。
+      // Collapse once configured (same as the "sync server" card): defer to the
+      // end of this frame so it is not overridden by the rebuild triggered by
+      // the toast/state refresh.
       if (mounted) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted) return;
@@ -314,7 +348,7 @@ class _BangumiWebLoginCardState extends State<BangumiWebLoginCard> {
       );
       if (mounted) {
         setState(() => _error = _describe(e));
-        // 验证码一次性消费，失败后必须换一张。
+        // The captcha is single-use, so a fresh one is required after a failure.
         await _refreshCaptcha();
       }
     } finally {
@@ -331,17 +365,19 @@ class _BangumiWebLoginCardState extends State<BangumiWebLoginCard> {
       _nickname = '';
       _captcha = null;
       _captchaController.clear();
-      // 退出登录会把记住的账号密码一起清掉（`BangumiWebSession.logout`），
-      // 输入框同步清空，否则界面上还留着上一次的邮箱密码。
+      // Logging out also clears the remembered email and password
+      // (`BangumiWebSession.logout`); clear the inputs in step, otherwise the
+      // previous email and password would remain on screen.
       _emailController.clear();
       _passwordController.clear();
     });
     _notifyCredentialsChanged();
     KazumiDialog.showToast(message: '已退出网页登录');
-    // 云端那份凭据备份跟着更新（还有别的凭据就覆盖，一个不剩就删除）。
-    // fire-and-forget：退出动作不等云端往返。
+    // The cloud credential backup is updated along with it (overwritten while
+    // other credentials remain, deleted when none is left).
+    // fire-and-forget: logging out does not wait for the cloud round trip.
     unawaited(WebDav().syncCredentialsAfterLogout());
-    // 退出后表单重新露出来，同样先把验证码摆好。
+    // The form shows up again after logout, so set the captcha up first as well.
     _ensureCaptcha();
   }
 
@@ -354,18 +390,23 @@ class _BangumiWebLoginCardState extends State<BangumiWebLoginCard> {
 
   bool get _busy => _loggingIn || _loadingCaptcha || _checking;
 
-  /// 三个输入框的可用性：验证码在后台加载时**不能**把它们一起锁掉。
-  /// 卡片一展开就自动抓图，若沿用 `!_busy`，输入框会在用户刚要点进去的
-  /// 那一刻变成 disabled——焦点丢失、键盘收起，看着像「点了没反应」。
+  /// Availability of the three input fields: loading the captcha in the
+  /// background must **not** lock them.
+  /// The card fetches the image automatically on expand; reusing `!_busy` would
+  /// turn the fields disabled just as the user is about to tap into them — focus
+  /// lost, keyboard dismissed, looking like "tapping does nothing".
   bool get _formEnabled => !_loggingIn && !_checking;
 
-  /// 当前是否展开。`_expanded` 只有用户手动点过才有值，
-  /// 首帧前一律按 `initiallyExpanded`（恒为 false）推算。
+  /// Whether it is currently expanded. `_expanded` only has a value after the
+  /// user taps manually; before the first frame it is derived from
+  /// `initiallyExpanded` (always false).
   bool get _isExpanded => _expanded ?? false;
 
-  /// 副标题里的账号标识：优先「昵称 · UID 808296」，没有昵称就只给 UID。
+  /// The account label in the subtitle: prefer "nickname · UID 808296", and show
+  /// only the UID when there is no nickname.
   ///
-  /// 用 Access Token 换昵称，失败时 `_nickname` 为空，这里自动降级。
+  /// The nickname is exchanged with the Access Token; when it fails, `_nickname`
+  /// is empty and this degrades automatically.
   String get _accountLabel {
     final uid = _session.uid;
     final uidText = uid > 0 ? 'UID $uid' : '';
@@ -375,9 +416,11 @@ class _BangumiWebLoginCardState extends State<BangumiWebLoginCard> {
     return uidText.isEmpty ? '已登录，可删除 Bangumi 收藏' : '已登录 · $uidText';
   }
 
-  /// 卡片内部那一行：显示拿到 cookie 的时间，例如「已登录 · 2026-10-25 23:49」。
+  /// The line inside the card: shows when the cookie was obtained, e.g.
+  /// "logged in · 2026-10-25 23:49".
   ///
-  /// 老版本登录的账号没有存时间戳（值为 0），此时只显示「已登录」。
+  /// Accounts logged in by older versions stored no timestamp (value 0); only
+  /// "logged in" is shown then.
   String get _loginLabel {
     final at = _session.savedLoginAt;
     if (at <= 0) return '已登录';
@@ -387,13 +430,16 @@ class _BangumiWebLoginCardState extends State<BangumiWebLoginCard> {
         '${two(t.hour)}:${two(t.minute)}';
   }
 
-  /// 三个输入框与验证码图片统一高度，避免一行里三个控件高低不齐。
+  /// The three input fields and the captcha image share one height, so the three
+  /// controls in a row do not sit at different heights.
   static const double _fieldHeight = 48;
 
-  /// 圆角跟另外三个输入框对齐：`const OutlineInputBorder()` 的默认值就是 4。
+  /// The corner radius matches the other three input fields: the default of
+  /// `const OutlineInputBorder()` is 4.
   static const BorderRadius _fieldRadius = BorderRadius.all(Radius.circular(4));
 
-  /// 按钮组与下方分隔线的左右内缩一致：分隔线是 `indent: 16 / endIndent: 16`。
+  /// The button group is inset left and right like the divider below: the divider
+  /// is `indent: 16 / endIndent: 16`.
   static const double _buttonInset = 16;
 
   InputDecoration _fieldDecoration({
@@ -403,9 +449,10 @@ class _BangumiWebLoginCardState extends State<BangumiWebLoginCard> {
     labelText: labelText,
     border: const OutlineInputBorder(),
     isDense: true,
-    // 垂直内边距留小一点：外面已经用 SizedBox 锁死 _fieldHeight，
-    // 这里只要保证文字放得下，剩余高度由 InputDecorator 自己居中，
-    // 系统字体放大时也不会撑破 48。
+    // Keep the vertical padding small: the outer SizedBox already pins
+    // _fieldHeight, so this only needs to fit the text; the remaining height is
+    // centered by InputDecorator itself, and a larger system font will not
+    // overflow 48.
     contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
     suffixIcon: suffixIcon,
   );
@@ -415,8 +462,9 @@ class _BangumiWebLoginCardState extends State<BangumiWebLoginCard> {
     elevation: kSyncCardElevation,
     child: ExpansionTile(
       controller: _tileController,
-      // 一律默认收起，与是否登录无关：这张卡平时只是「看一眼登录状态」，
-      // 表单摊开会把页面挤得很长。要看表单就点一下展开。
+      // Always collapsed by default, logged in or not: this card is usually just
+      // a glance at the login state, and an open form stretches the page very
+      // long. Tap to expand when the form is needed.
       initiallyExpanded: false,
       maintainState: true,
       shape: const Border(),
@@ -424,13 +472,15 @@ class _BangumiWebLoginCardState extends State<BangumiWebLoginCard> {
       trailing: SyncExpandChevron(expanded: _isExpanded),
       onExpansionChanged: (value) {
         setState(() => _expanded = value);
-        // 每次展开都补一张：与网页端一致，表单露出来就能直接填。
-        // 已有图时不重复请求，由 `_ensureCaptcha` 自己判。
+        // Add one on every expand: consistent with the web page, the form is
+        // ready to fill as soon as it shows.
+        // An existing image is not re-requested; `_ensureCaptcha` decides.
         if (value) _ensureCaptcha();
       },
       minTileHeight: kSyncCardTileHeight,
       tilePadding: const EdgeInsets.symmetric(horizontal: 20),
-      // 展开区四边统一 12dp（与其余五张卡一致）。
+      // The expanded area uses 12dp on all four sides (same as the other five
+      // cards).
       childrenPadding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
       leading: const Icon(Icons.language_rounded),
       title: const SyncCardTitle('网页登录'),
@@ -446,30 +496,38 @@ class _BangumiWebLoginCardState extends State<BangumiWebLoginCard> {
             : '登录后可同步追番状态和删除收藏',
       ),
       children: [
-        // 顶部间距统一由 `childrenPadding` 的 12dp 提供，这里不再塞占位。
-        // 原来那两行「Bangumi 未提供删除收藏的开放接口…」的说明已按用户要求删除。
+        // The top spacing is provided uniformly by `childrenPadding`'s 12dp, so
+        // no placeholder is added here.
+        // The previous two lines explaining "Bangumi exposes no open API for
+        // deleting collections…" were removed at the user's request.
         if (_loggedIn) _loggedInView() else _loginForm(),
         const SizedBox(height: 20),
         const Divider(height: 1, indent: 16, endIndent: 16),
-        // 滑块往下沉一点，避免和分隔线贴在一起。
+        // Push the slider down a little so it does not stick to the divider.
         Padding(
           padding: const EdgeInsets.only(top: 4),
-          child: SettingsSliderTile(
-            leading: Icons.timer_outlined,
-            title: const Text('检测间隔'),
-            description: const Text('进页面时检查登录状态的间隔，超过就重新校验'),
-            value: _intervalHours.toDouble(),
-            min: 1,
-            max: 24,
-            divisions: 23,
-            valueLabel: '$_intervalHours 小时',
-            onChanged: (value) {
-              setState(() => _intervalHours = value.round());
-              GStorage.putSetting(
-                SettingsKeys.bangumiWebValidateIntervalHours,
-                _intervalHours,
-              );
-            },
+          child: ValueListenableBuilder<double>(
+            valueListenable: _intervalHours,
+            builder: (context, hours, _) => SettingsSliderTile(
+              leading: Icons.timer_outlined,
+              title: const Text('检测间隔'),
+              description: const Text('进页面时检查登录状态的间隔，超过就重新校验'),
+              // Discrete sliders animate towards every step, lagging behind drags.
+              value: hours,
+              min: 1,
+              max: 24,
+              valueLabel: '${hours.round()} 小时',
+              valueLabelWidthReference: '24 小时',
+              onChanged: (value) => _intervalHours.value = value,
+              onChangeEnd: (value) {
+                final hours = value.round();
+                _intervalHours.value = hours.toDouble();
+                GStorage.putSetting(
+                  SettingsKeys.bangumiWebValidateIntervalHours,
+                  hours,
+                );
+              },
+            ),
           ),
         ),
       ],
@@ -479,8 +537,9 @@ class _BangumiWebLoginCardState extends State<BangumiWebLoginCard> {
   Widget _loggedInView() => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      // 「已登录 · 日期」行与下方按钮组、分隔线同缩进：补 16dp 内缩，
-      // 勾图标左缘对齐「重新检查」按钮与 `Divider(indent: 16)`。
+      // The "logged in · date" row is inset like the button group and divider
+      // below: add 16dp of padding so the check icon's left edge aligns with the
+      // "Check again" button and `Divider(indent: 16)`.
       Padding(
         padding: const EdgeInsets.symmetric(horizontal: _buttonInset),
         child: Row(
@@ -497,14 +556,17 @@ class _BangumiWebLoginCardState extends State<BangumiWebLoginCard> {
         ),
       ),
       const SizedBox(height: 12),
-      // 按钮组的左右边缘统一对齐下方那条分隔线：`Divider(indent: 16, endIndent: 16)`
-      // 是从 `childrenPadding` 的 12dp 再往里缩 16dp，所以这里补上同样的 16dp。
+      // The button group's left and right edges align with the divider below:
+      // `Divider(indent: 16, endIndent: 16)` is inset another 16dp inside
+      // `childrenPadding`'s 12dp, so the same 16dp is added here.
       Padding(
         padding: const EdgeInsets.symmetric(horizontal: _buttonInset),
-        // 两个按钮等宽平分整行、等高 `kSyncBundledButtonHeight`。
-        // 用 `Expanded` + `SizedBox(height:)` 而不是 `stretch`：`FilledButton` 内部的
-        // `_InputPadding` 会把约束放松成「至多父级宽度」，只靠 stretch 拿不到满宽，
-        // 必须由 `Expanded` 给紧宽度、`SizedBox` 只钉高度。
+        // The two buttons split the row evenly and share the height
+        // `kSyncBundledButtonHeight`.
+        // `Expanded` + `SizedBox(height:)` is used instead of `stretch`: the
+        // `_InputPadding` inside `FilledButton` loosens the constraint to "at most
+        // the parent width", so stretch alone cannot reach full width; `Expanded`
+        // must provide the tight width and `SizedBox` only pins the height.
         child: Row(
           children: [
             Expanded(
@@ -577,9 +639,11 @@ class _BangumiWebLoginCardState extends State<BangumiWebLoginCard> {
         ),
       ),
       const SizedBox(height: 12),
-      // 用 IntrinsicHeight 让这一行的高度由左侧输入框的真实高度决定，
-      // 右侧图片框只负责撑满同一高度；左侧不再被外面写死的 SizedBox 约束，
-      // 也不再自己定高，两边就严格等高。
+      // IntrinsicHeight makes this row's height follow the real height of the
+      // input field on the left, while the image box on the right only stretches
+      // to the same height; the left side is no longer constrained by an outer
+      // hard-coded SizedBox nor sets its own height, so both sides are strictly
+      // equal in height.
       IntrinsicHeight(
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -600,7 +664,8 @@ class _BangumiWebLoginCardState extends State<BangumiWebLoginCard> {
         ),
       ),
       const SizedBox(height: 6),
-      // 提示文字对齐到左侧「验证码」输入框的正中，右侧留出图片框同宽的占位。
+      // The hint text is centered on the "Captcha" input field on the left, and a
+      // placeholder of the image box's width is left on the right.
       Row(
         children: [
           Expanded(
@@ -629,12 +694,16 @@ class _BangumiWebLoginCardState extends State<BangumiWebLoginCard> {
         ),
       ],
       const SizedBox(height: 12),
-      // 「获取验证码」按钮已去掉：点右侧验证码框即可获取/刷新，功能重复。
+      // The "Get captcha" button has been removed: tapping the captcha box on the
+      // right fetches/refreshes it, which duplicated the function.
       //
-      // 与已登录态的「重新检查 / 退出登录」保持同一规格：左右边缘对齐下方分隔线，
-      // 宽度只占半行。原来靠 `Align(centerRight)` 拿右边缘，宽度是内容自适应；
-      // 这里改成「左侧等宽占位 + 右侧 Expanded」，右边缘仍贴在分隔线右端，
-      // 但宽度固定为半行（扣掉中间 12dp 间距），与「退出登录」那颗完全同宽。
+      // Same spec as "Check again / Log out" in the logged-in state: the left and
+      // right edges align with the divider below, and the width covers only half
+      // the row. It previously took the right edge from `Align(centerRight)` with
+      // an intrinsic width; here it is "an equal-width spacer on the left +
+      // Expanded on the right", so the right edge still sits at the right end of
+      // the divider, but the width is fixed to half the row (minus the 12dp gap in
+      // between), exactly as wide as "Log out".
       Padding(
         padding: const EdgeInsets.symmetric(horizontal: _buttonInset),
         child: Row(
@@ -661,17 +730,21 @@ class _BangumiWebLoginCardState extends State<BangumiWebLoginCard> {
   Widget _captchaBox() {
     final captcha = _captcha;
     final hasImage = captcha != null && captcha.image.isNotEmpty;
-    // 高度完全交给外层 IntrinsicHeight + Row(stretch)：这里不写 width/height 之外的尺寸，
-    // 图片用 BoxDecoration.image 绘制（DecorationImage 不参与固有尺寸计算），
-    // 所以不会把 Row 的固有高度顶大，也就不会出现「量到无穷大 -> 白屏」。
-    // 之前用 Image.memory + double.infinity 就是因为参与固有测量而整页白屏。
+    // The height is entirely delegated to the outer IntrinsicHeight + Row(stretch):
+    // no size other than width/height is set here.
+    // The image is painted with BoxDecoration.image (DecorationImage takes no part
+    // in intrinsic size computation), so it does not inflate the Row's intrinsic
+    // height and there is no "measured to infinity -> white screen".
+    // Image.memory + double.infinity was used before and caused a full-page white
+    // screen precisely because it participates in intrinsic measurement.
     return InkWell(
       onTap: _busy ? null : _refreshCaptcha,
       borderRadius: _fieldRadius,
       child: Container(
         width: 120,
         decoration: BoxDecoration(
-          // 不留白：图片铺满整框，圆角由 BoxDecoration 自己裁剪。
+          // No padding: the image fills the whole box and the corner radius is
+          // clipped by BoxDecoration itself.
           image: hasImage
               ? DecorationImage(
                   image: MemoryImage(captcha.image),
