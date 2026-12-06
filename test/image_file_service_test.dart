@@ -49,7 +49,7 @@ void main() {
     return service;
   }
 
-  test('direct mode attaches the token for Bangumi images', () async {
+  test('direct mode requests public Bangumi images anonymously', () async {
     await GStorage.putSetting(SettingsKeys.bangumiAccessToken, 'secret');
     final client = _RecordingClient();
     final service = buildService(ImageAcceleration.direct, client);
@@ -58,7 +58,7 @@ void main() {
       'https://api.bgm.tv/v0/subjects/74435/image?type=large',
     );
 
-    expect(client.requests.single.headers['Authorization'], 'Bearer secret');
+    expect(client.requests.single.headers['Authorization'], isNull);
     expect(response.statusCode, 200);
   });
 
@@ -154,7 +154,7 @@ void main() {
     ]);
   });
 
-  test('ech mode keeps the token because the host does not change', () async {
+  test('ech mode requests public images anonymously', () async {
     await GStorage.putSetting(SettingsKeys.bangumiAccessToken, 'secret');
     final ech = _FakeEchService();
     final service = buildService(
@@ -165,7 +165,7 @@ void main() {
 
     await service.get('https://lain.bgm.tv/pic/cover/l/74435.jpg');
 
-    expect(ech.requests.single.headers['Authorization'], 'Bearer secret');
+    expect(ech.requests.single.headers['Authorization'], isNull);
   });
 }
 

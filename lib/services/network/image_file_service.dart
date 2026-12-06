@@ -4,6 +4,7 @@ import 'package:kazumi/services/network/bangumi_image_url_rewriter.dart';
 import 'package:kazumi/services/network/image_acceleration.dart';
 import 'package:kazumi/services/network/image_file_response.dart';
 import 'package:kazumi/services/storage/storage.dart';
+import 'package:kazumi/utils/constants.dart' show bangumiHTTPHeader;
 
 class ImageFileService extends FileService {
   ImageFileService({
@@ -35,65 +36,64 @@ class ImageFileService extends FileService {
   }) async {
     if (_closed) throw StateError('Image file service is closed');
     final mode = _acceleration();
-    final source = Uri.parse(url);
-    final token = BangumiImageUrlRewriter.isBangumiImage(source)
-        ? GStorage.getSetting(SettingsKeys.bangumiAccessToken).trim()
-        : '';
-
+    var source = Uri.parse(url);
+    if (!BangumiImageUrlRewriter.isBangumiImage(source)) {
+      return _fetch(source, headers);
+    }
+    final anonymous = _withoutToken(headers);
+    if (!anonymous.keys.any((key) => key.toLowerCase() == 'user-agent')) {
+      anonymous['user-agent'] = bangumiHTTPHeader['user-agent']!;
+    }
+    if (source.userInfo.isNotEmpty) {
+      throw http.ClientException(
+        'User info is not allowed in image URLs',
+        source,
+      );
+    }
+    final standardPort = source.port == (source.scheme == 'https' ? 443 : 80);
+    if (!standardPort ||
+        (source.host == 'lain.bgm.tv' && !source.path.startsWith('/pic/'))) {
+      return _fetch(source, anonymous);
+    }
+    // Explicit HTTP :80 must not survive the HTTPS upgrade.
+    source = source.replace(scheme: 'https', port: 443);
+    final FileServiceResponse response;
     switch (mode) {
       case ImageAcceleration.direct:
-        return _fetch(source, _withToken(headers, token));
-
+        response = await _fetch(source, anonymous);
       case ImageAcceleration.ech:
-        if (!BangumiImageUrlRewriter.isBangumiImage(source)) {
-          return _fetch(source, headers);
-        }
-        // ECH 模式下还是连同一个主机，所以令牌仍只发给 Bangumi。
-        final accelerated = await _echService.get(
-          source.replace(scheme: 'https').toString(),
-          headers: _withToken(headers, token),
-        );
-        return _retryWithToken(accelerated, source, token, headers);
-
+        response = await _echService.get(source.toString(), headers: anonymous);
       case ImageAcceleration.mirror:
-        final target = BangumiImageUrlRewriter.rewrite(source);
-        if (target == source) return _fetch(source, _withToken(headers, token));
-        // wsrv.nl 是第三方，绝不能把访问令牌转发给它。
-        final accelerated = await _fetch(target, _withoutToken(headers));
-        return _retryWithToken(accelerated, source, token, headers);
+        response = await _fetch(
+          BangumiImageUrlRewriter.rewrite(source),
+          anonymous,
+        );
     }
+    return _retryWithToken(response, source, anonymous);
   }
 
-  static Map<String, String>? _withToken(
-    Map<String, String>? headers,
-    String token,
-  ) {
-    if (token.isEmpty) return headers;
-    if (headers != null && headers.containsKey('Authorization')) return headers;
-    return {...?headers, 'Authorization': 'Bearer $token'};
-  }
+  static Map<String, String> _withoutToken(Map<String, String>? headers) =>
+      {...?headers}
+        ..removeWhere((key, _) => key.toLowerCase() == 'authorization');
 
-  static Map<String, String>? _withoutToken(Map<String, String>? headers) {
-    if (headers == null || !headers.containsKey('Authorization')) {
-      return headers;
-    }
-    return {...headers}..remove('Authorization');
-  }
-
-  /// Bangumi 只对已鉴权的调用方提供 R18 封面。wsrv 镜像是匿名转发的，
-  /// 会返回 404，所以带上令牌把原始地址再请求一次；
-  /// 若那样也失败，就沿用加速源的结果。
   Future<FileServiceResponse> _retryWithToken(
-    FileServiceResponse accelerated,
+    FileServiceResponse response,
     Uri source,
-    String token,
-    Map<String, String>? headers,
+    Map<String, String> headers,
   ) async {
-    if (_canUse(accelerated.statusCode) || token.isEmpty) {
-      return accelerated;
+    // Some restricted resources are hidden as 404; this is not proof of auth failure.
+    if (!{401, 403, 404}.contains(response.statusCode)) return response;
+    final token = GStorage.getSetting(SettingsKeys.bangumiAccessToken).trim();
+    if (token.isEmpty || _closed) return response;
+    try {
+      final retry = await _fetch(source, {
+        ...headers,
+        'Authorization': 'Bearer $token',
+      }, secureRedirects: true);
+      return _canUse(retry.statusCode) ? retry : response;
+    } on Exception {
+      return response;
     }
-    final retry = await _fetch(source, _withToken(headers, token));
-    return _canUse(retry.statusCode) ? retry : accelerated;
   }
 
   static bool _canUse(int statusCode) =>
@@ -101,15 +101,52 @@ class ImageFileService extends FileService {
 
   Future<FileServiceResponse> _fetch(
     Uri uri,
-    Map<String, String>? headers,
-  ) async {
+    Map<String, String>? headers, {
+    bool secureRedirects = false,
+  }) async {
     final client = _clientFactory();
     _clients.add(client);
-    final http.StreamedResponse response;
+    late final http.StreamedResponse response;
     try {
-      final request = http.Request('GET', uri);
-      if (headers != null) request.headers.addAll(headers);
-      response = await client.send(request);
+      var target = uri;
+      var requestHeaders = {...?headers};
+      for (var redirects = 0; ; redirects++) {
+        final request = http.Request('GET', target)
+          ..followRedirects = !secureRedirects;
+        request.headers.addAll(requestHeaders);
+        final current = await client.send(request);
+        final location = current.headers['location'];
+        if (!secureRedirects || !current.isRedirect || location == null) {
+          response = current;
+          break;
+        }
+        await current.stream.listen(null).cancel();
+        final next = target.resolve(location);
+        if (redirects >= 5 ||
+            next.scheme != 'https' ||
+            next.port != 443 ||
+            next.userInfo.isNotEmpty) {
+          throw http.ClientException(
+            'Unsafe or excessive image redirect',
+            next,
+          );
+        }
+        // Authentication belongs to the initial image endpoint only.
+        requestHeaders = _withoutToken(requestHeaders);
+        if (target.origin != next.origin) {
+          requestHeaders.removeWhere(
+            (key, _) => const {
+              'cookie',
+              'cookie2',
+              'proxy-authorization',
+              'proxy-authenticate',
+              'www-authenticate',
+              'host',
+            }.contains(key.toLowerCase()),
+          );
+        }
+        target = next;
+      }
     } catch (_) {
       _release(client);
       rethrow;
