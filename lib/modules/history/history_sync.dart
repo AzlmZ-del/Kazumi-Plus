@@ -250,7 +250,9 @@ class HistorySyncSnapshot {
         updatedAt: history.lastWatchTime.millisecondsSinceEpoch,
         eventId: 'local-import:${history.key}',
       );
-      itemVersions[history.key] = version;
+      if (history.lastWatchTime.millisecondsSinceEpoch != 0) {
+        itemVersions[history.key] = version;
+      }
       progressVersions[history.key] = {
         for (final entry in history.progresses.entries)
           entry.key: HistorySyncVersion.of(
@@ -356,12 +358,17 @@ class HistorySyncState {
     final histories = <String, History>{};
     final keyMap = <String, String>{};
     for (final history in snapshot.histories) {
-      history.entryKind = HistoryEntryKind.normalize(history.entryKind);
-      histories[history.key] = history;
-      keyMap[history.key] = history.key;
-      if (history.entryKind == HistoryEntryKind.online) {
-        keyMap[History.legacyKey(history.adapterName, history.bangumiItem)] =
-            history.key;
+      final copy = History(
+        history.bangumiItem, history.lastWatchEpisode, history.adapterName,
+        history.lastWatchTime, history.lastSrc, history.lastWatchEpisodeName,
+        entryKind: HistoryEntryKind.normalize(history.entryKind),
+        episodePageUrl: history.episodePageUrl,
+      )..progresses = Map.of(history.progresses);
+      histories[copy.key] = copy;
+      keyMap[copy.key] = copy.key;
+      if (copy.entryKind == HistoryEntryKind.online) {
+        keyMap[History.legacyKey(copy.adapterName, copy.bangumiItem)] =
+            copy.key;
       }
     }
     String canonicalSnapshotKey(String key) => keyMap[key] ?? key;
@@ -475,6 +482,8 @@ class HistorySyncState {
     }
     if (_carriesLegacyWatchState(event)) {
       _applyUpsertWatchState(event);
+    } else if (clearVersion != null && !itemVersions.containsKey(entityKey)) {
+      histories[entityKey] = _progressOnlyHistory(current, episodeVersions);
     }
   }
 
@@ -565,11 +574,93 @@ class HistorySyncState {
     if (!_isNewerThanClear(event.version)) {
       return;
     }
-    histories.clear();
-    itemVersions.clear();
-    progressVersions.clear();
-    deletedVersions.clear();
+    bool survives(String version) =>
+        HistorySyncVersion.compare(version, event.version) > 0;
+    for (final entry in histories.entries.toList()) {
+      final key = entry.key;
+      final history = entry.value;
+      final itemVersion = itemVersions[key] ??
+          (progressVersions.containsKey(key) ||
+                  history.lastWatchTime.millisecondsSinceEpoch == 0
+              ? null
+              : HistorySyncVersion.of(
+                  updatedAt: history.lastWatchTime.millisecondsSinceEpoch,
+                  eventId: 'local-import:$key',
+                ));
+      final keepWatch = itemVersion != null && survives(itemVersion);
+      final versions = progressVersions[key] ?? const <int, String>{};
+      final keptProgress = <int, Progress>{};
+      final keptVersions = <int, String>{};
+      for (final slot in history.progresses.entries) {
+        final version = versions[slot.key] ?? HistorySyncVersion.of(
+          updatedAt: slot.value.effectiveUpdatedAtMs(history.lastWatchTime),
+          eventId: 'local-import:$key:${slot.key}',
+        );
+        if (survives(version)) {
+          keptProgress[slot.key] = slot.value;
+          keptVersions[slot.key] = version;
+        }
+      }
+      if (!keepWatch && keptProgress.isEmpty) {
+        histories.remove(key);
+      } else {
+        // Copy before pruning: the input snapshot may still own this history.
+        final retained = History(
+          history.bangumiItem, history.lastWatchEpisode, history.adapterName,
+          history.lastWatchTime, history.lastSrc, history.lastWatchEpisodeName,
+          entryKind: history.entryKind, episodePageUrl: history.episodePageUrl,
+        )..progresses = keptProgress;
+        histories[key] = keepWatch
+            ? retained
+            : _progressOnlyHistory(retained, keptVersions);
+      }
+      if (keepWatch) {
+        itemVersions[key] = itemVersion;
+      } else {
+        itemVersions.remove(key);
+      }
+      if (keptVersions.isEmpty) {
+        progressVersions.remove(key);
+      } else {
+        progressVersions[key] = keptVersions;
+      }
+    }
+    itemVersions.removeWhere((_, version) => !survives(version));
+    for (final versions in progressVersions.values) {
+      versions.removeWhere((_, version) => !survives(version));
+    }
+    progressVersions.removeWhere((_, versions) => versions.isEmpty);
+    deletedVersions.removeWhere((_, version) => !survives(version));
     clearVersion = event.version;
+  }
+
+  History _progressOnlyHistory(History history, Map<int, String> versions) {
+    for (final slot in history.progresses.entries) {
+      versions.putIfAbsent(slot.key, () => HistorySyncVersion.of(
+        updatedAt: slot.value.effectiveUpdatedAtMs(history.lastWatchTime),
+        eventId: 'local-import:${history.key}:${slot.key}',
+      ));
+    }
+    final progress = Map<int, Progress>.of(history.progresses)
+      ..removeWhere((episode, _) => !_isNewerThanClear(versions[episode]!));
+    versions.removeWhere((episode, _) => !progress.containsKey(episode));
+    final episodes = progress.keys.toList()
+      ..sort((a, b) {
+        final order = HistorySyncVersion.compare(versions[a]!, versions[b]!);
+        return order != 0 ? order : a.compareTo(b);
+      });
+    final episode = episodes.last;
+    // Derive display metadata without creating a watch-state version.
+    return History(
+      history.bangumiItem, episode, history.adapterName,
+      DateTime.fromMillisecondsSinceEpoch(0),
+      '', '', entryKind: history.entryKind,
+    )..progresses = {
+      for (final slot in progress.entries)
+        slot.key: Progress(slot.value.episode, slot.value.road,
+          slot.value.progress.inMilliseconds,
+          updatedAtMs: int.parse(versions[slot.key]!.split('|').first)),
+    };
   }
 
   bool _isNewerThanClear(String version) {
@@ -668,11 +759,12 @@ class HistorySyncMerger {
   HistorySyncMerger._();
 }
 
-/// 增量归并历史事件，不保留完整事件流。
+/// Incrementally reduces history events without retaining the full stream.
 ///
-/// 每个进度槽、观看状态、删除墓碑与全局清空只保留最新的一条（last-write-wins），
-/// 内存占用有界。生成快照时会对集合排序，因此即使文件到达顺序不同，
-/// 合并结果也完全一致。
+/// Only the latest last-write-wins event for each progress slot, watch state,
+/// delete tombstone, and global clear is retained. The bounded set is sorted
+/// when materializing a snapshot so results stay identical even when files
+/// arrive in a different order.
 class HistorySyncStreamMerger {
   HistorySyncStreamMerger(HistorySyncSnapshot snapshot) : _snapshot = snapshot;
 
@@ -750,7 +842,8 @@ class HistorySyncStreamMerger {
     }
   }
 
-  /// 调用前必须先跑 [_validate]：upsert 事件保证带 adapterName 与 bangumiItem。
+  /// Callers must run [_validate] first: upsert events always carry
+  /// [HistorySyncEvent.adapterName] and [HistorySyncEvent.bangumiItem].
   String _upsertEntityKey(HistorySyncEvent event) {
     return History.scopedKey(
       event.adapterName!,
@@ -783,9 +876,9 @@ class HistorySyncStreamMerger {
   }
 }
 
-// 本地快照派生的事件（eventId 以 `local-state:` 开头、deviceId 同为
-// `local-state`）只用于参与合并比较，不再回写观看状态：它们已经是从本地
-// History 里读出来的值，重复应用只会覆盖掉更新的远端结果。
+// Events derived from local history (local-state: IDs, local-state device)
+// participate in merging without reapplying watch state, which could
+// overwrite newer remote state with values already read from local history.
 bool _carriesLegacyWatchState(HistorySyncEvent event) {
   final hasWatchStatePayload = event.carriesWatchState ||
       event.lastSrc != null ||

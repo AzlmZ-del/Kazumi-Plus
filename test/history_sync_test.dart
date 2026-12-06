@@ -8,6 +8,7 @@ import 'package:kazumi/modules/bangumi/bangumi_tag.dart';
 import 'package:kazumi/modules/history/history_module.dart';
 import 'package:kazumi/modules/history/history_sync.dart';
 import 'package:kazumi/services/sync/history_sync_service.dart';
+import 'package:kazumi/pages/history/history_list_query.dart';
 
 void main() {
   group('HistorySyncDevice', () {
@@ -90,6 +91,200 @@ void main() {
       expect(merged.histories.single.lastWatchEpisode, 3);
       expect(merged.histories.single.progresses.keys, [3]);
       expect(merged.clearVersion, isNotNull);
+    });
+
+    test('older clear preserves newer snapshot watch state and progress', () {
+      final snapshot = HistorySyncMerger.merge(
+        snapshot: HistorySyncSnapshot.empty(),
+        events: _upsertPair(deviceId: 'new', seq: 1, updatedAt: 3000,
+          episode: 3, progressMs: 300),
+      );
+      final merged = HistorySyncMerger.merge(snapshot: snapshot, events: [
+        HistorySyncEvent.clearAll(deviceId: 'clear', seq: 1, updatedAt: 2000),
+      ]);
+      expect(merged.histories, hasLength(1));
+      expect(merged.histories.single.lastWatchEpisode, 3);
+      expect(merged.histories.single.progresses[3]!.progress.inMilliseconds, 300);
+      expect(merged.itemVersions, snapshot.itemVersions);
+      expect(merged.progressVersions, snapshot.progressVersions);
+    });
+
+    test('clear prunes old progress independently of newer watch state', () {
+      final snapshot = HistorySyncMerger.merge(
+        snapshot: HistorySyncSnapshot.empty(), events: [
+          _upsert(deviceId: 'p', seq: 1, updatedAt: 1000, episode: 1, progressMs: 10),
+          _upsert(deviceId: 'p', seq: 2, updatedAt: 3000, episode: 2, progressMs: 20),
+          _watchState(deviceId: 'w', seq: 1, updatedAt: 4000, episode: 4),
+        ],
+      );
+      final before = jsonEncode(snapshot.toJson());
+      final clear = HistorySyncEvent.clearAll(deviceId: 'c', seq: 1, updatedAt: 2000);
+      final stream = HistorySyncStreamMerger(snapshot)..add(clear);
+      final merged = stream.snapshot();
+      expect(merged.histories.single.lastWatchEpisode, 4);
+      expect(merged.histories.single.lastWatchEpisodeName, 'EP4');
+      expect(merged.histories.single.progresses.keys, [2]);
+      expect(merged.progressVersions.values.single.keys, [2]);
+      expect(jsonEncode(snapshot.toJson()), before);
+      expect(_canonicalSnapshot(stream.snapshot()), _canonicalSnapshot(merged));
+    });
+
+    test('progress-only survivors converge across clear and checkpoint order', () {
+      final oldWatch = _watchState(deviceId: 'w', seq: 1, updatedAt: 1000, episode: 1);
+      final clear = HistorySyncEvent.clearAll(deviceId: 'c', seq: 1, updatedAt: 2000);
+      final progress = [
+        _upsert(deviceId: 'p', seq: 1, updatedAt: 3000, episode: 3, progressMs: 30),
+        _upsert(deviceId: 'p', seq: 2, updatedAt: 4000, episode: 4, progressMs: 40),
+        _upsert(deviceId: 'p', seq: 3, updatedAt: 5000, episode: 3, progressMs: 50),
+      ];
+      final expected = HistorySyncMerger.merge(snapshot: HistorySyncSnapshot.empty(),
+        events: [oldWatch, clear, ...progress]);
+      final checkpoints = [
+        [oldWatch, ...progress, clear],
+        [oldWatch, clear, ...progress.reversed],
+        [...progress, clear, oldWatch],
+        [clear, ...progress.reversed, oldWatch],
+      ];
+      for (final events in checkpoints) {
+        var actual = HistorySyncSnapshot.empty();
+        for (final event in events) {
+          actual = HistorySyncMerger.merge(snapshot: actual, events: [event]);
+          actual = HistorySyncSnapshot.fromJson(actual.toJson());
+        }
+        expect(_canonicalSnapshot(actual), _canonicalSnapshot(expected));
+        expect(actual.itemVersions, isEmpty);
+        expect(actual.histories.single.lastWatchEpisode, 3);
+        expect(actual.histories.single.lastSrc, isEmpty);
+        expect(actual.histories.single.lastWatchEpisodeName, isEmpty);
+        expect(actual.histories.single.episodePageUrl, isEmpty);
+        expect(actual.histories.single.progresses[3]!.progress.inMilliseconds, 50);
+        final replay = HistorySyncMerger.merge(snapshot: actual, events: events);
+        expect(_canonicalSnapshot(replay), _canonicalSnapshot(expected));
+      }
+    });
+
+    test('clear preserves newer tombstones and blocks intermediate watches', () {
+      final key = History.getKey('plugin', _item(1));
+      final newerDelete = HistorySyncEvent.deleteHistory(
+        deviceId: 'd', seq: 1, entityKey: key, updatedAt: 3000);
+      final snapshot = HistorySyncMerger.merge(snapshot: HistorySyncSnapshot.empty(),
+        events: [newerDelete]);
+      final merged = HistorySyncMerger.merge(snapshot: snapshot, events: [
+        HistorySyncEvent.clearAll(deviceId: 'c', seq: 1, updatedAt: 2000),
+        ..._upsertPair(deviceId: 'p', seq: 1, updatedAt: 2500, episode: 1, progressMs: 10),
+      ]);
+      expect(merged.histories, isEmpty);
+      expect(merged.deletedVersions[key], newerDelete.version);
+      final cleared = HistorySyncMerger.merge(snapshot: merged, events: [
+        HistorySyncEvent.clearAll(deviceId: 'c', seq: 2, updatedAt: 4000),
+      ]);
+      expect(cleared.deletedVersions, isEmpty);
+    });
+
+    test('clear handles legacy snapshots without version maps', () {
+      final history = History(_item(1), 3, 'plugin',
+        DateTime.fromMillisecondsSinceEpoch(3000), 'source', 'EP3');
+      history.progresses[1] = Progress(1, 0, 10, updatedAtMs: 1000);
+      history.progresses[2] = Progress(2, 0, 20, updatedAtMs: 4000);
+      history.progresses[3] = Progress(3, 0, 30);
+      final snapshot = HistorySyncSnapshot(generatedAt: 4000, histories: [history],
+        itemVersions: const {}, progressVersions: const {}, deletedVersions: const {});
+      final merged = HistorySyncMerger.merge(snapshot: snapshot, events: [
+        HistorySyncEvent.clearAll(deviceId: 'c', seq: 1, updatedAt: 2000),
+      ]);
+      expect(merged.histories.single.lastWatchEpisodeName, 'EP3');
+      expect(merged.histories.single.progresses.keys, [2, 3]);
+      expect(merged.itemVersions, contains(history.key));
+      final later = HistorySyncMerger.merge(snapshot: merged, events: [
+        _upsert(deviceId: 'p', seq: 1, updatedAt: 5000, episode: 5, progressMs: 50),
+      ]);
+      expect(later.histories.single.lastWatchEpisodeName, 'EP3');
+      expect(history.progresses.keys, [1, 2, 3]);
+    });
+
+    test('clear uses full version ordering at equal timestamps', () {
+      final clear = HistorySyncEvent.clearAll(deviceId: 'm', seq: 1, updatedAt: 2000);
+      final snapshot = HistorySyncMerger.merge(snapshot: HistorySyncSnapshot.empty(), events: [
+        _upsert(deviceId: 'a', seq: 1, updatedAt: 2000, episode: 1, progressMs: 10),
+        _upsert(deviceId: 'z', seq: 1, updatedAt: 2000, episode: 2, progressMs: 20),
+      ]);
+      final merged = HistorySyncMerger.merge(snapshot: snapshot, events: [clear]);
+      expect(merged.histories.single.progresses.keys, [2]);
+      expect(merged.clearVersion, clear.version);
+      final repeated = HistorySyncMerger.merge(snapshot: merged, events: [clear]);
+      expect(_canonicalSnapshot(repeated), _canonicalSnapshot(merged));
+    });
+
+    test('remote file order preserves newer histories around old clear', () async {
+      final dir = await Directory.systemTemp.createTemp('history-clear-order');
+      try {
+        final watch = File('${dir.path}/watch.jsonl');
+        final clear = File('${dir.path}/clear.jsonl');
+        await watch.writeAsString(HistorySyncCodec.eventsToJsonLines(
+          _upsertPair(deviceId: 'p', seq: 1, updatedAt: 3000, episode: 3, progressMs: 30)));
+        await clear.writeAsString(HistorySyncCodec.eventsToJsonLines([
+          HistorySyncEvent.clearAll(deviceId: 'c', seq: 1, updatedAt: 2000)]));
+        final service = HistorySyncService();
+        final a = await service.mergeRemoteEventFiles(snapshot: HistorySyncSnapshot.empty(),
+          eventFiles: [watch, clear], onInvalidFile: (_, error, stack) async => fail('$error'));
+        final b = await service.mergeRemoteEventFiles(snapshot: HistorySyncSnapshot.empty(),
+          eventFiles: [clear, watch], onInvalidFile: (_, error, stack) async => fail('$error'));
+        expect(a.histories, hasLength(1));
+        expect(_canonicalSnapshot(a), _canonicalSnapshot(b));
+      } finally {
+        await dir.delete(recursive: true);
+      }
+    });
+
+    test('progress survivors remain independent through local reconciliation', () {
+      final clear = HistorySyncEvent.clearAll(deviceId: 'c', seq: 1, updatedAt: 2000);
+      final snapshot = HistorySyncMerger.merge(snapshot: HistorySyncSnapshot.empty(), events: [
+        clear, _upsert(deviceId: 'p', seq: 1, updatedAt: 5000, episode: 5, progressMs: 50),
+      ]);
+      final history = snapshot.histories.single;
+      expect(history.lastWatchTime.millisecondsSinceEpoch, 0);
+      expect(history.displayWatchTime.millisecondsSinceEpoch, 5000);
+      final older = History(_item(2), 1, 'plugin',
+        DateTime.fromMillisecondsSinceEpoch(3000), '', '');
+      final groups = groupHistoryEntries([older, history]);
+      expect(groups.expand((g) => g.entries).first, same(history));
+      expect(groups.first.date.year, history.displayWatchTime.toLocal().year);
+      expect(HistorySyncSnapshot.fromHistories([history]).itemVersions, isEmpty);
+      final local = HistorySyncService.buildStateEventsFromHistories([history]);
+      expect(local.every((e) => e.op == HistorySyncOp.upsertProgress), isTrue);
+      expect(local.every((e) => e.lastSrc == null && e.lastWatchEpisodeName == null), isTrue);
+      final reconciled = HistorySyncMerger.merge(snapshot: snapshot,
+        events: HistorySyncCodec.eventsFromJsonLines(HistorySyncCodec.eventsToJsonLines(local)));
+      expect(reconciled.itemVersions, isEmpty);
+      final before = jsonEncode(reconciled.toJson());
+      final updated = HistorySyncMerger.merge(snapshot: reconciled, events: [
+        _upsert(deviceId: 'p', seq: 2, updatedAt: 6000, episode: 6, progressMs: 60),
+      ]);
+      expect(jsonEncode(reconciled.toJson()), before);
+      final watched = HistorySyncMerger.merge(snapshot: updated, events: [
+        _watchState(deviceId: 'w', seq: 1, updatedAt: 3000, episode: 3),
+      ]);
+      expect(watched.histories.single.lastWatchEpisode, 3);
+      expect(watched.histories.single.lastWatchEpisodeName, 'EP3');
+      expect(watched.histories.single.progresses.keys, containsAll([5, 6]));
+    });
+
+    test('progress update repairs missing versions after a clear', () {
+      final history = History(_item(1), 1, 'plugin',
+        DateTime.fromMillisecondsSinceEpoch(1000), '', '');
+      history.progresses[1] = Progress(1, 0, 10, updatedAtMs: 1000);
+      history.progresses[2] = Progress(2, 0, 20, updatedAtMs: 4000);
+      final snapshot = HistorySyncSnapshot(generatedAt: 4000, histories: [history],
+        itemVersions: const {}, progressVersions: const {}, deletedVersions: const {},
+        clearVersion: HistorySyncEvent.clearAll(deviceId: 'c', seq: 1, updatedAt: 2000).version);
+      final before = jsonEncode(snapshot.toJson());
+      final merged = HistorySyncMerger.merge(snapshot: snapshot, events: [
+        _upsert(deviceId: 'p', seq: 1, updatedAt: 5000, episode: 3, progressMs: 30),
+      ]);
+      expect(merged.histories.single.progresses.keys, [2, 3]);
+      expect(merged.progressVersions.values.single.keys, unorderedEquals([2, 3]));
+      expect(merged.histories.single.lastWatchTime.millisecondsSinceEpoch, 0);
+      expect(jsonEncode(snapshot.toJson()), before);
     });
 
     test('deleteHistory blocks older upserts but allows newer watches', () {

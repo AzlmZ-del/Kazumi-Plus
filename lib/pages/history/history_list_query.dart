@@ -47,11 +47,11 @@ List<HistoryDateGroup> groupHistoryEntries(
         [item.name, item.nameCn, ...item.alias, entry.adapterName]
             .any((value) => value.toLowerCase().contains(keyword));
   }).toList()
-    ..sort((a, b) => b.lastWatchTime.compareTo(a.lastWatchTime));
+    ..sort((a, b) => b.displayWatchTime.compareTo(a.displayWatchTime));
 
   final groups = <HistoryDateGroup>[];
   for (final entry in filtered) {
-    final localTime = entry.lastWatchTime.toLocal();
+    final localTime = entry.displayWatchTime.toLocal();
     final date = DateTime(localTime.year, localTime.month, localTime.day);
     if (groups.isEmpty || groups.last.date != date) {
       groups.add(HistoryDateGroup._(date, []));

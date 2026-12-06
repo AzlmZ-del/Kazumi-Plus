@@ -137,6 +137,7 @@ class HistorySyncService {
     final events = <HistorySyncEvent>[];
     for (final history in histories) {
       history.entryKind = HistoryEntryKind.normalize(history.entryKind);
+      final hasWatchState = history.lastWatchTime.millisecondsSinceEpoch != 0;
       for (final progress in history.progresses.values) {
         final updatedAt = progress.effectiveUpdatedAtMs(history.lastWatchTime);
         events.add(
@@ -153,13 +154,14 @@ class HistorySyncService {
             episode: progress.episode,
             road: progress.road,
             progressMs: progress.progress.inMilliseconds,
-            lastSrc: history.lastSrc,
-            lastWatchEpisodeName: history.lastWatchEpisodeName,
+            lastSrc: hasWatchState ? history.lastSrc : null,
+            lastWatchEpisodeName: hasWatchState ? history.lastWatchEpisodeName : null,
             entryKind: history.entryKind,
             episodePageUrl: history.episodePageUrl,
           ),
         );
       }
+      if (!hasWatchState) continue;
       events.add(
         HistorySyncEvent(
           eventId: 'local-state:${history.key}:watch-state',
@@ -212,7 +214,7 @@ class HistorySyncService {
     await GStorage.histories.flush();
   }
 
-  /// 把活动日志轮转出去以便并发追加；待同步文件要留到同步提交成功之后再清。
+  /// Rotate active logs for concurrent appends; retain pending files until sync commits.
   Future<HistorySyncLogBatch> prepareLocalLogs({
     required Directory runDirectory,
     required bool forceCheckpoint,
@@ -267,7 +269,7 @@ class HistorySyncService {
     });
   }
 
-  /// 清理上传副本与活动日志，避免损坏的行一直往下传播。
+  /// Sanitize the upload and active log so corrupt lines do not keep propagating.
   Future<File?> copyActiveLogForUpload(Directory runDirectory) {
     return _localLogQueue.run(() async {
       final activeFile = await localChangeLogFile();
@@ -297,7 +299,7 @@ class HistorySyncService {
     });
   }
 
-  /// 需要先拿 [_localLogQueue]，替换期间不允许有新追加。
+  /// Requires [_localLogQueue] to prevent appends during replacement.
   Future<void> _repairActiveLog(File activeFile, File sanitizedFile) async {
     try {
       final tempFile = File('${activeFile.path}.repair');
@@ -334,7 +336,7 @@ class HistorySyncService {
     return HistorySyncSnapshot.fromJson(json);
   }
 
-  /// 可选地跳过格式错误的行，同时把每次失败都记进日志。
+  /// Optionally skip malformed lines while logging each failure.
   Future<HistorySyncSnapshot> mergeEventFiles({
     required HistorySyncSnapshot snapshot,
     required Iterable<File> eventFiles,
@@ -360,7 +362,7 @@ class HistorySyncService {
     );
   }
 
-  /// 逐个原子合并远端文件，这样某一份日志有问题也不会挡住其它设备的同步。
+  /// Merge each remote file atomically so one invalid log cannot block other devices.
   Future<HistorySyncSnapshot> mergeRemoteEventFiles({
     required HistorySyncSnapshot snapshot,
     required Iterable<File> eventFiles,
@@ -529,7 +531,7 @@ Future<Map<String, dynamic>> _mergeHistoryEventFiles(
   };
 }
 
-// isolate 入口必须放在顶层，避免把 service 一起捕获进去。
+// Keep the isolate entry point top-level to avoid capturing the service.
 Future<Map<String, int>> _sanitizeEventLogCopy({
   required String sourcePath,
   required String targetPath,
@@ -541,7 +543,7 @@ Future<Map<String, int>> _sanitizeEventLogCopy({
   return Isolate.run(() => _copyValidEventLines(request));
 }
 
-// 在别的设备把整份日志隔离掉之前，先丢掉损坏的行。
+// Drop corrupt lines before other devices can quarantine the entire log.
 Future<Map<String, int>> _copyValidEventLines(
   Map<String, String> request,
 ) async {

@@ -109,6 +109,16 @@ class History {
 
   String get key => scopedKey(adapterName, bangumiItem, entryKind);
 
+  // Epoch zero marks progress retained without a surviving watch-state event.
+  DateTime get displayWatchTime {
+    if (lastWatchTime.millisecondsSinceEpoch != 0) return lastWatchTime;
+    var latest = 0;
+    for (final progress in progresses.values) {
+      if (progress.updatedAtMs > latest) latest = progress.updatedAtMs;
+    }
+    return DateTime.fromMillisecondsSinceEpoch(latest);
+  }
+
   History(
     this.bangumiItem,
     this.lastWatchEpisode,

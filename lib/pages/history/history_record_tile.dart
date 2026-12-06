@@ -55,7 +55,7 @@ class HistoryRecordTile extends StatelessWidget {
         ? '缓存'
         : '在线';
     final time =
-        TimeOfDay.fromDateTime(history.lastWatchTime.toLocal()).format(context);
+        TimeOfDay.fromDateTime(history.displayWatchTime.toLocal()).format(context);
     final image = history.bangumiItem.images['large'] ?? '';
     final position = _position;
 
