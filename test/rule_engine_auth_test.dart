@@ -6,6 +6,7 @@ import 'package:kazumi/plugins/api_auth_config.dart';
 import 'package:kazumi/plugins/anti_crawler_config.dart';
 import 'package:kazumi/plugins/api_rule_config.dart';
 import 'package:kazumi/request/core/network_exception.dart';
+import 'package:kazumi/services/plugin/api_rule_strategy.dart';
 import 'package:kazumi/services/plugin/plugin_credentials_store.dart';
 import 'package:kazumi/services/plugin/rule_engine.dart';
 import 'package:kazumi/services/plugin/rule_engine_models.dart';
@@ -225,5 +226,116 @@ void main() {
     await executor.execute(
         _request('https://example.org/api/search'), _config(auth: prefixed));
     expect(sender.sent.last.headers['authorization'], 'Bearer abc');
+  });
+
+  for (final url in [
+    'http://example.org/api/auth/login',
+    '/api/auth/login',
+    'https:///login',
+    'https://user:password@example.org/login',
+    'https://@example.org/login',
+    'https://example.org/login?user=@username',
+    'https://example.org/@password',
+    'https://example.org/login#@password',
+  ]) {
+    test('unsafe login rejected before sender: $url', () async {
+      await _saveCredentials();
+      final sender = _ScriptedSender([]);
+      final executor = DefaultRuleRequestExecutor(textSender: sender.call);
+      final auth = ApiAuthConfig(login: ApiRequestConfig(
+        method: 'POST', url: url,
+        bodyType: ApiBodyType.json, body: {'password': '@password'},
+      ));
+      await expectLater(executor.login(_config(auth: auth)),
+          throwsA(isA<RuleAuthFailedException>()));
+      expect(sender.sent, isEmpty);
+    });
+  }
+
+  for (final query in <Map<String, dynamic>>[
+    {'@username': 'value'},
+    {'query': {'nested': ['prefix @password']}},
+  ]) {
+    test('query credentials rejected recursively: $query', () async {
+      await _saveCredentials();
+      final sender = _ScriptedSender([]);
+      final auth = ApiAuthConfig(login: ApiRequestConfig(
+        method: 'POST', url: 'https://example.org/login', query: query,
+      ));
+      await expectLater(DefaultRuleRequestExecutor(textSender: sender.call)
+          .login(_config(auth: auth)), throwsA(isA<RuleAuthFailedException>()));
+      expect(sender.sent, isEmpty);
+    });
+  }
+
+  for (final cached in [false, true]) {
+    test('HTTP token target rejected before login (cached=$cached)', () async {
+      await _saveCredentials();
+      if (cached) await PluginCredentialsStore.instance.saveToken('test-rule', 'cached');
+      final sender = _ScriptedSender([]);
+      await expectLater(DefaultRuleRequestExecutor(textSender: sender.call).execute(
+        _request('http://example.org/search'), _config(auth: login)),
+        throwsA(isA<ApiRuleFormatException>()));
+      expect(sender.sent, isEmpty);
+    });
+  }
+
+  test('same path with different query still receives token', () async {
+    await _saveCredentials();
+    final auth = ApiAuthConfig(login: ApiRequestConfig(
+      url: 'https://example.org/api?method=login',
+    ));
+    final sender = _ScriptedSender(['{"data":{"token":"valid"}}', 'ok']);
+    await DefaultRuleRequestExecutor(textSender: sender.call).execute(
+      _request('https://example.org/api?method=search'), _config(auth: auth));
+    expect(sender.sent.last.headers['authorization'], 'valid');
+    expect(sender.sent.last.request.followRedirects, isFalse);
+  });
+
+  test('anonymous HTTP still follows redirects', () async {
+    final sender = _ScriptedSender(['ok']);
+    await DefaultRuleRequestExecutor(textSender: sender.call).execute(
+      _request('http://example.org/search'), _config());
+    expect(sender.sent.single.request.followRedirects, isTrue);
+  });
+
+  test('login, cached token and refresh all disable redirects', () async {
+    await _saveCredentials();
+    final sender = _ScriptedSender([
+      '{"data":{"token":"first"}}', 'ok',
+      const NetworkException(type: NetworkExceptionType.badResponse,
+        message: 'expired', statusCode: 401),
+      '{"data":{"token":"second"}}', 'ok',
+    ]);
+    final executor = DefaultRuleRequestExecutor(textSender: sender.call);
+    final request = _request('https://example.org/search');
+    await executor.execute(request, _config(auth: login));
+    await executor.execute(request, _config(auth: login));
+    expect(sender.sent, hasLength(5));
+    expect(sender.sent.every((r) => !r.request.followRedirects), isTrue);
+    expect(request.followRedirects, isTrue);
+  });
+
+  test('form login and header templates remain supported', () async {
+    await _saveCredentials();
+    final sender = _ScriptedSender(['{"data":{"token":"valid"}}']);
+    final auth = ApiAuthConfig(login: ApiRequestConfig(
+      method: 'POST', url: 'https://example.org/login',
+      headers: {'X-User': '@username'}, bodyType: ApiBodyType.form,
+      body: {'password': '@password'},
+    ));
+    await DefaultRuleRequestExecutor(textSender: sender.call).login(_config(auth: auth));
+    expect(sender.sent.single.headers['x-user'], 'user');
+    expect(sender.sent.single.request.body, {'password': 'pass'});
+    expect(sender.sent.single.request.followRedirects, isFalse);
+  });
+
+  test('direct login request execution cannot bypass transport checks', () async {
+    final sender = _ScriptedSender([]);
+    final auth = ApiAuthConfig(login: ApiRequestConfig(url: 'http://example.org/login'));
+    await expectLater(DefaultRuleRequestExecutor(textSender: sender.call).execute(
+      _request('http://example.org/login'), _config(auth: auth)),
+      throwsA(isA<ApiRuleFormatException>()));
+    expect(sender.sent, isEmpty);
   });
 }

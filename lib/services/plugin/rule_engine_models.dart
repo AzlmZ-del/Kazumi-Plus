@@ -49,7 +49,7 @@ class ChapterErrorException implements Exception {
       '${cause != null ? ' ($cause)' : ''}';
 }
 
-/// 该规则需要的凭据用户还没填过。
+/// Required rule credentials have not been provided.
 class RuleAuthRequiredException implements Exception {
   const RuleAuthRequiredException(this.pluginName);
 
@@ -60,7 +60,7 @@ class RuleAuthRequiredException implements Exception {
       'RuleAuthRequiredException: $pluginName requires an account';
 }
 
-/// 登录跑过了但没拿到令牌（凭据错了，或接口改了）。
+/// Login returned no token, possibly due to invalid credentials or API changes.
 class RuleAuthFailedException implements Exception {
   const RuleAuthFailedException(
     this.pluginName, {
@@ -71,8 +71,8 @@ class RuleAuthFailedException implements Exception {
   final String pluginName;
   final Object? cause;
 
-  /// 为 true 表示登录接口拒绝的是账号本身（HTTP 401/403），
-  /// 而不是因为网络错误等其它原因失败。
+  /// True when login rejects credentials with HTTP 401/403,
+  /// rather than failing due to network or other errors.
   final bool badCredentials;
 
   @override
@@ -82,10 +82,10 @@ class RuleAuthFailedException implements Exception {
           '${cause != null ? ' ($cause)' : ''}';
 }
 
-/// 由插件规则构建出的不可变运行时快照。
+/// Immutable runtime snapshot built from a plugin rule.
 ///
-/// API 请求可以自带静态请求头。[userAgent] 是规则自己的 User-Agent，
-/// 对每一个出站请求（搜索、章节、播放）都生效；为空时退回一个非浏览器的默认值。
+/// API requests may provide static headers. [userAgent] applies to search,
+/// chapter, and playback requests; an empty value uses a non-browser default.
 class RuleExecutionConfig {
   const RuleExecutionConfig({
     required this.pluginName,
@@ -109,7 +109,7 @@ class RuleExecutionConfig {
     this.play,
   });
 
-  /// 规则级直连开关：开启后该规则请求绕过代理直连目标站点。
+  /// Whether requests for this rule bypass proxies and connect directly.
   final bool directConnection;
 
   final String pluginName;
@@ -124,21 +124,21 @@ class RuleExecutionConfig {
   final String chapterRoads;
   final String chapterResult;
 
-  /// 可选的 XPath 列表，用于给各章节线路命名，与 [chapterRoads] 按下标对齐。
-  /// 留空则沿用自动生成的「播放线路N」标签。
+  /// Optional road-name XPath, indexed to match [chapterRoads].
+  /// An empty value uses generated road labels.
   final String chapterRoadName;
   final ApiSearchConfig searchApiConfig;
   final ApiChapterConfig chapterApiConfig;
   final AntiCrawlerConfig antiCrawlerConfig;
 
-  /// 规则声明的 User-Agent，对搜索、章节与播放请求都生效。
-  /// 为空表示「用一个非浏览器的默认值」。
+  /// Rule User-Agent for search, chapter, and playback requests.
+  /// An empty value uses a non-browser default.
   final String userAgent;
 
-  /// 规则声明的登录流程；规则不需要鉴权时为 null。
+  /// Rule login flow, or null when authentication is not required.
   final ApiAuthConfig? auth;
 
-  /// 返回媒体地址的播放接口；必须走 webview 播放时为 null。
+  /// API that returns media URLs, or null when playback requires a webview.
   final ApiPlayConfig? play;
 }
 
@@ -151,6 +151,7 @@ class PreparedRuleRequest {
     this.bodyType = ApiBodyType.none,
     this.body,
     this.includeCookies = false,
+    this.followRedirects = true,
   });
 
   final String method;
@@ -160,9 +161,10 @@ class PreparedRuleRequest {
   final String bodyType;
   final Object? body;
 
-  /// 是否把存储的插件 cookie 带在请求上。历史上只有搜索与 API 请求会带
-  /// cookie，XPath 章节请求不带。
+  /// Whether stored plugin cookies are attached to the request. Historically
+  /// only search and API requests send cookies; XPath chapter requests do not.
   final bool includeCookies;
+  final bool followRedirects;
 }
 
 class RuleSearchParseResult {

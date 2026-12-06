@@ -24,6 +24,7 @@ class PluginSiteClient {
     Object? data,
     CancelToken? cancelToken,
     bool directConnection = false,
+    bool followRedirects = true,
     String bodyType = 'json',
   }) async {
     try {
@@ -66,6 +67,10 @@ class PluginSiteClient {
           method: method,
           responseType: ResponseType.plain,
           headers: requestHeaders,
+          followRedirects: followRedirects,
+          validateStatus: followRedirects
+              ? null
+              : (status) => status != null && status >= 200 && status < 300,
         ),
         cancelToken: cancelToken,
       );

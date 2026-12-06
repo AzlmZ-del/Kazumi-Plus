@@ -17,7 +17,7 @@ abstract interface class RuleRequestExecutor {
     CancelToken? cancelToken,
   });
 
-  /// 主动跑一遍规则的登录流程，并把新令牌缓存起来。
+  /// Runs the rule login flow and caches the new token.
   Future<String> login(
     RuleExecutionConfig config, {
     CancelToken? cancelToken,
@@ -102,17 +102,18 @@ class RuleEngine {
     }
   }
 
-  /// 把验证 webview 里抓到的 HTML 直接当作搜索结果解析，
-  /// 省掉验证之后的一次网络往返。不适用时（API/POST 规则）返回 null，
-  /// 页面解析不出结果时（仍是验证页、跳转页或空列表）也返回 null，
-  /// 调用方随后退回常规的重新搜索。
+  /// Parses HTML harvested from the captcha webview as a search result,
+  /// skipping one network round trip after verification. Returns null when
+  /// not applicable (API/POST rules) or when the page does not parse into
+  /// results (still a challenge page, redirect page, or empty list) — the
+  /// caller then falls back to a regular re-search.
   PluginSearchResponse? tryParseHarvestedSearch(
     RuleExecutionConfig config,
     String raw,
   ) {
     if (raw.trim().isEmpty) return null;
-    // webview 是用 GET 加载搜索地址的；API 模式与 POST 模式的规则
-    // 渲染出来的页面可能和真正的搜索响应不是一回事。
+    // The webview loads the search URL with GET; API-mode and POST-mode
+    // rules may render a different page than the real search response.
     if (config.searchMode == RuleMode.api || config.usePost) return null;
     try {
       final parsed = _xpathStrategy.parseSearch(raw, config);
@@ -186,9 +187,9 @@ class RuleEngine {
     }
   }
 
-  /// 按需执行登录流程（对应「点击登录」按钮），并把拿到的令牌缓存下来。
-  /// 复用 [_login]，所以失败会抛 [RuleAuthFailedException]，
-  /// 缺账号则抛 [RuleAuthRequiredException]。
+  /// Runs an explicit login and caches the token.
+  /// Throws [RuleAuthFailedException] on failure or
+  /// [RuleAuthRequiredException] when credentials are missing.
   Future<String> login(
     RuleExecutionConfig config, {
     CancelToken? cancelToken,
@@ -204,15 +205,14 @@ class RuleEngine {
     } on RuleAuthFailedException {
       rethrow;
     } finally {
-      // 碰一下 store 让 lint 看到这个依赖；真正的凭据校验由执行器负责。
+      // References the store for lint; the executor validates credentials.
       store.hasCredentials(config.pluginName);
     }
   }
 
-  /// 通过规则的播放接口为 [episodeUrl] 解析出媒体地址。
-  ///
-  /// 规则没有声明播放接口时抛 [ChapterErrorException]，
-  /// 调用方据此退回 webview。
+  /// Resolves [episodeUrl] through the rule's playback API.
+  /// Throws [ChapterErrorException] if no API is configured,
+  /// allowing the caller to fall back to the webview.
   Future<String> resolvePlayUrl(
     RuleExecutionConfig config,
     String episodeUrl, {
@@ -271,12 +271,14 @@ class RuleEngine {
         error.type == NetworkExceptionType.cancel;
   }
 
-  /// 判断一次失败的 XPath 搜索请求，实际返回的是不是反爬验证页。
+  /// Checks whether a failed XPath search request actually returned an
+  /// anti-crawler challenge page.
   ///
-  /// Dio 在 [XPathRuleStrategy.parseSearch] 有机会看响应体之前，
-  /// 就已经把非 2xx 响应拒掉了。被防护的站点常用 HTTP 403/429/503
-  /// 返回验证页，所以拿配置好的识别器去查 Dio 保留的响应体，
-  /// 命中就交给现有的验证流程处理。
+  /// Dio rejects non-2xx responses before [XPathRuleStrategy.parseSearch]
+  /// gets a chance to inspect the response body. Protected sites commonly
+  /// return challenge HTML with HTTP 403/429/503, so reuse the configured
+  /// captcha detector against the preserved Dio response body and hand the
+  /// request over to the existing captcha flow when it matches.
   bool _isCaptchaChallengeResponse(
     SearchErrorException error,
     RuleExecutionConfig config,
@@ -297,9 +299,9 @@ class RuleEngine {
 
     final response = rawError.response;
 
-    // Cloudflare 用这个响应头标记「托管验证」响应。
-    // 当响应体为空、被意外压缩，或某个平台上 Dio 就是拿不到内容时，
-    // 这个头就派上用场了。
+    // Cloudflare marks managed challenge responses with this header.
+    // This is useful when the body is empty, compressed unexpectedly, or
+    // otherwise unavailable to Dio on a specific platform.
     final cfMitigated = response?.headers.value('cf-mitigated');
     if (cfMitigated?.toLowerCase() == 'challenge') {
       return true;
@@ -325,8 +327,8 @@ class RuleEngine {
     }
   }
 
-  /// 把被部分跳过的节点暴露出来，这样即使规则整体成功，
-  /// 也能从日志里追到不完整的结果。
+  /// Surfaces partially-skipped nodes so incomplete results are traceable
+  /// from logs even when the rule succeeds overall.
   void _logDiagnostics(
     RuleExecutionConfig config,
     String phase,
@@ -355,9 +357,8 @@ class RuleEngine {
   }
 }
 
-/// 发送一个完全备好的请求并返回原始响应体。
-///
-/// 做成可注入，测试就能不联网地驱动生产执行器。
+/// Sends a prepared request and returns the raw response body.
+/// Injectable for testing the production executor without network access.
 typedef RuleTextSender = Future<String> Function(
   PreparedRuleRequest request,
   Map<String, dynamic> headers,
@@ -365,15 +366,14 @@ typedef RuleTextSender = Future<String> Function(
   RuleExecutionConfig config,
 );
 
-/// 执行规则请求，并按规则 `auth` 块声明的协议补上登录与令牌处理。
+/// Executes rule requests with login and token handling from the `auth` config.
 class DefaultRuleRequestExecutor implements RuleRequestExecutor {
   DefaultRuleRequestExecutor({RuleTextSender? textSender})
       : _textSender = textSender ?? _sendViaClient;
 
   final RuleTextSender _textSender;
 
-  /// 正在刷新中的令牌，避免重试本身又收到 401 时
-  /// 回头再触发一次重新登录，形成死循环。
+  /// Tracks active refreshes to prevent repeated 401s from causing login loops.
   final Set<String> _refreshing = {};
 
   static Future<String> _sendViaClient(
@@ -390,8 +390,9 @@ class DefaultRuleRequestExecutor implements RuleRequestExecutor {
       data: request.method == 'POST' ? request.body : null,
       cancelToken: cancelToken,
       directConnection: config.directConnection,
-      // 原生直连通道不走 Dio，body 序列化得自己按 bodyType 来
-      // （Dio 会按 content-type 自动把 Map 编成 JSON/form）。
+      followRedirects: request.followRedirects,
+      // Native direct transport serializes bodies by bodyType;
+      // Dio encodes maps as JSON or form data based on content-type.
       bodyType: request.bodyType,
     );
   }
@@ -405,7 +406,8 @@ class DefaultRuleRequestExecutor implements RuleRequestExecutor {
     if (config.auth != null && !_isLoginRequest(request, config)) {
       return _executeWithAuth(request, config, cancelToken: cancelToken);
     }
-    return _send(request, config, cancelToken: cancelToken);
+    return _send(request, config,
+        authenticated: config.auth != null, cancelToken: cancelToken);
   }
 
   @override
@@ -420,17 +422,18 @@ class DefaultRuleRequestExecutor implements RuleRequestExecutor {
     if (!store.hasCredentials(config.pluginName)) {
       throw RuleAuthRequiredException(config.pluginName);
     }
-    // 每次都重新登录：这个按钮本身就是一次凭据校验，
-    // 缓存的令牌不能掩盖一个已经失效的密码。
+    // Always log in again so a cached token cannot mask an invalid password.
     await store.clearToken(config.pluginName);
     return _login(config, cancelToken: cancelToken);
   }
 
-  /// 判断 [request] 是不是由规则自己的登录接口构造出来的，
-  /// 把令牌发回给签发它的地方没有任何意义。
+  /// Identifies login requests, which do not need the token they obtain.
   bool _isLoginRequest(PreparedRuleRequest request, RuleExecutionConfig config) {
-    final loginUrl = config.auth!.login.url.trim();
-    return loginUrl.isNotEmpty && request.url.startsWith(loginUrl);
+    final login = Uri.tryParse(config.auth!.login.url.trim());
+    final target = Uri.tryParse(request.url);
+    return login != null && target != null &&
+        login.scheme == target.scheme && login.authority == target.authority &&
+        login.path == target.path && login.query == target.query;
   }
 
   Future<String> _executeWithAuth(
@@ -439,6 +442,7 @@ class DefaultRuleRequestExecutor implements RuleRequestExecutor {
     CancelToken? cancelToken,
   }) async {
     final auth = config.auth!;
+    _validateAuthUrl(request.url);
     final store = PluginCredentialsStore.instance;
     if (!store.hasCredentials(config.pluginName)) {
       throw RuleAuthRequiredException(config.pluginName);
@@ -458,7 +462,7 @@ class DefaultRuleRequestExecutor implements RuleRequestExecutor {
       if (_refreshing.contains(config.pluginName)) rethrow;
       _refreshing.add(config.pluginName);
       try {
-        // 缓存的令牌被拒了：丢掉它，再登录一次。
+        // Discard the rejected token and log in again.
         await store.clearToken(config.pluginName);
         final fresh = await _login(config, cancelToken: cancelToken);
         return await _send(request, config,
@@ -469,22 +473,27 @@ class DefaultRuleRequestExecutor implements RuleRequestExecutor {
     }
   }
 
-  /// 跑规则的登录请求，取出令牌并缓存。
+  /// Runs the login request, extracts the token, and caches it.
   Future<String> _login(
     RuleExecutionConfig config, {
     CancelToken? cancelToken,
   }) async {
     final auth = config.auth!;
     final store = PluginCredentialsStore.instance;
-    final username = store.usernameFor(config.pluginName) ?? '';
-    final password = store.passwordFor(config.pluginName) ?? '';
     try {
+      _validateAuthUrl(auth.login.url.trim());
+      final credentialTemplate = RegExp(r'@(username|password)');
+      if (credentialTemplate.hasMatch(auth.login.url) ||
+          credentialTemplate.hasMatch(auth.login.query.toString())) {
+        throw const ApiRuleFormatException('登录账号密码不能放在 URL 或查询参数中');
+      }
       final request = const ApiRuleStrategy()
           .prepareRequest(auth.login, <String, Object?>{
-        'username': username,
-        'password': password,
+        'username': store.usernameFor(config.pluginName) ?? '',
+        'password': store.passwordFor(config.pluginName) ?? '',
       });
-      final raw = await _send(request, config, cancelToken: cancelToken);
+      final raw = await _send(request, config,
+          authenticated: true, cancelToken: cancelToken);
       final document = const ApiRuleStrategy().decodeResponse(raw);
       final value = RestrictedJsonPath.readFirst(document, auth.tokenPath);
       final token = value?.toString() ?? '';
@@ -498,8 +507,8 @@ class DefaultRuleRequestExecutor implements RuleRequestExecutor {
     } on ApiRuleFormatException catch (error) {
       throw RuleAuthFailedException(config.pluginName, cause: error);
     } on NetworkException catch (error) {
-      // 登录接口返回 401/403 说明账号本身被拒；
-      // 其它情况（超时、DNS、5xx）是另一类问题。
+      // Login 401/403 indicates rejected credentials;
+      // timeouts, DNS failures, and 5xx responses indicate other failures.
       final status = error.statusCode;
       throw RuleAuthFailedException(
         config.pluginName,
@@ -509,12 +518,34 @@ class DefaultRuleRequestExecutor implements RuleRequestExecutor {
     }
   }
 
+  void _validateAuthUrl(String url) {
+    final uri = Uri.tryParse(url);
+    if (uri == null || uri.scheme != 'https' || uri.host.isEmpty ||
+        uri.authority.contains('@')) {
+      throw const ApiRuleFormatException('认证请求必须使用 HTTPS，且地址不能包含账号密码');
+    }
+  }
+
   Future<String> _send(
     PreparedRuleRequest request,
     RuleExecutionConfig config, {
     String? token,
+    bool authenticated = false,
     CancelToken? cancelToken,
   }) async {
+    if (authenticated || token != null) {
+      _validateAuthUrl(request.url);
+      request = PreparedRuleRequest(
+        method: request.method,
+        url: request.url,
+        headers: request.headers,
+        query: request.query,
+        bodyType: request.bodyType,
+        body: request.body,
+        includeCookies: request.includeCookies,
+        followRedirects: false,
+      );
+    }
     final cookieHeader = request.includeCookies
         ? await _cookieHeaderFor(config.pluginName, request.url)
         : '';
@@ -522,15 +553,15 @@ class DefaultRuleRequestExecutor implements RuleRequestExecutor {
         ? PluginCookieManager.instance.userAgentFor(config.pluginName)
         : null;
     final auth = config.auth;
-    // UA 优先级：clearance cookie 绑定的 UA > 规则自带 UA > 请求层默认值。
-    // clearance cookie 与签发它时的 User-Agent 绑定，
-    // 所以只要有验证过的 UA 就必须优先用它；
-    // 换成别的 UA 会让站点重新返回验证页。
+    // UA priority: verified clearance UA > rule UA > transport default.
+    // Clearance cookies are bound to the User-Agent they were issued to,
+    // so the verified UA overrides the rule's own; sending a different one
+    // would make the site serve the challenge page again.
     final ruleUserAgent = config.userAgent.trim();
     final userAgent = verifiedUserAgent ??
         (ruleUserAgent.isEmpty ? null : ruleUserAgent);
-    // 头名统一转小写，这样规则里写的 'User-Agent' 会与我们这条撞上，
-    // 而不是变成第二个互相冲突的头。
+    // Header names are lowercased so a rule-supplied 'User-Agent' collides
+    // with ours instead of being sent as a second, conflicting header.
     final headers = <String, dynamic>{
       'referer': '${config.baseUrl}/',
       if (cookieHeader.isNotEmpty) 'cookie': cookieHeader,
@@ -538,8 +569,7 @@ class DefaultRuleRequestExecutor implements RuleRequestExecutor {
         entry.key.toLowerCase(): entry.value,
       'user-agent': ?userAgent,
     };
-    // 认证令牌放在最后，这样它能盖过规则里写死的同名静态头
-    // （键统一小写就是为了让它们撞上，见上）。
+    // Add the token last to override any static rule header with the same name.
     final headerName = auth?.headerName.trim() ?? '';
     if (token != null && headerName.isNotEmpty) {
       headers[headerName.toLowerCase()] =

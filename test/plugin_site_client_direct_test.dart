@@ -265,6 +265,30 @@ void main() {
     },
   );
 
+  for (final direct in [false, true]) {
+    for (final status in [301, 302, 307, 308, 401]) {
+      test('auth redirect/status $status rejected (direct=$direct)', () async {
+        adapter = _RecordingAdapter(status: status, responseHeaders: {
+          'location': ['http://other.example/login'],
+        });
+        dio.httpClientAdapter = adapter;
+        await expectLater(client().requestText(
+          'https://example.com/login', method: 'POST',
+          data: {'password': 'dummy'}, followRedirects: false,
+          directConnection: direct,
+        ), throwsA(isA<NetworkException>().having(
+          (e) => e.statusCode, 'status', status)));
+        expect(adapter.requests, hasLength(1));
+        expect(adapter.requests.single.followRedirects, isFalse);
+      });
+    }
+  }
+
+  test('anonymous HTTP retains default redirect behavior', () async {
+    await client().requestText('http://example.com/search', method: 'GET');
+    expect(adapter.requests.single.followRedirects, isTrue);
+  });
+
   test(
     'ordinary sources use the configured route, not the direct gateway',
     () async {
