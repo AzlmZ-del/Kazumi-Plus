@@ -26,7 +26,6 @@ class SourceNetworkService {
       if (formatted != null) {
         return SourceNetworkRoute.proxy(
           Uri.parse(formatted),
-          allowBadCertificates: true,
         );
       }
     }

@@ -36,7 +36,6 @@ class ProxyAwareImageCacheManager extends CacheManager with ImageCacheManager {
     final proxy = _currentProxy();
     if (proxy != null) {
       client.findProxy = (_) => 'PROXY ${proxy.$1}:${proxy.$2}';
-      client.badCertificateCallback = (cert, host, port) => true;
     } else if (Platform.isWindows) {
       client.findProxy = SystemProxyService.findProxy;
     }
