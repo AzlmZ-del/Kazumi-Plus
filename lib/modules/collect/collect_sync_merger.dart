@@ -61,18 +61,38 @@ class CollectSyncMerger {
     required List<CollectedBangumi> remoteCollectibles,
     required List<CollectedBangumiChange> remoteChanges,
   }) {
-    final mergedCollectibles =
-        remoteCollectibles.map(_copyCollectible).toList();
-    final newLocalChanges = localChanges.where((localChange) {
-      return !remoteChanges
-          .any((remoteChange) => remoteChange.id == localChange.id);
-    }).toList()
-      ..sort((a, b) => a.timestamp.compareTo(b.timestamp));
+    final mergedCollectibles = remoteCollectibles
+        .map(_copyCollectible)
+        .toList();
+    final mergedChanges = <String, CollectedBangumiChange>{};
+    for (final change in [...remoteChanges, ...localChanges]) {
+      final existing = mergedChanges[change.syncKey];
+      if (existing != null && !existing.hasSamePayload(change)) {
+        throw const FormatException('Conflicting collectible event payloads');
+      }
+      mergedChanges[change.syncKey] = change;
+    }
+    final remoteKeys = remoteChanges.map((change) => change.syncKey).toSet();
+    final remoteLatest = <int, CollectedBangumiChange>{};
+    for (final change in remoteChanges) {
+      final previous = remoteLatest[change.bangumiID];
+      if (previous == null ||
+          CollectedBangumiChange.compare(change, previous) > 0) {
+        remoteLatest[change.bangumiID] = change;
+      }
+    }
+    final newLocalChanges = mergedChanges.values.where((change) {
+      final previous = remoteLatest[change.bangumiID];
+      return !remoteKeys.contains(change.syncKey) &&
+          (previous == null ||
+              CollectedBangumiChange.compare(change, previous) > 0);
+    }).toList()..sort(CollectedBangumiChange.compare);
 
     for (final change in newLocalChanges) {
       if (change.action == 3) {
-        mergedCollectibles
-            .removeWhere((item) => item.bangumiItem.id == change.bangumiID);
+        mergedCollectibles.removeWhere(
+          (item) => item.bangumiItem.id == change.bangumiID,
+        );
         continue;
       }
 
@@ -93,25 +113,19 @@ class CollectSyncMerger {
         (item) => item.bangumiItem.id == change.bangumiID,
       );
 
-      if (change.action == 1) {
+      if (change.action == 1 || change.action == 2) {
         if (index == -1) {
           mergedCollectibles.add(changedCollectible);
         } else {
           mergedCollectibles[index] = changedCollectible;
         }
-      } else if (change.action == 2 && index != -1) {
-        mergedCollectibles[index] = changedCollectible;
       }
     }
 
-    final mergedChanges = <int, CollectedBangumiChange>{
-      for (final change in remoteChanges) change.id: change,
-      for (final change in newLocalChanges) change.id: change,
-    }.values.toList();
-
     return CollectiblesMergeResult(
       collectibles: mergedCollectibles,
-      changes: mergedChanges,
+      changes: mergedChanges.values.toList()
+        ..sort(CollectedBangumiChange.compare),
     );
   }
 

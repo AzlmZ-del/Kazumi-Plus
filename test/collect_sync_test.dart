@@ -103,6 +103,113 @@ void main() {
       expect(mergeResult.changes.map((change) => change.id), [9, 10, 11, 12]);
     });
 
+    test('same legacy ID does not discard an unrelated local addition', () {
+      final merged = CollectSyncMerger.mergeWebDav(
+        localCollectibles: [_collect(1, CollectType.watching, 10)],
+        localChanges: [_change(10, 1, 1, CollectType.watching, 10)],
+        remoteCollectibles: [_collect(2, CollectType.watched, 10)],
+        remoteChanges: [_change(10, 2, 1, CollectType.watched, 10)],
+      );
+      expect(_typesById(merged.collectibles).keys, unorderedEquals([1, 2]));
+      expect(merged.changes, hasLength(2));
+    });
+
+    test('same legacy ID does not discard an unrelated local deletion', () {
+      final merged = CollectSyncMerger.mergeWebDav(
+        localCollectibles: const [],
+        localChanges: [_change(10, 1, 3, CollectType.watching, 10)],
+        remoteCollectibles: [
+          _collect(1, CollectType.watching, 5),
+          _collect(2, CollectType.watched, 10),
+        ],
+        remoteChanges: [_change(10, 2, 1, CollectType.watched, 10)],
+      );
+      expect(_typesById(merged.collectibles).keys, [2]);
+      expect(merged.changes, hasLength(2));
+    });
+
+    test('new event identities survive equal numeric IDs', () {
+      final a = CollectedBangumiChange(10, 1, 1, 1, 10, eventId: 'a');
+      final b = CollectedBangumiChange(10, 2, 1, 1, 10, eventId: 'b');
+      final first = CollectSyncMerger.mergeWebDav(
+        localCollectibles: [_collect(1, CollectType.watching, 10)], localChanges: [a],
+        remoteCollectibles: [_collect(2, CollectType.watching, 10)], remoteChanges: [b]);
+      final repeated = CollectSyncMerger.mergeWebDav(
+        localCollectibles: first.collectibles, localChanges: first.changes,
+        remoteCollectibles: first.collectibles, remoteChanges: first.changes);
+      expect(_typesById(first.collectibles).keys, unorderedEquals([1, 2]));
+      expect(repeated.changes.map((c) => c.syncKey), ['event:a', 'event:b']);
+    });
+
+    for (final side in ['local', 'remote', 'both']) {
+      test('same event identity with different payload fails: $side', () {
+        final a = CollectedBangumiChange(10, 1, 1, 1, 10, eventId: 'same');
+        final b = CollectedBangumiChange(10, 2, 3, 1, 10, eventId: 'same');
+        expect(() => CollectSyncMerger.mergeWebDav(
+          localCollectibles: const [], remoteCollectibles: const [],
+          localChanges: side == 'local' ? [a, b] : side == 'both' ? [a] : [],
+          remoteChanges: side == 'remote' ? [a, b] : side == 'both' ? [b] : []),
+          throwsFormatException);
+      });
+    }
+
+    test('same-second local sequence wins over random identity order', () {
+      final deleted = CollectedBangumiChange(10, 1, 3, 1, 10, eventId: 'z');
+      final added = CollectedBangumiChange(11, 1, 1, 1, 10, eventId: 'a');
+      final merged = CollectSyncMerger.mergeWebDav(
+        localCollectibles: [_collect(1, CollectType.watching, 10)],
+        localChanges: [added, deleted], remoteCollectibles: const [], remoteChanges: const []);
+      expect(_typesById(merged.collectibles), {1: CollectType.watching.value});
+      expect(merged.changes.map((c) => c.id), [10, 11]);
+    });
+
+    test('legacy collisions on one subject converge in both directions', () {
+      final added = _change(10, 1, 1, CollectType.watching, 10);
+      final deleted = _change(10, 1, 3, CollectType.watching, 10);
+      for (final reverse in [false, true]) {
+        final merged = CollectSyncMerger.mergeWebDav(
+          localCollectibles: reverse ? const [] : [_collect(1, CollectType.watching, 10)],
+          localChanges: [reverse ? deleted : added],
+          remoteCollectibles: reverse ? [_collect(1, CollectType.watching, 10)] : const [],
+          remoteChanges: [reverse ? added : deleted]);
+        expect(merged.collectibles, isEmpty);
+        expect(merged.changes, hasLength(2));
+      }
+    });
+
+    test('newer remote deletion blocks stale local addition without losing log', () {
+      final stale = _change(10, 1, 1, CollectType.watching, 10);
+      final deletion = _change(11, 1, 3, CollectType.watching, 20);
+      final merged = CollectSyncMerger.mergeWebDav(
+        localCollectibles: [_collect(1, CollectType.watching, 10)], localChanges: [stale],
+        remoteCollectibles: const [], remoteChanges: [deletion]);
+      expect(merged.collectibles, isEmpty);
+      expect(merged.changes, hasLength(2));
+    });
+
+    test('newer update after deletion converges in both directions', () {
+      final deletion = _change(10, 1, 3, CollectType.watching, 10);
+      final update = _change(11, 1, 2, CollectType.watched, 20);
+      for (final reverse in [false, true]) {
+        final merged = CollectSyncMerger.mergeWebDav(
+          localCollectibles: reverse ? const [] : [_collect(1, CollectType.watched, 20)],
+          localChanges: [reverse ? deletion : update],
+          remoteCollectibles: reverse ? [_collect(1, CollectType.watched, 20)] : const [],
+          remoteChanges: [reverse ? update : deletion]);
+        expect(_typesById(merged.collectibles), {1: CollectType.watched.value});
+      }
+    });
+
+    test('shared legacy log is not replayed or assigned a new identity', () {
+      final old = _change(10, 1, 1, CollectType.watching, 10);
+      final merged = CollectSyncMerger.mergeWebDav(
+        localCollectibles: [_collect(1, CollectType.watching, 10)], localChanges: [old, old],
+        remoteCollectibles: const [], remoteChanges: [old]);
+      expect(merged.collectibles, isEmpty);
+      expect(merged.changes.single.eventId, isNull);
+      expect(merged.changes.single.syncKey, old.syncKey);
+    });
+
     test('plans Bangumi changes after local and WebDAV already diverged', () {
       final webDavResult = CollectSyncMerger.mergeWebDav(
         localCollectibles: [
@@ -216,8 +323,8 @@ void main() {
     });
 
     test('webCalendarDays compares UTC+8 calendar day and favors local on the same day', () {
-      // 本机 2026-01-02 04:00（东八区），网页 2026-01-02 08:00（东八区）：
-      // 绝对时间网页更晚，但同属东八区 1 月 2 日 → 同日一律以本机为准。
+      // UTC+8: local Jan 2 04:00, web Jan 2 08:00.
+      // The web instant is later, but the same calendar day favors local.
       final local = _collectAt(1, CollectType.watching, DateTime.utc(2026, 1, 1, 20, 0));
       final remote = _remoteAt(1, BangumiCollectionType.watched, DateTime.utc(2026, 1, 2, 0, 0));
 
@@ -230,7 +337,7 @@ void main() {
       expect(webPlan.conflictUploads.map((u) => u.bangumiId), [1]);
       expect(webPlan.conflictLocalUpdates, isEmpty);
 
-      // 不带 webCalendarDays 时仍按绝对时间：网页更晚 → 回写本地。
+      // Without webCalendarDays, the later web instant updates local state.
       final instantPlan = CollectSyncMerger.planBangumi(
         localCollectibles: [local],
         remoteCollections: [remote],
@@ -241,10 +348,10 @@ void main() {
     });
 
     test('webCalendarDays decides by calendar day when local is strictly earlier or later', () {
-      // 本机东八区 1 月 1 日 18:00，网页东八区 1 月 2 日 04:00 → 网页日期更新。
+      // UTC+8: local Jan 1 18:00, web Jan 2 04:00; the web date wins.
       final olderLocal = _collectAt(1, CollectType.watching, DateTime.utc(2026, 1, 1, 10, 0));
       final newerRemote = _remoteAt(1, BangumiCollectionType.watched, DateTime.utc(2026, 1, 1, 20, 0));
-      // 本机东八区 1 月 3 日 09:00，网页东八区 1 月 2 日 23:59 → 本机日期更新。
+      // UTC+8: local Jan 3 09:00, web Jan 2 23:59; the local date wins.
       final newerLocal = _collectAt(2, CollectType.watched, DateTime.utc(2026, 1, 3, 1, 0));
       final olderRemote = _remoteAt(2, BangumiCollectionType.watching, DateTime.utc(2026, 1, 2, 15, 59));
 

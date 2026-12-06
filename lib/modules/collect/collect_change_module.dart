@@ -1,31 +1,72 @@
+import 'dart:math';
+
 import 'package:hive_ce/hive.dart';
 
 part 'collect_change_module.g.dart';
 
-// 存放收藏变更历史，用于和 WebDAV 增量同步。
+// The box stores the changes history of collected bangumi
+// The changes will be used to sync with webDav
 @HiveType(typeId: 5)
 class CollectedBangumiChange {
-  // 以秒级时间戳作主键：Hive key 上限 4294967295，且要避免多端同步时主键冲突。
+  // Legacy numeric sequence; syncKey provides the storage and sync identity.
   @HiveField(0)
   int id;
 
   @HiveField(1)
   int bangumiID;
 
-  // 1 = 新增，2 = 更新，3 = 删除。
+  // 1. add
+  // 2. update
+  // 3. delete
   @HiveField(2)
   int action;
 
-  // 1 = 在看，2 = 想看，3 = 搁置，4 = 看过，5 = 抛弃。
-  // 注意与 BangumiCollectionType（API 侧）编号不同，转换走 toCollectType()。
+  // 1 = watching, 2 = planned, 3 = on hold, 4 = watched, 5 = dropped.
+  // Values differ from the API BangumiCollectionType; convert with toCollectType().
   @HiveField(3)
   int type;
 
   @HiveField(4)
   int timestamp;
 
+  @HiveField(5)
+  final String? eventId;
+
   CollectedBangumiChange(
-      this.id, this.bangumiID, this.action, this.type, this.timestamp);
+    this.id,
+    this.bangumiID,
+    this.action,
+    this.type,
+    this.timestamp, {
+    this.eventId,
+  });
+
+  static String generateEventId() {
+    final random = Random.secure();
+    return List.generate(
+      16,
+      (_) => random.nextInt(256),
+    ).map((byte) => byte.toRadixString(16).padLeft(2, '0')).join();
+  }
+
+  // Legacy events have no device identity; retain distinct payloads on ID collision.
+  String get syncKey => eventId == null
+      ? 'legacy:$id:$bangumiID:$action:$type:$timestamp'
+      : 'event:$eventId';
+
+  bool hasSamePayload(CollectedBangumiChange other) =>
+      id == other.id &&
+      bangumiID == other.bangumiID &&
+      action == other.action &&
+      type == other.type &&
+      timestamp == other.timestamp;
+
+  static int compare(CollectedBangumiChange a, CollectedBangumiChange b) {
+    final time = a.timestamp.compareTo(b.timestamp);
+    if (time != 0) return time;
+    final sequence = a.id.compareTo(b.id);
+    return sequence != 0 ? sequence : a.syncKey.compareTo(b.syncKey);
+  }
 
   @override
   String toString() {

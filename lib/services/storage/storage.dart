@@ -18,7 +18,7 @@ import 'package:kazumi/services/storage/settings_keys.dart';
 export 'package:kazumi/services/storage/settings_keys.dart';
 
 class GStorage {
-  /// 不要再使用 favorites box，它已被 collectibles 取代。
+  /// Don't use favorites box, it's replaced by collectibles.
   static late Box<BangumiItem> favorites;
   static late Box<CollectedBangumi> collectibles;
   static late Box<History> histories;
@@ -28,26 +28,24 @@ class GStorage {
   static late Box<SearchHistory> searchHistory;
   static late Box<DownloadRecord> downloads;
 
-  /// Hive 目录路径，在 init() 里初始化。
+  /// Hive directory path, initialized during init()
   static String? _hivePath;
 
-  /// 用于串行化写操作的队列。
+  /// Queue to serialize write operations
   static Future<void> _collectChangesWriteQueue = Future.value();
 
-  /// 收藏数据发生变更后的通知钩子。
-  ///
-  /// 挂在 `appendCollectChange` 这个唯一的写入口上，本地备份之类的旁路
-  /// 订阅者不用去改每一个收藏操作，也不会漏掉 Bangumi 云端拉回来的变更。
-  /// 回调必须是 fire-and-forget 的轻量函数，真正的重活由订阅者自己排队。
+  /// Notifies subscribers of collection changes through `appendCollectChange`,
+  /// including changes fetched from Bangumi, without hooks at every call site.
+  /// Keep callbacks lightweight and fire-and-forget; subscribers queue heavy work.
   static void Function()? onCollectChanged;
 
-  /// 下一个可用的 ID。
+  /// Next ID
   static int _nextCollectChangeId = 0;
 
-  /// 标记下一个 ID 是否已初始化过。
+  /// Flag to indicate if the next ID has initialized
   static bool _collectChangeIdInitialized = false;
 
-  /// 保证收藏相关的写入串行执行。
+  /// Ensure collect-related write sequentially
   static Future<T> _runCollectChangesWriteExclusive<T>(
     Future<T> Function() action,
   ) {
@@ -69,16 +67,16 @@ class GStorage {
     return completer.future;
   }
 
-  /// 初始化 ID 生成器。
+  /// init id generator
   static void _initializeNextCollectChangeIdLocked() {
     if (_collectChangeIdInitialized) {
       return;
     }
 
     var maxExistingId = 0;
-    for (final key in collectChanges.keys) {
-      if (key is int && key > maxExistingId) {
-        maxExistingId = key;
+    for (final change in collectChanges.values) {
+      if (change.id > maxExistingId) {
+        maxExistingId = change.id;
       }
     }
 
@@ -86,12 +84,12 @@ class GStorage {
     _collectChangeIdInitialized = true;
   }
 
-  /// 为收藏变更生成 ID。
+  /// Generate id for collect change
   static int _generateCollectChangeIdLocked() {
     _initializeNextCollectChangeIdLocked();
 
     final currentSeconds = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    // 保证新 ID 大于任何已有 ID，否则取当前时间戳。
+    // Ensure ID is greater than any existing ID, or equal to current timestamp.
     var nextId = _nextCollectChangeId < currentSeconds
         ? currentSeconds
         : _nextCollectChangeId + 1;
@@ -102,7 +100,7 @@ class GStorage {
     return nextId;
   }
 
-  /// 追加一条收藏变更。
+  /// Append a new collect change
   static Future<CollectedBangumiChange> appendCollectChange({
     required int bangumiId,
     required int action,
@@ -116,15 +114,16 @@ class GStorage {
         action,
         type,
         timestamp ?? (DateTime.now().millisecondsSinceEpoch ~/ 1000),
+        eventId: CollectedBangumiChange.generateEventId(),
       );
-      await collectChanges.put(change.id, change);
+      await collectChanges.put(change.syncKey, change);
       await collectChanges.flush();
       _notifyCollectChanged();
       return change;
     });
   }
 
-  /// 通知订阅者收藏已变更。回调抛错不能影响写入本身。
+  /// Notifies subscribers without letting callback failures affect writes.
   static void _notifyCollectChanged() {
     try {
       onCollectChanged?.call();
@@ -133,7 +132,7 @@ class GStorage {
     }
   }
 
-  /// 用同一条写队列写入收藏项。
+  /// Put a collectible using the same write queue
   static Future<void> putCollectible(CollectedBangumi collectible) {
     return _runCollectChangesWriteExclusive(() async {
       await collectibles.put(collectible.bangumiItem.id, collectible);
@@ -141,7 +140,7 @@ class GStorage {
     });
   }
 
-  /// 用共享的收藏写队列删除收藏项。
+  /// Delete a collectible using the shared collect write queue.
   static Future<void> deleteCollectible(int bangumiId) {
     return _runCollectChangesWriteExclusive(() async {
       await collectibles.delete(bangumiId);
@@ -154,7 +153,7 @@ class GStorage {
 
     Hive.registerAdapters();
 
-    // 打开每个 box，并在数据损坏时自动恢复。
+    // Open each box with automatic recovery on corruption
     favorites = await _openBoxSafe<BangumiItem>('favorites');
     collectibles = await _openBoxSafe<CollectedBangumi>('collectibles');
     histories = await _openBoxSafe<History>('histories');
@@ -170,8 +169,8 @@ class GStorage {
     }
   }
 
-  /// 打开一个 Hive box，损坏时自动恢复。
-  /// box 一旦损坏就删掉重建一个空的。
+  /// Open a Hive box with automatic recovery on corruption.
+  /// If the box is corrupted, delete it and create a new empty one.
   static Future<Box<T>> _openBoxSafe<T>(String boxName) async {
     try {
       return await Hive.openBox<T>(boxName);
@@ -181,10 +180,10 @@ class GStorage {
         error: e,
       );
 
-      // 删掉损坏的 box 文件。
+      // Delete the corrupted box files
       await _deleteBoxFiles(boxName);
 
-      // 再打开一次（会新建一个空 box）。
+      // Try to open again (will create a new empty box)
       try {
         final box = await Hive.openBox<T>(boxName);
         KazumiLogger().i(
@@ -201,7 +200,7 @@ class GStorage {
     }
   }
 
-  /// 删除指定 box 名的 Hive 文件。
+  /// Delete Hive box files for a given box name
   static Future<void> _deleteBoxFiles(String boxName) async {
     if (_hivePath == null) return;
 
@@ -317,7 +316,7 @@ class GStorage {
         remoteChanges: remoteChanges,
       );
 
-      // 更新本地存储。
+      // Update local storage
       await collectibles.clear();
       for (var collect in mergeResult.collectibles) {
         await collectibles.put(collect.bangumiItem.id, collect);
@@ -326,7 +325,7 @@ class GStorage {
 
       await collectChanges.clear();
       for (var change in mergeResult.changes) {
-        await collectChanges.put(change.id, change);
+        await collectChanges.put(change.syncKey, change);
       }
       await collectChanges.flush();
 
@@ -359,15 +358,14 @@ class GStorage {
         .map((_) {});
   }
 
-  /// 整箱被替换后的通知（目前只有「从本地恢复设置」会触发）。
-  ///
-  /// 订阅方要按「设置已整体换掉」重新读一遍，而不是只看单个键的变更事件：
-  /// 恢复走的是 clear + putAll，一次性刷进去上百个键，逐键监听接不住。
+  /// Signals a full settings replacement, currently only during local restore.
+  /// Subscribers must reload all settings: per-key listeners cannot track
+  /// the bulk replacement performed by clear + putAll.
   static final _settingsReloaded = StreamController<void>.broadcast();
 
   static Stream<void> get settingsReloaded => _settingsReloaded.stream;
 
-  /// 设置整箱已被替换，通知所有订阅方重新读取。
+  /// Notifies subscribers to reload after a full settings replacement.
   static void notifySettingsReloaded() {
     if (!_settingsReloaded.isClosed) {
       _settingsReloaded.add(null);
@@ -401,10 +399,9 @@ class GStorage {
     await resetSettings(SettingsKeys.byGroup(SettingGroup.player));
   }
 
-  /// 不参与「设置备份」的键：账号密码、令牌与 WebDAV 口令。
-  ///
-  /// 设置箱是明文 Hive，整箱导出会把口令原样写进备份文件；这些键另走
-  /// `LocalBackupSection.credentials` 的 AES 通道。
+  /// Credentials excluded from plaintext Hive settings backups.
+  /// Passwords and tokens use the AES-encrypted
+  /// `LocalBackupSection.credentials` section instead.
   static const Set<String> settingBackupExcludedKeys = {
     'bangumiAccessToken',
     'bangumiWebCookie',
@@ -415,7 +412,7 @@ class GStorage {
     'webDavPasswd',
   };
 
-  /// Hive 用「小写箱名.hive」做文件名，见 [_boxFilePath]。
+  /// Hive uses lowercase box names for .hive files; see [_boxFilePath].
   static const String _settingsExportBoxName = 'kazumiSettingsExport';
 
   static const String _settingsRestoreBoxName = 'kazumiSettingsRestore';
@@ -423,10 +420,9 @@ class GStorage {
   static String _boxFilePath(String dirPath, String boxName) =>
       '$dirPath/${boxName.toLowerCase()}.hive';
 
-  /// 把设置箱整箱导出到 [filePath]。
-  ///
-  /// 不能直接复制 `.hive`：主箱运行期一直打开、只追加写，未压缩的内容还不在
-  /// 磁盘上，所以走「临时箱 + putAll」再拷文件。
+  /// Exports the settings box to [filePath].
+  /// Copy entries into a temporary box before copying its file; the open,
+  /// append-only main box may still contain unflushed writes.
   static Future<void> exportSettingsBox(
     String filePath, {
     Set<String> excludedKeys = settingBackupExcludedKeys,
@@ -459,10 +455,10 @@ class GStorage {
     );
   }
 
-  /// 用 [filePath] 里的备份整箱覆盖设置，返回备份里的键数。
-  ///
-  /// 备份里没有的键会被清掉；[excludedKeys] 例外，既不会从备份写回也不会被清空
-  /// —— 否则恢复一次「应用设置」会把刚恢复的凭据一起抹掉。先读完再清空。
+  /// Replaces settings from [filePath] and returns the backup entry count.
+  /// Keys absent from the backup are removed, except [excludedKeys], which
+  /// retain local values so settings restore cannot erase restored credentials.
+  /// Read the backup before clearing the main box.
   static Future<int> restoreSettingsBox(
     String filePath, {
     Set<String> excludedKeys = settingBackupExcludedKeys,
@@ -474,7 +470,7 @@ class GStorage {
     final tempDir = await _settingsTempDir();
     final Map<dynamic, dynamic> entries;
     try {
-      // Hive 按目录开箱、文件名取小写箱名，所以备份必须落到这个固定名字上。
+      // Hive opens boxes by directory and lowercase name; use this fixed filename.
       await backupFile.copy(
         _boxFilePath(tempDir.path, _settingsRestoreBoxName),
       );
@@ -506,14 +502,13 @@ class GStorage {
     KazumiLogger().i(
       'GStorage: settings restored. keys=${entries.length} total=${merged.length}',
     );
-    // 整箱换过之后逐键监听接不住，让界面自己重新读设置（主题、字号等）。
+    // Reload UI settings after bulk replacement bypasses per-key listeners.
     notifySettingsReloaded();
     return entries.length;
   }
 
-  /// 算出整箱覆盖后的键值：备份里的非凭据键全量替换，凭据键保留本机当前值。
-  ///
-  /// 抽成纯函数是为了可测 —— `_setting` 只有 App 启动后才存在。
+  /// Replaces non-credential settings from backup while retaining local credentials.
+  /// Kept pure for testing without the app-initialized `_setting` box.
   static Map<dynamic, dynamic> mergeSettingsForRestore({
     required Map<dynamic, dynamic> current,
     required Map<dynamic, dynamic> backup,
@@ -527,11 +522,11 @@ class GStorage {
     };
   }
 
-  /// Hive 按目录开箱，临时箱必须与主箱分处不同目录；系统临时区还能避开沙盒限制。
+  /// Isolates temporary boxes by directory and uses system temp to avoid sandbox limits.
   static Future<Directory> _settingsTempDir() =>
       Directory.systemTemp.createTemp('kazumi-settings-');
 
-  /// 临时目录清理失败不该影响备份结果，只记日志。
+  /// Logs cleanup failures without failing the backup.
   static Future<void> _deleteQuietly(Directory dir) async {
     try {
       if (await dir.exists()) await dir.delete(recursive: true);
