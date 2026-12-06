@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'package:kazumi/bean/settings/smooth_stepped_slider.dart';
 import 'package:kazumi/bean/widget/content_section.dart';
 import 'package:kazumi/bean/widget/split_list_row.dart';
 
@@ -223,11 +224,13 @@ class SettingsSliderTile extends StatelessWidget {
     required this.value,
     required this.valueLabel,
     this.valueLabelWidthReference,
+    this.onValueLabelTap,
     required this.min,
     required this.max,
     required this.onChanged,
     this.onChangeEnd,
     this.divisions,
+    this.smoothSteps = false,
     this.leading,
     this.description,
   });
@@ -237,10 +240,12 @@ class SettingsSliderTile extends StatelessWidget {
   final Widget? description;
   final String valueLabel;
   final String? valueLabelWidthReference;
+  final VoidCallback? onValueLabelTap;
   final double value;
   final double min;
   final double max;
   final int? divisions;
+  final bool smoothSteps;
   final ValueChanged<double> onChanged;
   final ValueChanged<double>? onChangeEnd;
 
@@ -283,35 +288,49 @@ class SettingsSliderTile extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 12),
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                decoration: BoxDecoration(
-                  color: colorScheme.secondaryContainer,
+              Material(
+                color: colorScheme.secondaryContainer,
+                borderRadius: BorderRadius.circular(8),
+                child: InkWell(
+                  onTap: onValueLabelTap,
                   borderRadius: BorderRadius.circular(8),
-                ),
-                child: SizedBox(
-                  width: labelWidth,
-                  child: Text(
-                    valueLabel,
-                    textAlign: labelWidth == null ? null : TextAlign.center,
-                    style: labelStyle,
+                  child: Padding(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    child: SizedBox(
+                      width: labelWidth,
+                      child: Text(
+                        valueLabel,
+                        textAlign: labelWidth == null ? null : TextAlign.center,
+                        style: labelStyle,
+                      ),
+                    ),
                   ),
                 ),
               ),
             ],
           ),
           const SizedBox(height: 8),
-          Slider(
-            value: value,
-            min: min,
-            max: max,
-            divisions: divisions,
-            showValueIndicator: ShowValueIndicator.never,
-            padding: EdgeInsets.zero,
-            onChanged: onChanged,
-            onChangeEnd: onChangeEnd,
-          ),
+          if (smoothSteps && divisions != null)
+            SmoothSteppedSlider(
+              value: value,
+              min: min,
+              max: max,
+              divisions: divisions!,
+              onChanged: onChanged,
+              onChangeEnd: onChangeEnd,
+            )
+          else
+            Slider(
+              value: value,
+              min: min,
+              max: max,
+              divisions: divisions,
+              showValueIndicator: ShowValueIndicator.never,
+              padding: EdgeInsets.zero,
+              onChanged: onChanged,
+              onChangeEnd: onChangeEnd,
+            ),
         ],
       ),
     );

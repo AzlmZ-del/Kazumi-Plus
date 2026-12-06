@@ -508,25 +508,32 @@ class _BangumiWebLoginCardState extends State<BangumiWebLoginCard> {
           padding: const EdgeInsets.only(top: 4),
           child: ValueListenableBuilder<double>(
             valueListenable: _intervalHours,
-            builder: (context, hours, _) => SettingsSliderTile(
-              leading: Icons.timer_outlined,
-              title: const Text('检测间隔'),
-              description: const Text('进页面时检查登录状态的间隔，超过就重新校验'),
-              // Discrete sliders animate towards every step, lagging behind drags.
-              value: hours,
-              min: 1,
-              max: 24,
-              valueLabel: '${hours.round()} 小时',
-              valueLabelWidthReference: '24 小时',
-              onChanged: (value) => _intervalHours.value = value,
-              onChangeEnd: (value) {
-                final hours = value.round();
-                _intervalHours.value = hours.toDouble();
-                GStorage.putSetting(
-                  SettingsKeys.bangumiWebValidateIntervalHours,
-                  hours,
-                );
-              },
+            builder: (context, hours, _) => SliderTheme(
+              // Keep all 24 ticks visible inside the narrower login card.
+              data: SliderTheme.of(context).copyWith(
+                tickMarkShape: const RoundSliderTickMarkShape(tickMarkRadius: 1),
+              ),
+              child: SettingsSliderTile(
+                leading: Icons.timer_outlined,
+                title: const Text('检测间隔'),
+                description: const Text('进页面时检查登录状态的间隔，超过就重新校验'),
+                value: hours,
+                min: 1,
+                max: 24,
+                divisions: 23,
+                smoothSteps: true,
+                valueLabel: '${hours.round()} 小时',
+                valueLabelWidthReference: '24 小时',
+                onChanged: (value) => _intervalHours.value = value,
+                onChangeEnd: (value) {
+                  final hours = value.round();
+                  _intervalHours.value = hours.toDouble();
+                  GStorage.putSetting(
+                    SettingsKeys.bangumiWebValidateIntervalHours,
+                    hours,
+                  );
+                },
+              ),
             ),
           ),
         ),

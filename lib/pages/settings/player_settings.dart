@@ -251,6 +251,7 @@ class _PlayerSettingsPageState extends State<PlayerSettingsPage> {
     required double max,
     required int divisions,
     required String Function(double) formatLabel,
+    required String valueLabelWidthReference,
     required ValueChanged<double> onChanged,
   }) {
     var draft = value;
@@ -263,7 +264,14 @@ class _PlayerSettingsPageState extends State<PlayerSettingsPage> {
         min: min,
         max: max,
         divisions: divisions,
-        valueLabel: formatLabel(draft),
+        smoothSteps: true,
+        valueLabelWidthReference: valueLabelWidthReference,
+        valueLabel: formatLabel(
+          min +
+              ((draft - min) / (max - min) * divisions).round() *
+                  (max - min) /
+                  divisions,
+        ),
         onChanged: (value) => setLocalState(() => draft = value),
         onChangeEnd: onChanged,
       ),
@@ -503,6 +511,7 @@ class _PlayerSettingsPageState extends State<PlayerSettingsPage> {
                 min: 0.25,
                 max: 3,
                 divisions: 11,
+                valueLabelWidthReference: '2.75x',
                 formatLabel: (value) =>
                     '${double.parse(value.toStringAsFixed(2))}x',
                 onChanged: (value) => updateDefaultPlaySpeed(
@@ -516,6 +525,7 @@ class _PlayerSettingsPageState extends State<PlayerSettingsPage> {
                 min: 1.25,
                 max: 3,
                 divisions: 7,
+                valueLabelWidthReference: '2.75x',
                 formatLabel: (value) =>
                     '${double.parse(value.toStringAsFixed(2))}x',
                 onChanged: (value) => updateDefaultShortcutForwardPlaySpeed(
@@ -529,6 +539,7 @@ class _PlayerSettingsPageState extends State<PlayerSettingsPage> {
                 min: 0,
                 max: 15,
                 divisions: 15,
+                valueLabelWidthReference: '15 秒',
                 formatLabel: (value) => '${value.round()} 秒',
                 onChanged: (value) {
                   final newArrowKeySkipTime = value.toInt();
@@ -559,6 +570,7 @@ class _PlayerSettingsPageState extends State<PlayerSettingsPage> {
                 min: _minPlayerControllerLayerDisappearSeconds,
                 max: _maxPlayerControllerLayerDisappearSeconds,
                 divisions: _playerControllerLayerDisappearDivisions,
+                valueLabelWidthReference: '9.5 秒',
                 formatLabel: formatPlayerControllerLayerDisappearSeconds,
                 onChanged: updatePlayerControllerLayerDisappearSeconds,
               ),

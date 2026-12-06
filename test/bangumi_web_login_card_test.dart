@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
 import 'package:kazumi/bean/settings/settings_list.dart';
@@ -88,6 +89,80 @@ void main() {
     });
   }
 
+  testWidgets(
+    'interval paints ticks on a phone-width track while idle and dragging',
+    (tester) async {
+      tester.view.physicalSize = const Size(360, 1000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData(
+            sliderTheme: const SliderThemeData(
+              // ignore: deprecated_member_use
+              year2023: false,
+              activeTickMarkColor: Colors.red,
+              inactiveTickMarkColor: Colors.red,
+            ),
+          ),
+          home: const Scaffold(
+            body: RepaintBoundary(
+              key: ValueKey('ticks-capture'),
+              child: Padding(
+                padding: EdgeInsets.symmetric(horizontal: 24),
+                child: SingleChildScrollView(child: BangumiWebLoginCard()),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('网页登录'));
+      await tester.pumpAndSettle();
+      final slider = find.byType(Slider);
+      await tester.ensureVisible(slider);
+      await tester.pumpAndSettle();
+      Future<void> expectVisibleTicks() async {
+        final boundary = tester.renderObject<RenderRepaintBoundary>(
+          find.byKey(const ValueKey('ticks-capture')),
+        );
+        final y = boundary.globalToLocal(tester.getCenter(slider)).dy.floor();
+        final count = await tester.runAsync(() async {
+          final image = await boundary.toImage();
+          final data = (await image.toByteData())!;
+          var runs = 0;
+          var previous = false;
+          for (var x = 0; x < image.width; x++) {
+            final offset = (y * image.width + x) * 4;
+            final red =
+                data.getUint8(offset) > 200 &&
+                data.getUint8(offset + 1) < 100 &&
+                data.getUint8(offset + 2) < 100;
+            if (red && !previous) runs++;
+            previous = red;
+          }
+          image.dispose();
+          return runs;
+        });
+        expect(count, greaterThanOrEqualTo(22));
+      }
+
+      await expectVisibleTicks();
+      final rect = tester.getRect(slider);
+      final gesture = await tester.startGesture(rect.center);
+      await tester.pump();
+      await gesture.moveTo(Offset(rect.left + rect.width * .7, rect.center.dy));
+      await tester.pump();
+      await expectVisibleTicks();
+      await tester.runAsync(() async {
+        await gesture.up();
+        await Hive.box('setting').flush();
+      });
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('interval tracks the pointer and persists only on release', (
     tester,
   ) async {
@@ -114,6 +189,7 @@ void main() {
     final gesture = await tester.startGesture(
       Offset(rect.left + rect.width * 5 / 23, rect.center.dy),
     );
+    await tester.pump();
     await gesture.moveTo(Offset(rect.left + rect.width * .7, rect.center.dy));
     await tester.pump();
     final slider = tester.widget<Slider>(sliderFinder);
@@ -144,6 +220,7 @@ void main() {
       finalHours,
     );
     expect(tester.widget<Slider>(sliderFinder).value, finalHours.toDouble());
+    expect(tester.widget<Slider>(sliderFinder).divisions, 23);
 
     await tester.runAsync(() async {
       await GStorage.putSetting(
