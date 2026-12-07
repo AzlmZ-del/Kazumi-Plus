@@ -24,6 +24,8 @@ dependencies:
   connectivity_plus: ^6.0.5
 
   path_provider: ^2.1.5
+  path_provider_platform_interface: ^2.1.2
+  path_provider_windows: ^2.3.0
   hive_ce: ^2.16.0
   hive_ce_flutter: ^2.3.3
   cached_network_image: ^3.4.1
@@ -106,14 +108,11 @@ dependencies:
   macos_secure_bookmarks: ^0.2.1
   share_plus: ^12.0.2
   fluttertoast: ^10.0.2
-  # 必须放在 dependencies，不能放 dev_dependencies。
-  # Flutter 3.50.0 的 release 构建会跳过 dev 依赖插件（Gradle 侧
-  # PluginHandler.kt:220），但 GeneratedPluginRegistrant.java 仍会注册它，
-  # 于是 javac 报「程序包 net.jonhanson.flutter_native_splash 不存在」。
+  # Keep this in dependencies: Flutter 3.50.0 release builds omit dev plugins,
+  # but GeneratedPluginRegistrant.java still registers them, causing javac errors.
   flutter_native_splash: ^2.4.3
 
 dev_dependencies:
-  path_provider_platform_interface: ^2.1.2
   plugin_platform_interface: ^2.1.8
   flutter_test:
     sdk: flutter
