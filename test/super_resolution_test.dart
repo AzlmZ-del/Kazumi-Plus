@@ -85,6 +85,27 @@ void main() {
     expect(selection, isNull);
   });
 
+  for (final height in [390.0, 479.0, 480.0, 700.0]) {
+    testWidgets('dialog adapts at the compact height boundary ($height)', (tester) async {
+      tester.view.physicalSize = Size(850, height);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await openDialog(tester, result: (_) {});
+      final compact = height < LayoutBreakpoint.compact['height']!;
+      expect(find.byIcon(Icons.auto_awesome_rounded),
+          compact ? findsNothing : findsOneWidget);
+      final title = tester.widget<Text>(find.text('超分辨率'));
+      expect(title.textAlign, compact ? TextAlign.start : TextAlign.center);
+      final apply = find.text('应用');
+      await tester.ensureVisible(apply);
+      await tester.tap(apply);
+      await tester.pumpAndSettle();
+      expect(find.byType(SuperResolutionDialog), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('dialog and rich help fit a narrow window', (tester) async {
     tester.view.physicalSize = const Size(390, 700);
     tester.view.devicePixelRatio = 1;
