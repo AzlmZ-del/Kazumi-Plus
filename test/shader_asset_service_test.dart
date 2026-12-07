@@ -42,6 +42,10 @@ void main() {
       for (final size in ['S', 'M', 'VL']) {
         expect(File(p.join(output.path, 'Anime4K_Restore_CNN_${size}_Compute.glsl'))
             .existsSync(), isTrue);
+        final mobileName = 'Anime4K_Restore_CNN_${size}_Compute_Mobile.glsl';
+        final bundled = await rootBundle.load('assets/shaders/$mobileName');
+        expect(await File(p.join(output.path, mobileName)).readAsBytes(),
+            bundled.buffer.asUint8List(bundled.offsetInBytes, bundled.lengthInBytes));
       }
     } finally {
       PathProviderPlatform.instance = original;

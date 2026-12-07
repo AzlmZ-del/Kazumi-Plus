@@ -15,22 +15,31 @@ void main() {
     expect(SuperResolutionShader.fromStorageValue(1), SuperResolutionShader.fragment);
     expect(SuperResolutionShader.fromStorageValue(-1), SuperResolutionShader.fragment);
     expect(SuperResolutionShader.fromStorageValue(2),
-        Platform.isWindows || Platform.isLinux
+        Platform.isWindows || Platform.isLinux || Platform.isAndroid
             ? SuperResolutionShader.compute
             : SuperResolutionShader.fragment);
   });
 
   test('both compute chains reference complete bundled shader assets', () {
-    for (final chain in [mpvAnime4KShadersCompute, mpvAnime4KShadersLiteCompute]) {
+    for (final chain in [
+      mpvAnime4KShadersCompute, mpvAnime4KShadersLiteCompute,
+      mpvAnime4KShadersComputeMobile, mpvAnime4KShadersLiteComputeMobile,
+    ]) {
       expect(chain.first, 'Anime4K_Clamp_Highlights.glsl');
       for (final name in chain) {
         final file = File('assets/shaders/$name');
         expect(file.existsSync(), isTrue, reason: name);
-        if (name.endsWith('_Compute.glsl')) {
+        if (name.contains('_Compute')) {
           expect(file.readAsStringSync(), contains('//!COMPUTE'));
         }
       }
     }
+    expect(mpvAnime4KShadersComputeMobile,
+        contains('Anime4K_Restore_CNN_VL_Compute_Mobile.glsl'));
+    expect(mpvAnime4KShadersLiteComputeMobile, containsAll([
+      'Anime4K_Restore_CNN_M_Compute_Mobile.glsl',
+      'Anime4K_Restore_CNN_S_Compute_Mobile.glsl',
+    ]));
     expect(mpvAnime4KShadersCompute, contains('Anime4K_Restore_CNN_VL_Compute.glsl'));
     expect(mpvAnime4KShadersLiteCompute, containsAll([
       'Anime4K_Restore_CNN_M_Compute.glsl', 'Anime4K_Restore_CNN_S_Compute.glsl',
@@ -38,12 +47,13 @@ void main() {
   });
 
   Future<void> openDialog(WidgetTester tester,
-      {required ValueChanged<SuperResolutionSelection?> result}) async {
+      {required ValueChanged<SuperResolutionSelection?> result,
+      SuperResolutionMode mode = SuperResolutionMode.off}) async {
     await tester.pumpWidget(MaterialApp(home: Builder(builder: (context) {
       return Scaffold(body: TextButton(onPressed: () async {
         result(await showDialog<SuperResolutionSelection>(context: context,
-            builder: (_) => const SuperResolutionDialog(
-                mode: SuperResolutionMode.off,
+            builder: (_) => SuperResolutionDialog(
+                mode: mode,
                 shader: SuperResolutionShader.fragment)));
       }, child: const Text('open')));
     })));
@@ -70,6 +80,37 @@ void main() {
             : SuperResolutionShader.fragment));
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('quality warning remains visible for an existing quality selection', (tester) async {
+    await openDialog(tester, mode: SuperResolutionMode.quality, result: (_) {});
+    expect(find.text('图形性能不足时可能卡顿'), findsOneWidget);
+    await tester.tap(find.text('效率档'));
+    await tester.pumpAndSettle();
+    expect(find.text('图形性能不足时可能卡顿'), findsNothing);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+  });
+
+  for (final width in [599.0, 600.0, 850.0]) {
+    testWidgets('compact layout switches groups at width boundary ($width)', (tester) async {
+      tester.view.physicalSize = Size(width, 390);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await openDialog(tester, result: (_) {});
+      if (SuperResolutionShader.selectable) {
+        final mode = tester.getTopLeft(find.text('档位'));
+        final shader = tester.getTopLeft(find.text('着色器'));
+        final sideBySide = width >= LayoutBreakpoint.compact['width']!;
+        expect((mode.dy - shader.dy).abs() < 1, sideBySide);
+        if (sideBySide) expect(shader.dx, greaterThan(mode.dx));
+      }
+      await tester.ensureVisible(find.text('应用'));
+      await tester.tap(find.text('应用'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets('cancel discards edited choices', (tester) async {
     var completed = false;
