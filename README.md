@@ -16,73 +16,117 @@
 
 ## 这是什么
 
-上游 [Kazumi](https://github.com/Predidit/Kazumi) 用最多五行 XPath 选择器构建规则来采集番剧。
-这个仓库是它的 fork，**规则引擎、播放器、弹幕、超分、追番、时间表等基础能力完全来自上游**，
-只在上面补了一批自用功能。
+上游 [Kazumi](https://github.com/Predidit/Kazumi) 是使用 Flutter 开发的番剧采集与在线观看程序，
+支持基于 XPath 的网页规则和基于 JSON API 的规则，以及播放器、弹幕、Anime4K 超分、追番、
+时间表、下载、跨设备同步、DLNA 投屏和 Syncplay 一起看等功能。
+这个仓库在上游基础上继续修改规则、网络、同步、下载及界面，按个人需求维护。
 
-应用显示名是 **Kazumi Plus**，`applicationId` 为 `com.patch.kazumi`，与官方版
-`com.predidit.kazumi` 不冲突，**两个版本可以同时装在一台机器上**。
+应用显示名是 **Kazumi Plus**。Android 的 `applicationId` 为 `com.patch.kazumi`，
+与官方版 `com.predidit.kazumi` 不冲突，**Android 上可以与官方版同时安装**。
 
 配套的规则仓库在 [**AzlmZ-del/Kazumi-Plus-Rules**](https://github.com/AzlmZ-del/Kazumi-Plus-Rules)。
 
-## 相对官方版多了什么
+## 主要改动
+
+以下按当前源码说明，部分改动可能尚未包含在最新安装包中，已发布内容请以对应 Release 的说明为准。
 
 | 功能 | 说明 |
 |---|---|
 | **多规则仓库** | 可同时挂多个第三方仓库，规则条目记录来源；目录聚合、同名去重、按仓库地址路由下载，另有独立管理页 |
-| **内置个人仓库** | 除官方仓库外，`AzlmZ-del/Kazumi-Plus-Rules` 也作为内置仓库常驻列表第二位（可关闭、不可删除） |
-| **加速方式可选** | 番剧条目、规则仓库、图片三处各自独立选择加速：直连 / ECH 加密握手 / 镜像。规则仓库的镜像还能在 gh-proxy、ghfast、GitCode 之间切换，只作用于两个内置仓库，第三方仓库不受影响 |
-| **规则登录与令牌** | 规则可声明登录接口，凭据本地保存、令牌缓存，401 自动重登；规则还能声明播放接口，绕开 WebView 直接取直链 |
-| **详情页增强** | 剧集页签、已播出/未播出区分、讨论行内展开或独立页面、「内部打开」 |
-| **Bangumi** | R18 条目搜索、无中文名条目可选保留、镜像取不到时回落到官方接口 |
-| **独立 applicationId** | 与官方版并存安装 |
+| **内置个人仓库** | 官方仓库与 `AzlmZ-del/Kazumi-Plus-Rules` 均内置，可关闭、不可删除；首次使用默认只启用个人仓库，官方仓库可手动开启 |
+| **网络加速** | Bangumi 接口与图片各自选择直连 / ECH / 镜像；规则仓库选择 GitHub 直连或镜像，提供 gh-proxy、ghfast、jsDelivr、GitCode 等选项和延迟检测 |
+| **规则登录与播放接口** | 规则可声明登录流程，本地保存凭据并缓存令牌，按配置在认证失效时重新登录；可通过播放接口解析视频直链 |
+| **详情页增强** | 剧集页签、已播出/未播出区分、剧集简介内联展开、独立剧集讨论页和内部浏览器 |
+| **Bangumi** | R18 条目搜索、无中文名条目可选保留；部分评论请求在镜像失败时回退官方 ECH 通道，有权限要求的内容仍需有效账号授权 |
+| **时间表增强** | 按放送时刻分组，显示平台档期与剧集标签；平台链接可在内部浏览器或系统浏览器中打开 |
+| **下载增强** | 下载线路选择、从已有记录继续添加剧集；Android 可将已下载的本地 HLS 重封装为 MP4，并保留独立的弹幕缓存文件 |
+| **同步与备份** | 扩展 Bangumi Token / 网页会话登录与追番冲突处理；WebDAV 可选同步历史、收藏、弹幕屏蔽词及备份账号信息，另有本地备份与恢复 |
+| **独立 Android 包名** | Android 上与官方版并存安装 |
 
-规则文件里这些字段**只有本版认识**，官方版会直接忽略，所以用了 API 模式的规则必须配本版：
+规则仓库的镜像改写只作用于两个内置仓库，第三方仓库按其配置地址访问。
+GitCode 只镜像官方仓库，个人仓库在该选项下回退到 gh-proxy。
 
-| 字段 | 用途 |
-|---|---|
-| `auth` | 规则登录流程、`tokenPath`、`refreshOnStatus` |
-| `searchApiConfig` / `chapterApiConfig` | API 模式取数（`searchMode: api`） |
-| `episodePage` / `play` | 播放直链接口 |
-| `antiCrawlerConfig` | 验证码流程 |
+## 规则与兼容性
+
+当前上游也支持 JSON API 规则与验证码配置。搜索和章节可分别选择 XPath / API，
+也可混合使用；API 模式本身不要求使用本版。以下区分上游共有字段与本版扩展：
+
+| 字段 | 用途 | 兼容性 |
+|---|---|---|
+| `searchMode` / `chapterMode` | 分别选择 `xpath` 或 `api` | 当前上游已支持 |
+| `searchApiConfig` / `chapterApiConfig` | API 请求与响应字段映射 | 当前上游已支持 |
+| `chapterApiConfig.episodePage` | 生成剧集播放页 URL 的模板 | 当前上游已支持 |
+| `antiCrawlerConfig` | XPath 搜索的验证码配置 | 当前上游已支持 |
+| `auth` | 登录请求、`tokenPath`、令牌请求头与 `refreshOnStatus` | 本版扩展 |
+| `chapterApiConfig.play` | 将剧集入口解析为媒体直链的 API 配置 | 本版扩展 |
+
+依赖 `auth` 或 `chapterApiConfig.play` 的规则需要本版；当前上游会忽略这些扩展，
+重新保存或导出时也不会保留。配置 `play` 后会跳过 WebView，接口解析失败时不会自动回退到 WebView。
+规则文件只描述登录流程，账号密码由用户在客户端填写。
 
 ## 安装
 
-只发 Android，只出 **arm64-v8a**。装最新版到 [Releases](../../releases) 下载，
-之后 **设置 → 关于软件 → 检查更新** 会读本仓库的 Release 并支持应用内覆盖升级。
+从本仓库的 [Releases](https://github.com/AzlmZ-del/Kazumi-Plus/releases) 下载，按设备选择：
 
-> 从早期 **debug 签名**的构建升级会失败（`INSTALL_FAILED_UPDATE_INCOMPATIBLE`），
-> 需要先卸载旧版。之后同签名的版本都能直接覆盖升级。
+| 平台 | 安装包 | 使用方式 |
+|---|---|---|
+| Android | **arm64-v8a APK** | 下载后安装；不提供其他 Android 架构的发布包 |
+| Windows x64 | **MSIX / ZIP** | MSIX 安装使用；ZIP 需完整解压后运行 `KazumiPlus.exe`，保留同目录的依赖与资源 |
 
-其余平台需自行构建。
+**设置 → 关于 → 检查更新** 读取本仓库的最新 Release，可下载安装包。
+Android 会调用系统安装器，Windows MSIX 会打开安装包；ZIP 需退出应用后手动解压替换。
+其他平台保留上游的构建配置，需自行构建，兼容性以实际构建与运行结果为准。
+
+> Android 覆盖升级需要包名、签名一致，且版本码不低于已安装版本。
+> 早期 debug 签名或使用不同密钥的自编译包，无法直接覆盖发布包，可能出现
+> `INSTALL_FAILED_UPDATE_INCOMPATIBLE`。需要卸载时，请先备份数据。
 
 ## 构建
 
-需要 Flutter 3.50.0（stable）与 Dart `>=3.10.0 <4.0.0`，工具链准备见
-[Flutter 官方文档](https://docs.flutter.dev/get-started/install)。中国大陆可能需要配 MavenCentral /
-GitHub / SourceForge 镜像。
+当前配置要求 **Flutter `>=3.50.2`**、Dart `>=3.10.0 <4.0.0`；可使用 Flutter 3.50.2
+及其自带的 Dart。工具链准备见 [Flutter 官方文档](https://docs.flutter.dev/get-started/install)。
+依赖还包含 GitHub 与原生构建资源，构建时需要相应的网络访问能力。
 
-弹弹play 与 Bangumi 镜像接口需要签名，凭据通过 `--dart-define` 在构建时注入：
-`DANDAN_APPID`/`DANDAN_KEY` → `DANDANAPI_APPID`/`DANDANAPI_KEY`，
-`MIRROR_APPID`/`MIRROR_KEY` → `KAZUMI_APPID`/`KAZUMI_KEY`。
-源码里只有 `String.fromEnvironment` 占位，没有任何真实值。
-常驻脚本会从仓库根目录的 `.env` 文件读取并注入（该文件已 gitignore，按上面的变量名自行创建即可）：
+- Android：准备 Android SDK、JDK（Android 发布工作流使用 JDK 21），当前固定 NDK 为 `28.2.13676358`。
+- Windows：在 Windows 上准备 Visual Studio 的“使用 C++ 的桌面开发”工作负载及 Windows SDK。
 
-```powershell
-.\build_apk.ps1            # Android，编完自动 adb install
-.\build_apk.ps1 -NoInstall # 只出包
-.\build_local.ps1          # Windows 桌面
+弹弹play 与 Bangumi 镜像接口的签名凭据通过以下四个 `--dart-define` 注入；
+凭据读取代码使用 `String.fromEnvironment`，默认值为空。未提供凭据时，相关接口可能不可用。
+Flutter 不会自动加载 `.env`；本机私有构建脚本未纳入版本库，公开构建请使用 Flutter 命令。
+
+先在仓库根目录获取依赖：
+
+```bash
+flutter pub get
 ```
 
-等价的手工命令：
+Android arm64 示例（以下为 Bash 的续行语法，将占位值换成自己的凭据）：
 
 ```bash
 flutter build apk --release --split-per-abi --target-platform android-arm64 \
-  --dart-define=DANDANAPI_APPID=... \
-  --dart-define=DANDANAPI_KEY=... \
-  --dart-define=KAZUMI_APPID=... \
-  --dart-define=KAZUMI_KEY=...
+  --dart-define=DANDANAPI_APPID=YOUR_DANDAN_APPID \
+  --dart-define=DANDANAPI_KEY=YOUR_DANDAN_KEY \
+  --dart-define=KAZUMI_APPID=YOUR_MIRROR_APPID \
+  --dart-define=KAZUMI_KEY=YOUR_MIRROR_KEY
 ```
+
+产物为 `build/app/outputs/flutter-apk/app-arm64-v8a-release.apk`。
+Android 签名从本地 `android/key.properties` 读取，文件中的 `storeFile` 相对 `android/` 目录解析。
+未配置时会使用 debug 密钥，即使指定 `--release` 也无法覆盖使用发布密钥签名的版本。
+
+Windows x64 示例（PowerShell）：
+
+```powershell
+flutter build windows --release `
+  --dart-define=DANDANAPI_APPID=YOUR_DANDAN_APPID `
+  --dart-define=DANDANAPI_KEY=YOUR_DANDAN_KEY `
+  --dart-define=KAZUMI_APPID=YOUR_MIRROR_APPID `
+  --dart-define=KAZUMI_KEY=YOUR_MIRROR_KEY
+```
+
+产物位于 `build/windows/x64/runner/Release/`，分发时需保留整个目录。
+如需生成 MSIX，可在 Windows 构建完成后运行 `dart run msix:create`；当前配置不自动签名，
+生成可安装、可覆盖升级的 MSIX 还需配置相应的签名证书。
 
 ## 免责声明
 
