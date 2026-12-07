@@ -47,16 +47,13 @@ class _AppWidgetState extends State<AppWidget>
     windowManager.addListener(this);
     WidgetsBinding.instance.addObserver(this);
     _initializePlatformIntegrations();
-    // 启动就预热一次网页登录状态，免得进设置页才现查。
-    // 缓存窗口内（窗口 = 检测间隔滑块）不重复请求，不阻塞 UI。
+    // Warm the web session without blocking the UI; reuse the validation cache.
     unawaited(BangumiWebSession().warmUpOnStartup());
-    // 启动就预热当前季的放送排期：进时间表时「几点更新」chip 直接就位，
-    // 不会再有卡片先渲染、chip 一两秒后突然长出来的突兀过程。
-    // 失败静默，进页面仍会按需拉取；与页面侧共用内存缓存，不会重复请求。
+    // Warm the shared airing cache so schedule labels appear immediately.
+    // Ignore failures; pages can fetch the schedule on demand.
     unawaited(AiringScheduleService.instance.warmUpOnStartup());
-    // 后台静默刷新 Bangumi→AniList 映射表：0 点后首次启动或切换了「规则仓库
-    // 加速」档位时才会真正发请求，成功覆盖缓存、失败忽略，全程不打扰用户。
-    // 必须 unawaited：映射表用不到就绪状态，等它会拖慢启动。
+    // Refresh the mapping cache after midnight or a repository-route change.
+    // Do not await it: startup does not depend on the mapping being ready.
     unawaited(BgmAniListMap.refreshInBackground());
   }
 
@@ -103,12 +100,12 @@ class _AppWidgetState extends State<AppWidget>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    // 恢复本地备份会整箱替换设置，主题、字号等要当场重读，不然只能重启生效。
-    // 订阅放在这里而不是 initState：初始化阶段还拿不到 ThemeProvider。
+    // Reload theme and font settings after restore. Subscribe here because
+    // ThemeProvider is not available during initState.
     _settingsReloaded ??= GStorage.settingsReloaded.listen((_) {
       if (!mounted) return;
       final provider = context.read<ThemeProvider>();
-      // 清掉一次性守卫，再按存储重新应用主题与字体，并重建依赖主题的组件。
+      // Reset the guard and rebuild theme-dependent widgets from stored settings.
       _didApplyStoredThemeSettings = false;
       _applyStoredThemeSettings(provider);
       _syncWindowsTitleBarBrightness(provider);
@@ -219,7 +216,7 @@ class _AppWidgetState extends State<AppWidget>
     }
   }
 
-  // windowManager.close() 会触发这个处理；exit() 则绕过确认。
+  // windowManager.close() triggers this handler; exit() bypasses confirmation.
   @override
   Future<void> onWindowClose() async {
     if (_isHandlingWindowClose || !mounted) return;
@@ -227,7 +224,7 @@ class _AppWidgetState extends State<AppWidget>
     try {
       var action = switch (GStorage.getSetting(SettingsKeys.exitBehavior)) {
         0 => ExitDialogAction.exit,
-        1 => ExitDialogAction.minimizeToTray,
+        1 when TrayService.isSupported => ExitDialogAction.minimizeToTray,
         _ => null,
       };
       if (action == null) {
@@ -331,9 +328,8 @@ class _AppWidgetState extends State<AppWidget>
           darkTheme: effectiveDarkTheme,
           themeMode: themeProvider.themeMode,
           scaffoldMessengerKey: rootScaffoldMessengerKey,
-          // FToast 需要一个自己的 Overlay 才能插入胶囊提示；把它挂在
-          // Navigator 外面，锚点 KazumiToastHost 位于该 Overlay 内部，
-          // 因此任何页面（含不传 context 的调用）都能借它弹 toast。
+          // Give FToast an Overlay outside the Navigator, with KazumiToastHost
+          // inside it, so every page can show toasts without a caller context.
           builder: (context, child) => FToastBuilder()(
             context,
             KazumiToastHost(

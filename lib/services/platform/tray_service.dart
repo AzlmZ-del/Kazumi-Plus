@@ -7,20 +7,18 @@ class TrayService {
 
   static bool _iconSet = false;
 
+  static bool get isSupported => Platform.isWindows || Platform.isMacOS;
+
   static Future<void> initialize() async {
+    if (!isSupported) return;
     if (Platform.isWindows) {
       await trayManager.setIcon('assets/images/logo/logo_lanczos.ico');
-    } else if (Platform.environment.containsKey('FLATPAK_ID') ||
-        Platform.environment.containsKey('SNAP')) {
-      await trayManager.setIcon('io.github.Predidit.Kazumi');
     } else {
       await trayManager.setIcon('assets/images/logo/logo_rounded.png');
     }
     _iconSet = true;
 
-    if (!Platform.isLinux) {
-      await trayManager.setToolTip('Kazumi Plus');
-    }
+    await trayManager.setToolTip('Kazumi Plus');
 
     Menu trayMenu = Menu(items: [
       MenuItem(key: 'show_window', label: '显示窗口'),
@@ -30,8 +28,7 @@ class TrayService {
     await trayManager.setContextMenu(trayMenu);
   }
 
-  /// 必须在 exit() 之前执行：该插件只在 WM_DESTROY 时才清理 Windows 图标，
-  /// 而它的销毁逻辑假定此前设置过图标。
+  /// Destroy the initialized tray icon before exit; Windows cleanup assumes it exists.
   static Future<void> dispose() async {
     if (!_iconSet) return;
     _iconSet = false;
