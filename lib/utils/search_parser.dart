@@ -107,7 +107,16 @@ class SearchFilterState {
       weekdays.isNotEmpty;
 
   SearchDateRange? get effectiveDateRange {
-    if (dateRange != null) return dateRange;
+    final custom = dateRange;
+    if (custom != null) {
+      final end = DateTime.tryParse(custom.end);
+      if (end == null) return custom;
+      // Custom dates include the displayed end day; API bounds are exclusive.
+      return SearchDateRange(
+        start: custom.start,
+        end: formatDateTime(DateTime(end.year, end.month, end.day + 1)),
+      );
+    }
     if (season.isEmpty) return null;
     return SearchParser.seasonToDateRange(season);
   }
