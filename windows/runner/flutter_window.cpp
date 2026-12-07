@@ -156,20 +156,40 @@ void FlutterWindow::RegisterStorageChannel() {
 
   storage_channel->SetMethodCallHandler([](const auto& call, auto result) {
     if (call.method_name().compare("getAvailableStorage") == 0) {
-      std::wstring path = L"C:\\";
       const auto* arguments = std::get_if<flutter::EncodableMap>(call.arguments());
+      const std::string* path_str = nullptr;
       if (arguments) {
-        auto path_it = arguments->find(flutter::EncodableValue("path"));
+        const auto path_it = arguments->find(flutter::EncodableValue("path"));
         if (path_it != arguments->end()) {
-          const std::string& path_str = std::get<std::string>(path_it->second);
-          // Extract drive root from path (e.g. "C:\Users\..." -> "C:\")
-          if (path_str.length() >= 2 && path_str[1] == ':') {
-            path = std::wstring(1, static_cast<wchar_t>(path_str[0])) + L":\\";
-          }
+          path_str = std::get_if<std::string>(&path_it->second);
         }
       }
+      if (!path_str || path_str->empty() ||
+          path_str->find('\0') != std::string::npos) {
+        result->Success(flutter::EncodableValue(static_cast<int64_t>(-1)));
+        return;
+      }
 
-      ULARGE_INTEGER free_bytes_available;
+      const int length = MultiByteToWideChar(
+          CP_UTF8, MB_ERR_INVALID_CHARS, path_str->c_str(), -1, nullptr, 0);
+      if (length == 0) {
+        result->Success(flutter::EncodableValue(static_cast<int64_t>(-1)));
+        return;
+      }
+      std::wstring path(length, L'\0');
+      if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path_str->c_str(),
+                              -1, path.data(), length) != length) {
+        result->Success(flutter::EncodableValue(static_cast<int64_t>(-1)));
+        return;
+      }
+      path.resize(length - 1);
+      for (auto& character : path) {
+        if (character == L'/') character = L'\\';
+      }
+      // Keep the full directory, including mount points; UNC queries need a separator.
+      if (path.back() != L'\\') path += L'\\';
+
+      ULARGE_INTEGER free_bytes_available{};
       if (GetDiskFreeSpaceExW(path.c_str(), &free_bytes_available, nullptr, nullptr)) {
         result->Success(flutter::EncodableValue(static_cast<int64_t>(free_bytes_available.QuadPart)));
       } else {
