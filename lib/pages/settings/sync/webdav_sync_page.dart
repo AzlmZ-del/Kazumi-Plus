@@ -184,12 +184,9 @@ class _WebDavSyncPageState extends State<WebDavSyncPage> {
       if (!_hasAnyCredential) {
         throw Exception('本地还没有可备份的账号信息');
       }
-      if (!webDav.initialized) {
-        await webDav.init();
-      } else {
-        await webDav.ping();
+      if (!await webDav.uploadCredentials()) {
+        throw Exception('WebDAV 或用户凭据备份已关闭，本次未上传');
       }
-      await webDav.uploadCredentials();
     },
   );
 

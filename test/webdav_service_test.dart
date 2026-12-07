@@ -60,7 +60,7 @@ void main() {
 
     expect(GStorage.getSetting(SettingsKeys.webDavEnable), isFalse);
     expect(webDav.initialized, isFalse);
-    // 内容开关是用户的选择，关主开关时保留；同步入口会同时判断两者。
+    // Preserve content preferences; sync entry points check both switches.
     expect(GStorage.getSetting(SettingsKeys.webDavEnableHistory), isTrue);
     expect(GStorage.getSetting(SettingsKeys.webDavEnableCollect), isTrue);
     expect(
@@ -75,6 +75,107 @@ void main() {
     expect(webDav.initialized, isFalse);
     await expectLater(webDav.setEnabled(true), throwsException);
     expect(GStorage.getSetting(SettingsKeys.webDavEnable), isFalse);
+  });
+
+  group('credential sync gates', () {
+    late _MemoryWebDavClient client;
+    const destination = '/kazumiSync/credentials.json';
+    setUp(() async {
+      client = _MemoryWebDavClient();
+      webDav.client = client;
+      webDav.initialized = true;
+      webDav.webDavLocalTempDirectory =
+          await Directory('${directory.path}/credentialTemp').create();
+      await GStorage.putSetting(SettingsKeys.webDavEnableCredentials, true);
+      await GStorage.putSetting(SettingsKeys.bangumiAccessToken, 'dummy-token');
+    });
+
+    for (final master in [false, true]) {
+      for (final credentials in [false, true]) {
+        test('automatic save obeys both flags ($master/$credentials)', () async {
+          await GStorage.putSetting(SettingsKeys.webDavEnable, master);
+          await GStorage.putSetting(SettingsKeys.webDavEnableCredentials, credentials);
+          await webDav.autoBackupCredentialsAfterSave();
+          expect(client.files.containsKey(destination), master && credentials);
+        });
+      }
+    }
+
+    for (final action in ['save', 'logout', 'expired', 'upload', 'remove']) {
+      test('$action does nothing when master is disabled', () async {
+        await GStorage.putSetting(SettingsKeys.webDavEnable, false);
+        client.files[destination] = 'unchanged';
+        webDav.initialized = false;
+        switch (action) {
+          case 'save': await webDav.autoBackupCredentialsAfterSave();
+          case 'logout': await webDav.syncCredentialsAfterLogout();
+          case 'expired': await webDav.syncCredentialsAfterCookieExpired();
+          case 'upload': await webDav.uploadCredentials();
+          case 'remove': await webDav.removeCredentials();
+        }
+        expect(client.operations, isEmpty);
+        expect(client.files[destination], 'unchanged');
+        expect(webDav.initialized, isFalse);
+      });
+    }
+
+    for (final flag in [SettingsKeys.webDavEnable, SettingsKeys.webDavEnableCredentials]) {
+      test('queued credential tasks recheck ${flag.name}', () async {
+        await GStorage.putSetting(SettingsKeys.webDavEnable, true);
+        final entered = Completer<void>();
+        final release = Completer<void>();
+        client.beforeUpload = () async {
+          if (!entered.isCompleted) entered.complete();
+          await release.future;
+        };
+        final running = webDav.uploadCredentials();
+        await entered.future;
+        final queued = [webDav.autoBackupCredentialsAfterSave(),
+          webDav.syncCredentialsAfterLogout(), webDav.syncCredentialsAfterCookieExpired(),
+          webDav.removeCredentials(), webDav.uploadCredentials()];
+        await GStorage.putSetting(flag, false);
+        release.complete();
+        await running;
+        final afterRunning = List<String>.of(client.operations);
+        await Future.wait(queued);
+        expect(client.operations, afterRunning);
+        expect(client.files.containsKey(destination), isTrue);
+      });
+    }
+
+    for (final upload in [false, true]) {
+      test('rechecks switches after remote preparation (upload=$upload)', () async {
+        await GStorage.putSetting(SettingsKeys.webDavEnable, true);
+        client.files[destination] = 'unchanged';
+        if (upload) {
+          client.beforeMkdir = () => GStorage.putSetting(SettingsKeys.webDavEnable, false);
+          expect(await webDav.uploadCredentials(), isFalse);
+        } else {
+          client.beforeList = () => GStorage.putSetting(SettingsKeys.webDavEnableCredentials, false);
+          await webDav.removeCredentials();
+        }
+        expect(client.files[destination], 'unchanged');
+        expect(client.operations.any((op) => op.startsWith('upload:') || op.startsWith('remove:')), isFalse);
+      });
+    }
+
+    test('manual connection test remains available when sync is off', () async {
+      await GStorage.putSetting(SettingsKeys.webDavEnable, false);
+      await webDav.testConnection();
+      expect(client.operations, ['ping']);
+    });
+
+    test('enabled logout and expiry refresh the encrypted backup', () async {
+      await GStorage.putSetting(SettingsKeys.webDavEnable, true);
+      await webDav.syncCredentialsAfterLogout();
+      expect(client.files.containsKey(destination), isTrue);
+      client.files.clear();
+      await webDav.syncCredentialsAfterCookieExpired();
+      expect(client.files.containsKey(destination), isTrue);
+      await GStorage.putSetting(SettingsKeys.bangumiAccessToken, '');
+      await webDav.syncCredentialsAfterLogout();
+      expect(client.files.containsKey(destination), isFalse);
+    });
   });
 
   group('danmaku shield sync', () {
@@ -248,14 +349,27 @@ void main() {
 class _MemoryWebDavClient implements webdav.Client {
   final files = <String, String>{};
   bool failUpload = false;
+  final operations = <String>[];
   Future<void> Function()? beforeUpload;
+  Future<void> Function()? beforeMkdir;
+  Future<void> Function()? beforeList;
 
   @override
-  Future<void> mkdir(String path, [CancelToken? cancelToken]) async {}
+  Future<void> ping([CancelToken? cancelToken]) async {
+    operations.add('ping');
+  }
+
+  @override
+  Future<void> mkdir(String path, [CancelToken? cancelToken]) async {
+    operations.add('mkdir:$path');
+    await beforeMkdir?.call();
+  }
 
   @override
   Future<List<webdav.File>> readDir(String path,
       [CancelToken? cancelToken]) async {
+    operations.add('list:$path');
+    await beforeList?.call();
     return [
       for (final entry in files.entries)
         if (entry.key.startsWith('$path/'))
@@ -277,6 +391,7 @@ class _MemoryWebDavClient implements webdav.Client {
   @override
   Future<void> writeFromFile(String localFilePath, String path,
       {void Function(int, int)? onProgress, CancelToken? cancelToken}) async {
+    operations.add('upload:$path');
     await beforeUpload?.call();
     if (failUpload) throw StateError('Upload failed');
     files[path] = await File(localFilePath).readAsString();
@@ -284,6 +399,7 @@ class _MemoryWebDavClient implements webdav.Client {
 
   @override
   Future<void> remove(String path, [CancelToken? cancelToken]) async {
+    operations.add('remove:$path');
     files.remove(path);
   }
 
