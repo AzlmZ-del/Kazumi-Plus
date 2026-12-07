@@ -33,8 +33,9 @@ class _BBCodeWidgetState extends State<BBCodeWidget> {
       if (hex.length == 6) {
         hex = "FF$hex";
       }
-      if (hex.length == 8) {
-        return Color(int.parse(hex, radix: 16));
+      if (RegExp(r'^[0-9a-fA-F]{8}$').hasMatch(hex)) {
+        final value = int.tryParse(hex, radix: 16);
+        return value == null ? null : Color(value);
       }
     }
     switch (hex) {
@@ -55,15 +56,21 @@ class _BBCodeWidgetState extends State<BBCodeWidget> {
 
   @override
   Widget build(BuildContext context) {
-    BBCodeParser.checkVersion();
-    final input = InputStream.fromString(widget.bbcode);
-    final lexer = BBCodeLexer(input);
-    final tokens = CommonTokenStream(lexer);
-    final parser = BBCodeParser(tokens);
-    final tree = parser.document();
     final bbcodeBaseListener = BBCodeBaseListener();
-    ParseTreeWalker.DEFAULT.walk(bbcodeBaseListener, tree);
     bbCodeTag.clear();
+    try {
+      BBCodeParser.checkVersion();
+      final input = InputStream.fromString(widget.bbcode);
+      final lexer = BBCodeLexer(input);
+      final tokens = CommonTokenStream(lexer);
+      final parser = BBCodeParser(tokens);
+      final tree = parser.document();
+      ParseTreeWalker.DEFAULT.walk(bbcodeBaseListener, tree);
+    } catch (_) {
+      return Text(widget.bbcode, textScaler: widget.textScaler);
+    } finally {
+      bbCodeTag.clear();
+    }
 
     final imageUrls = bbcodeBaseListener.bbcode
         .whereType<BBCodeImg>()
@@ -147,8 +154,8 @@ class _BBCodeWidgetState extends State<BBCodeWidget> {
                   ),
                 );
               } else if (e is BBCodeBgm) {
-                // id 段位对应 bangumi 三套图床路径：11/23 是 bgm 系列的 gif，
-                // 其余 bgm 用 png，24-32 是 tv01-tv09（补零），33 起 tv10 不带零。
+                // IDs 11/23 use bgm GIFs; other bgm IDs use PNGs.
+                // IDs 24-32 use zero-padded tv01-tv09; later IDs start at tv10.
                 String url;
                 if (e.id == 11 || e.id == 23) {
                   url = 'https://bangumi.tv/img/smiles/bgm/${e.id}.gif';
@@ -170,7 +177,7 @@ class _BBCodeWidgetState extends State<BBCodeWidget> {
                   ),
                 );
               } else if (e is BBCodeMusume) {
-                // musume 表情只在 lain.bgm.tv，与 bgm/sticker 的 bangumi.tv 不是同一图床。
+                // Musume images use lain.bgm.tv rather than the bgm/sticker host.
                 return WidgetSpan(
                   child: CachedNetworkImage(
                     imageUrl:

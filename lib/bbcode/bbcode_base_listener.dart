@@ -66,7 +66,7 @@ class BBCodeBaseListener implements BBCodeListener {
     }
   }
 
-  /// exit 按 enter 存的下标对区间内的 BBCodeText 叠加标志位（嵌套累积不覆盖）
+  /// Apply styles over the entered range without overwriting other style flags.
   void _exitTag(TagContext ctx) {
     final tagName = ctx.tagName?.text;
 
@@ -153,9 +153,11 @@ class BBCodeBaseListener implements BBCodeListener {
         break;
       case 'SIZE':
       case 'size':
+        final size = int.tryParse(ctx.attr?.text ?? '');
+        if (size == null || size <= 0) break;
         for (int i = bbCodeTag.size!; i < bbcode.length; i++) {
           if (bbcode.isNotEmpty && bbcode[i] is BBCodeText) {
-            bbcode[i].size = int.parse(ctx.attr!.text!);
+            bbcode[i].size = size;
           }
         }
         break;
@@ -206,7 +208,7 @@ class BBCodeBaseListener implements BBCodeListener {
 
   @override
   void enterBgm(BgmContext ctx) {
-    // 处理 (bgm35) 类型的表情
+    // Handle emoticons such as (bgm35).
     bbcode.add(BBCodeBgm(id: int.tryParse(ctx.id!.text!) ?? 0));
   }
 
@@ -215,7 +217,7 @@ class BBCodeBaseListener implements BBCodeListener {
 
   @override
   void enterMusume(MusumeContext ctx) {
-    // 处理 (musume_07) 类型的表情
+    // Handle emoticons such as (musume_07).
     bbcode.add(BBCodeMusume(id: int.tryParse(ctx.id!.text!) ?? 0));
   }
 
@@ -224,8 +226,8 @@ class BBCodeBaseListener implements BBCodeListener {
 
   @override
   void enterSticker(StickerContext ctx) {
-    // 处理 (=A=) 类型的表情
-    // ctx.start!.type 为 BBCode.tokens 内的 token 值
+    // Handle sticker tokens such as (=A=).
+    // ctx.start!.type is the token value in BBCode.tokens.
     bbcode.add(BBCodeSticker(id: ctx.start!.type - 11));
   }
 
