@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:kazumi/pages/player/player_item_panel.dart';
 import 'package:kazumi/pages/player/player_keyboard_shortcuts.dart';
 import 'package:kazumi/pages/player/controller/player_super_resolution.dart';
+import 'package:kazumi/pages/player/super_resolution_dialog.dart';
 import 'package:kazumi/pages/player/player_panel_hold.dart';
 import 'package:kazumi/pages/player/player_pointer_interaction.dart';
 import 'package:kazumi/pages/player/player_gesture_detector.dart';
@@ -118,7 +119,7 @@ class _PlayerItemState extends State<PlayerItem>
   late bool backgroundPlayback;
   late bool brightnessVolumeGesture;
 
-  // 自动隐藏延迟，单位毫秒。
+  // Auto-hide delay in milliseconds.
   late int playerControllerLayerDisappearTime;
 
   Timer? hideTimer;
@@ -159,7 +160,7 @@ class _PlayerItemState extends State<PlayerItem>
   void didChangeAppLifecycleState(AppLifecycleState state) async {
     super.didChangeAppLifecycleState(state);
     if (state == AppLifecycleState.paused && !backgroundPlayback) {
-      // 先挂起预取再 await 暂停：否则后到的恢复会被它覆盖，单靠 pause 预取仍在跑。
+      // Suspend before awaiting pause so a later resume wins; pause alone keeps prefetching.
       final suspend = playerController.playback.setPrefetchSuspended(true);
       if (playerController.playback.mediaPlayer != null &&
           playerController.playback.playerPlaying) {
@@ -216,7 +217,7 @@ class _PlayerItemState extends State<PlayerItem>
     }
     final bool playing = playerController.playback.playing;
     final bool danmakuEnabled = playerController.danmaku.danmakuOn;
-    // 画中画模式下量到的矩形就是那个小窗本身。
+    // In picture in picture the measured rect is the small window itself.
     final Rect? sourceRect = videoPageController.isPip
         ? _lastPipSourceRect
         : _androidPIPSourceRect();
@@ -239,7 +240,7 @@ class _PlayerItemState extends State<PlayerItem>
     );
   }
 
-  // Android 画中画要求传「含黑边的视频区域」的物理像素尺寸。
+  // Android PiP expects the letterboxed video bounds in physical pixels.
   Rect? _androidPIPSourceRect() {
     if (!mounted) {
       return null;
@@ -266,7 +267,7 @@ class _PlayerItemState extends State<PlayerItem>
         height: videoHeight * scale,
       );
     }
-    // 把适配后的视频矩形换算成窗口坐标，交给原生画中画。
+    // Convert the fitted video rectangle to window coordinates for native PiP.
     rect = MatrixUtils.transformRect(renderObject.getTransformTo(null), rect);
     final double ratio = MediaQuery.devicePixelRatioOf(context);
     return Rect.fromLTRB(
@@ -277,7 +278,7 @@ class _PlayerItemState extends State<PlayerItem>
     );
   }
 
-  // 进画中画之前先摘掉控制层，否则缩放动画期间会触发重建。
+  // Remove controls before PiP entry to avoid rebuilding during the resize animation.
   Future<void> enterAndroidPictureInPicture() async {
     if (!Platform.isAndroid || !mounted) {
       return;
@@ -603,8 +604,8 @@ class _PlayerItemState extends State<PlayerItem>
     }
   }
 
-  /// 退出播放页时把观看记录落到本地备份目录。
-  /// 不 await：播放页收尾不该等磁盘写。
+  /// Persists watch history to the local backup directory when leaving the player page.
+  /// Not awaited: player teardown should not wait for disk writes.
   void _backupHistoryLocally() {
     unawaited(_localBackup.autoBackupHistory());
   }
@@ -834,7 +835,7 @@ class _PlayerItemState extends State<PlayerItem>
       if (mounted) {
         hold.release();
         widget.keyboardFocus.requestFocus();
-        // 只恢复同一个本地播放，并遵守定时关闭的剩余时间。
+        // Resume only the same local playback, respecting the sleep timer.
         if (resume &&
             identical(player, playerController.playback.mediaPlayer) &&
             videoPageController.playbackEpisode == episode &&
@@ -861,11 +862,11 @@ class _PlayerItemState extends State<PlayerItem>
     _screenshotFeedbackController.forward(from: 0);
   }
 
-  Future<void> handleSuperResolutionChange(SuperResolutionMode mode) async {
+  Future<void> showSuperResolutionDialog() async {
     if (!mounted) return;
 
-    // mediacodec_embed 渲染器无法套用超分辨率着色器。
-    if (Platform.isAndroid && mode != SuperResolutionMode.off) {
+    // The mediacodec_embed renderer cannot apply super-resolution shaders.
+    if (Platform.isAndroid) {
       final String androidVideoRenderer =
           GStorage.getSetting(SettingsKeys.androidVideoRenderer);
 
@@ -889,78 +890,25 @@ class _PlayerItemState extends State<PlayerItem>
       }
     }
 
-    final bool requiresPerformanceWarning = mode == SuperResolutionMode.quality;
-    final bool warningDisabled = GStorage.getSetting(
-      SettingsKeys.disableSuperResolutionWarning,
+    final selection = await KazumiDialog.show<SuperResolutionSelection>(
+      builder: (context) => SuperResolutionDialog(
+        mode: playerController.playback.superResolutionMode,
+        shader: SuperResolutionShader.fromStorageValue(
+          GStorage.getSetting(SettingsKeys.superResolutionShader),
+        ),
+      ),
     );
-
-    if (requiresPerformanceWarning && !warningDisabled) {
-      bool confirmed = false;
-
-      await KazumiDialog.show(builder: (context) {
-        bool dontAskAgain = false;
-
-        return StatefulBuilder(builder: (context, setState) {
-          return AlertDialog(
-            title: const Text('性能提示'),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text('启用超分辨率（质量档）可能会造成设备卡顿，是否继续？'),
-                const SizedBox(height: 12),
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Checkbox(
-                      value: dontAskAgain,
-                      onChanged: (value) =>
-                          setState(() => dontAskAgain = value ?? false),
-                    ),
-                    const Text('下次不再询问'),
-                  ],
-                ),
-              ],
-            ),
-            actions: [
-              TextButton(
-                onPressed: () async {
-                  if (dontAskAgain) {
-                    await GStorage.putSetting(
-                      SettingsKeys.disableSuperResolutionWarning,
-                      true,
-                    );
-                  }
-                  if (!context.mounted) return;
-                  KazumiDialog.dismiss(context: context);
-                },
-                child: const Text('取消'),
-              ),
-              TextButton(
-                onPressed: () async {
-                  confirmed = true;
-                  if (dontAskAgain) {
-                    await GStorage.putSetting(
-                      SettingsKeys.disableSuperResolutionWarning,
-                      true,
-                    );
-                  }
-                  if (!context.mounted) return;
-                  KazumiDialog.dismiss(context: context);
-                },
-                child: const Text('确认'),
-              ),
-            ],
-          );
-        });
-      });
-
-      if (confirmed && mounted) {
-        playerController.setShader(mode);
-      }
-    } else {
-      playerController.setShader(mode);
-    }
+    if (selection == null || !mounted) return;
+    final (mode, shader) = selection;
+    await GStorage.putSetting<int>(
+      SettingsKeys.defaultSuperResolutionMode,
+      mode.storageValue,
+    );
+    await GStorage.putSetting<int>(
+      SettingsKeys.superResolutionShader,
+      shader.storageValue,
+    );
+    await playerController.setShader(mode);
   }
 
   void handleFullscreen() {
@@ -973,7 +921,7 @@ class _PlayerItemState extends State<PlayerItem>
       playerController.panel.canHidePlayerPanel && _playerPanelHolds.isEmpty;
 
   void showVideoController({bool restartHideTimer = true}) {
-    // 重复转发会重启 ticker 并卡掉一帧，所以悬停事件不能转发。
+    // Re-forwarding restarts the ticker and stalls a frame, so hover must not.
     if (!_panelVisibilityController.isForwardOrCompleted) {
       _panelVisibilityController.forward();
     }
@@ -1019,7 +967,7 @@ class _PlayerItemState extends State<PlayerItem>
     }
   }
 
-  // 全屏切换与系统浮层可能在控制层释放前就把它销毁。
+  // Fullscreen and system overlays can dispose controls before their holds are released.
   void _releasePlayerPanelHolds() {
     for (final hold in _playerPanelHolds.toList()) {
       hold.releaseSilently();
@@ -1212,7 +1160,7 @@ class _PlayerItemState extends State<PlayerItem>
           videoPageController.roadList[playingSelection.road];
       if (playerController.playback.completed && !videoPageController.loading) {
         if (playerController.playback.resumedNearEnd) {
-          // 末尾附近的过期续播要重播，不要直接跳下一集。
+          // Replay stale near-end resumes instead of advancing to the next episode.
           unawaited(playerController.playback.restartFromBeginning());
         } else if (playingSelection.episode < playingRoadData.data.length &&
             autoPlayNext) {
@@ -1220,7 +1168,7 @@ class _PlayerItemState extends State<PlayerItem>
             episode: playingSelection.episode + 1,
             road: playingSelection.road,
           );
-          // 解析失败交给控制器上报，不要每个 tick 都重试。
+          // Let the controller report resolution failures without retrying every tick.
           final nextRef = videoPageController.resolveEpisode(nextSelection);
           if (nextRef != null) {
             KazumiDialog.showToast(message: '正在加载${nextRef.displayTitle}');
@@ -1362,8 +1310,8 @@ class _PlayerItemState extends State<PlayerItem>
 
   @override
   void dispose() {
-    // 播放资源的释放由路由级的 PlayerController 负责。
-    // 离开播放页是观看记录最完整的时刻，顺手把本地备份刷一次。
+    // The route-scoped PlayerController owns playback disposal.
+    // Leaving the player page is when watch history is most complete, so flush the local backup.
     _backupHistoryLocally();
     _fullscreenListener();
     _playerSizeListener();
@@ -1398,7 +1346,7 @@ class _PlayerItemState extends State<PlayerItem>
                   ? SystemMouseCursors.none
                   : SystemMouseCursors.basic,
               onHover: (PointerEvent pointerEvent) {
-                // Android 上点击也会发出悬停事件。
+                // Android taps can emit hover events.
                 if (isDesktop()) {
                   if (pointerEvent.position.dy > 50 &&
                       pointerEvent.position.dy <
@@ -1511,7 +1459,7 @@ class _PlayerItemState extends State<PlayerItem>
                           area: _danmakuArea,
                           opacity: _opacity,
                           fontSize: _fontSize,
-                          // 速度缩放要在 canvas 创建之后套用。
+                          // Speed scaling is applied after canvas creation.
                           duration: _danmakuDuration,
                           lineHeight: _danmakuLineHeight,
                           strokeWidth: _border ? _danmakuBorderSize : 0.0,
@@ -1545,8 +1493,8 @@ class _PlayerItemState extends State<PlayerItem>
                             handleProgressBarDragStart:
                                 handleProgressBarDragStart,
                             handleProgressBarDragEnd: handleProgressBarDragEnd,
-                            handleSuperResolutionChange:
-                                handleSuperResolutionChange,
+                            showSuperResolutionDialog:
+                                showSuperResolutionDialog,
                             onNextEpisode: () => handlePreNextEpisode('next'),
                             panelVisibilityController:
                                 _panelVisibilityController,

@@ -10,12 +10,14 @@ class StyleString {
 
 const String customAppFontFamily = "MI_Sans_Regular";
 
-/// 在 Flutter 还保留兼容开关期间，选用新版 Material 进度指示器外观。
+/// Opts into the newer Material progress indicator appearance while Flutter
+/// still exposes the compatibility flag.
 const ProgressIndicatorThemeData progressIndicatorTheme2024 =
     // ignore: deprecated_member_use
     ProgressIndicatorThemeData(year2023: false);
 
-/// 在 Flutter 还保留兼容开关期间，选用新版 Material 滑块外观。
+/// Opts into the newer Material slider appearance while Flutter still exposes
+/// the compatibility flag.
 const SliderThemeData sliderTheme2024 = SliderThemeData(
   // ignore: deprecated_member_use
   year2023: false,
@@ -33,7 +35,7 @@ const _pageTransitionBuilders = <TargetPlatform, PageTransitionsBuilder>{
 const PageTransitionsTheme pageTransitionsTheme2024 =
     PageTransitionsTheme(builders: _pageTransitionBuilders);
 
-// 只作用于设置页的导航器；全屏路由仍用应用主题。
+// Applied only to the settings navigator; fullscreen routes use the app theme.
 final PageTransitionsTheme settingsPageTransitionsTheme = PageTransitionsTheme(
   builders: {
     ..._pageTransitionBuilders,
@@ -42,13 +44,13 @@ final PageTransitionsTheme settingsPageTransitionsTheme = PageTransitionsTheme(
   },
 );
 
-/// 布局断点，依据 Google 的窗口尺寸分级：
+/// Layout breakpoint according to google:
 /// https://developer.android.com/develop/ui/compose/layouts/adaptive/use-window-size-classes.
 ///
-/// **这只是建议值：并非所有设备都满足断点要求，
-/// 实际布局还需要结合更多判断。**
+/// **It's only a suggestion since not every device meet the breakpoint requirement.
+/// You need to build layout with some more judgements.**
 ///
-/// 一些示例机型的竖屏宽 x 高：
+/// Some example device(portrait) width x height:
 ///
 /// * iPhone SE3: 375 x 667
 /// * iPhone 16: 393 x 852
@@ -60,10 +62,10 @@ class LayoutBreakpoint {
   static const Map<String, double> medium = {'width': 840, 'height': 900};
 }
 
-/// 随机UA列表
+/// Random UA list
 ///
-/// 供 WebView 使用：必须是完整浏览器 UA，否则站点会下发移动页或非 JS 页面。
-/// HTTP 请求请改用 [httpClientUserAgentsList]。
+/// For WebView: must be a full browser UA, otherwise sites serve mobile or non-JS pages.
+/// Use [httpClientUserAgentsList] for HTTP requests.
 const List<String> userAgentsList = [
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36',
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36',
@@ -76,18 +78,18 @@ const List<String> userAgentsList = [
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36 Edg/136.0.0.0',
 ];
 
-/// 内置浏览器的兜底 UA：规则里没配 userAgent 时用手机版，站点才会给移动页面。
+/// Fallback UA for the built-in browser: the mobile one when a rule sets no userAgent, so sites serve the mobile page.
 const String mobileUserAgent =
     'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Mobile Safari/537.36';
 
-/// HTTP 请求专用的随机 UA 列表。
+/// Random UA list dedicated to HTTP requests.
 ///
-/// Dart 的 `HttpClient` 使用 BoringSSL，TLS 指纹与浏览器差异很大。Cloudflare
-/// 一类 WAF 会交叉校验「UA 声称的浏览器」与「TLS 指纹是否匹配」：只要 UA 是完整
-/// 浏览器 UA 而 TLS 不是，就直接回 403 硬拦截页（不是可解的验证码）。
+/// Dart's `HttpClient` uses BoringSSL, whose TLS fingerprint differs greatly from browsers. Cloudflare
+/// and similar WAFs cross-check the claimed browser UA against the TLS fingerprint: a full
+/// browser UA with a non-browser TLS fingerprint gets a hard 403 block page (not a solvable captcha).
 ///
-/// 这里全部使用非浏览器 UA，让 UA 与 TLS 指纹自洽。实测 Chrome UA 在 Dart 下
-/// 必 403，而下列任意一条均 200。
+/// All entries here use non-browser UAs so the UA and TLS fingerprint agree. Measured: a Chrome UA under Dart
+/// always gets 403, while any entry below returns 200.
 const List<String> httpClientUserAgentsList = [
   'okhttp/4.9.0',
   'okhttp/4.12.0',
@@ -97,14 +99,14 @@ const List<String> httpClientUserAgentsList = [
   'CFNetwork/1410.0.3 Darwin/22.6.0',
 ];
 
-/// 随机HTTP请求头accept-language字段列表
+/// Random accept-language header values for HTTP requests
 const List<String> acceptLanguageList = [
   'zh-CN,zh;q=0.9',
   'zh-CN,zh;q=0.9,en;q=0.8,en-GB;q=0.7,en-US;q=0.6',
   'zh-CN,zh-TW;q=0.9,zh;q=0.8,en-US;q=0.7,en;q=0.6',
 ];
 
-/// Bangumi API 文档要求的UA格式
+/// UA format required by the Bangumi API docs
 Map<String, String> bangumiHTTPHeader = {
   'user-agent':
       'Predidit/Kazumi/${ApiEndpoints.version} (Android) (https://github.com/Predidit/Kazumi)',
@@ -112,7 +114,7 @@ Map<String, String> bangumiHTTPHeader = {
   'content-type': 'application/json'
 };
 
-/// 可选硬件解码器
+/// Selectable hardware decoders
 const Map<String, String> hardwareDecodersList = {
   'auto': '启用任意可用解码器',
   'auto-safe': '启用最佳解码器',
@@ -141,7 +143,7 @@ const Map<String, String> hardwareDecodersList = {
   'rkmpp': 'Rockchip MPP (仅部分Rockchip芯片)',
 };
 
-/// Android 可选视频渲染器
+/// Selectable Android video renderers
 const Map<String, String> androidVideoRenderersList = {
   'auto': '自动选择',
   'gpu': '基于 OpenGL, 通用和稳健的选项',
@@ -149,7 +151,7 @@ const Map<String, String> androidVideoRenderersList = {
   'mediacodec_embed': '功耗最低，不支持超分辨率',
 };
 
-/// 超分辨率滤镜
+/// Super-resolution filters
 const List<String> mpvAnime4KShaders = [
   'Anime4K_Clamp_Highlights.glsl',
   'Anime4K_Restore_CNN_VL.glsl',
@@ -159,7 +161,7 @@ const List<String> mpvAnime4KShaders = [
   'Anime4K_Upscale_CNN_x2_M.glsl'
 ];
 
-/// 超分辨率滤镜 (轻量)
+/// Super-resolution filters (lite)
 const List<String> mpvAnime4KShadersLite = [
   'Anime4K_Clamp_Highlights.glsl',
   'Anime4K_Restore_CNN_M.glsl',
@@ -170,7 +172,26 @@ const List<String> mpvAnime4KShadersLite = [
   'Anime4K_Upscale_CNN_x2_S.glsl'
 ];
 
-/// 可选播放倍速
+const List<String> mpvAnime4KShadersCompute = [
+  'Anime4K_Clamp_Highlights.glsl',
+  'Anime4K_Restore_CNN_VL_Compute.glsl',
+  'Anime4K_Upscale_CNN_x2_VL.glsl',
+  'Anime4K_AutoDownscalePre_x2.glsl',
+  'Anime4K_AutoDownscalePre_x4.glsl',
+  'Anime4K_Upscale_CNN_x2_M.glsl',
+];
+
+const List<String> mpvAnime4KShadersLiteCompute = [
+  'Anime4K_Clamp_Highlights.glsl',
+  'Anime4K_Restore_CNN_M_Compute.glsl',
+  'Anime4K_Restore_CNN_S_Compute.glsl',
+  'Anime4K_Upscale_CNN_x2_M.glsl',
+  'Anime4K_AutoDownscalePre_x2.glsl',
+  'Anime4K_AutoDownscalePre_x4.glsl',
+  'Anime4K_Upscale_CNN_x2_S.glsl',
+];
+
+/// Selectable playback speeds
 const List<double> defaultPlaySpeedList = [
   0.25,
   0.5,
@@ -186,8 +207,8 @@ const List<double> defaultPlaySpeedList = [
   3.0,
 ];
 
-/// 距视频结尾在此阈值内视为"已看完"：
-/// 保存历史时进度归零，续播起点落在其中时从头播放
+/// Within this threshold from the video end counts as "already watched":
+/// progress resets to zero when saving history, and a resume starting inside it plays from the beginning
 const Duration nearEndWatchedThreshold = Duration(seconds: 5);
 
 const String danmakuOnSvg = '''
@@ -197,16 +218,16 @@ const String danmakuOnSvg = '''
     </svg>
     ''';
 
-/// 可选播放器日志等级
-/// LogLevel 0: 错误 1: 警告 2: 简略 3: 详细 4: 调试（隐藏） 5: 全部（隐藏）
+/// Selectable player log levels
+/// LogLevel 0: Error 1: Warning 2: Brief 3: Detailed 4: Debug (hidden) 5: All (hidden)
 const Map<int, String> playerLogLevelMap = {
   0: "错误",
   1: "警告",
   2: "简略",
   3: "详细",
-  // 以下两个级别被MPV官方支持，但是输出内容过于冗长，暂时隐藏
-  // 4: "调试",
-  // 5: "全部",
+  // The two levels below are supported by MPV but too verbose, so they are hidden for now
+  // 4: "Debug",
+  // 5: "All",
 };
 
 final List<String> defaultAnimeTags = const [
@@ -227,7 +248,7 @@ final List<String> defaultAnimeTags = const [
   '异世界',
 ];
 
-// 播放器默认快捷键
+// Default player shortcuts
 final Map<String, List<String>> defaultShortcuts = const {
   'playorpause': [' '],
   'forward': ['Arrow Right'],
@@ -249,7 +270,7 @@ final Map<String, List<String>> defaultShortcuts = const {
   'speeddown': ['Z'],
 };
 
-// 键位别名
+// Key aliases
 final Map<String, String> keyAliases = {
   ' ': '空格',
   'Arrow Up': '↑',
@@ -262,7 +283,7 @@ final Map<String, String> keyAliases = {
   'Backspace': '退格',
 };
 
-//功能中文名对应
+// Chinese display names for actions
 final Map<String, String> shortcutsChineseName = {
   'playorpause': '播放 / 暂停',
   'forward': '快进 / 长按倍速',

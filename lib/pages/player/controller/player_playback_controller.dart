@@ -40,8 +40,8 @@ final class _OwnedPlayer {
   }
 
   Future<void> _dispose() async {
-    // 本地直连隧道不随单次 dispose 关闭：切集/换源都会重建播放器实例，
-    // 而隧道只是个轻量监听线程，跟随 App 生命周期即可，保证端口复用。
+    // The local direct tunnel is not closed together with a single dispose: switching
+    // episodes or sources rebuilds the player, while the tunnel is a lightweight listener that follows the app lifecycle and keeps the port reusable.
     try {
       await player.dispose();
     } catch (error, stackTrace) {
@@ -89,17 +89,17 @@ abstract class _PlayerPlaybackController with Store {
   int buttonSkipTime = 80;
   int arrowKeySkipTime = 10;
 
-  /// 历史记录传入的 offset
+  /// Offset passed in from history records
   int startOffset = 0;
 
-  /// 当前超分辨率模式
+  /// Current super-resolution mode
   @observable
   SuperResolutionMode superResolutionMode = SuperResolutionMode.off;
 
   @observable
   double volume = -1;
 
-  /// 手势调节时的精确音量，避免 UI 节流导致累计误差
+  /// Exact volume during gesture adjustment, avoiding accumulated error from UI throttling
   double preciseVolume = -1;
 
   @observable
@@ -149,8 +149,8 @@ abstract class _PlayerPlaybackController with Store {
     startOffset = 0;
   }
 
-  /// 本次会话是否从距结尾 [nearEndWatchedThreshold] 以内的位置起播。
-  /// 这样的"播放完成"并非真正看完，应从头重播而非切下一集
+  /// Whether this session starts within [nearEndWatchedThreshold] of the end.
+  /// Such a "completed" playback is not truly finished, so it should replay from the start instead of advancing to the next episode
   bool get resumedNearEnd {
     if (startOffset <= 0 || duration <= Duration.zero) {
       return false;
@@ -158,8 +158,8 @@ abstract class _PlayerPlaybackController with Store {
     return Duration(seconds: startOffset) >= duration - nearEndWatchedThreshold;
   }
 
-  /// 从头重播当前视频。[startOffset] 在重播落地后才归零，
-  /// 避免自动连播在此期间抢先触发
+  /// Replays the current video from the start. [startOffset] resets to zero only
+  /// after the replay lands, so auto-next cannot fire early in the meantime
   Future<void> restartFromBeginning() async {
     final player = mediaPlayer;
     if (player == null) {
@@ -220,11 +220,13 @@ abstract class _PlayerPlaybackController with Store {
     }
   }
 
-  /// Android 会切断后台应用的网络；预取中的 demuxer 会把 ffmpeg 的重连与
-  /// 分片重试全部耗光，并把流标记成 EOF，回到前台后播放就永久卡死。
-  /// 挂起时把预读窗口清零，既不发起新请求又能保留已缓冲的数据；
-  /// 恢复值取 mpv 默认值（media_kit 不会改动它们）。写入是串行的，
-  /// 且只应用最新的目标状态，所以快速前后台切换不会乱序。
+  /// Android blocks network access for backgrounded apps; a prefetching
+  /// demuxer then burns through ffmpeg's reconnect/segment retries and marks
+  /// the stream EOF, leaving playback permanently stuck once foregrounded.
+  /// Suspending zeroes the readahead window so no new requests are issued
+  /// while buffered data stays available; restore values are mpv defaults,
+  /// which media_kit leaves untouched. Writes are serialized and apply the
+  /// latest requested state, so rapid lifecycle flips cannot reorder.
   Future<void> setPrefetchSuspended(bool suspended) async {
     if (!Platform.isAndroid) {
       return;
@@ -305,9 +307,9 @@ abstract class _PlayerPlaybackController with Store {
       }
 
       var pp = player.platform as NativePlayer;
-      // media-kit 默认启用硬盘作为双重缓存，这可以维持大缓存的前提下减轻内存压力
-      // media-kit 内部硬盘缓存目录按照 Linux 配置，这导致该功能在其他平台上被损坏
-      // 该设置可以在所有平台上正确启用双重缓存
+      // media-kit enables the disk as a second cache by default, which keeps a large cache while relieving memory pressure
+      // media-kit configures its internal disk cache directory for Linux, which breaks the feature on other platforms
+      // This setting enables the second cache correctly on all platforms
       await pp.setProperty("demuxer-cache-dir", await getPlayerTempPath());
       if (!isCurrentPlayer(player)) {
         return await _discardIfNotCurrent(candidate);
@@ -367,9 +369,7 @@ abstract class _PlayerPlaybackController with Store {
         );
 
         if (androidVideoRenderer == 'auto') {
-          // Android 14 及以上使用基于 Vulkan 的 MPV GPU-NEXT 视频输出，着色器性能更好
-          // GPU-NEXT 需要 Vulkan 1.2 支持
-          // 避免 Android 13 及以下设备上部分机型 Vulkan 支持不佳导致的黑屏问题
+          // Older Vulkan drivers may render gpu-next as a black screen.
           final int androidSdkVersion =
               await PlatformEnvironmentService.getAndroidSdkVersion();
           if (!isCurrentPlayer(player)) {
@@ -484,6 +484,9 @@ abstract class _PlayerPlaybackController with Store {
       if (!identical(mediaPlayer, currentPlayer)) {
         return;
       }
+      final useCompute = SuperResolutionShader.fromStorageValue(
+        GStorage.getSetting(SettingsKeys.superResolutionShader),
+      ) == SuperResolutionShader.compute;
       switch (mode) {
         case SuperResolutionMode.efficiency:
           await pp.command([
@@ -492,7 +495,7 @@ abstract class _PlayerPlaybackController with Store {
             'set',
             buildShadersAbsolutePath(
               shaderAssetService.shadersDirectory.path,
-              mpvAnime4KShadersLite,
+              useCompute ? mpvAnime4KShadersLiteCompute : mpvAnime4KShadersLite,
             ),
           ]);
           break;
@@ -503,7 +506,7 @@ abstract class _PlayerPlaybackController with Store {
             'set',
             buildShadersAbsolutePath(
               shaderAssetService.shadersDirectory.path,
-              mpvAnime4KShaders,
+              useCompute ? mpvAnime4KShadersCompute : mpvAnime4KShaders,
             ),
           ]);
           break;
@@ -544,7 +547,7 @@ abstract class _PlayerPlaybackController with Store {
     volume = value;
   }
 
-  /// 外部来源（硬件键、系统面板等）变更音量时同步，并清除手势缓存
+  /// Syncs volume changes from external sources (hardware keys, system panel, etc.) and clears the gesture cache
   @action
   void applyExternalVolume(double value) {
     value = value.clamp(0.0, 100.0);
@@ -616,7 +619,8 @@ abstract class _PlayerPlaybackController with Store {
     videoController = null;
     playing = false;
     loading = true;
-    // media_kit 会在释放原生资源前先停掉播放，调试订阅可能与它并发取消。
+    // media_kit stops playback as part of disposal before releasing native
+    // resources. Debug subscriptions can be cancelled concurrently.
     await Future.wait([
       ownedPlayer?.dispose() ?? Future<void>.value(),
       _cancelDebugInfo(),
@@ -628,7 +632,7 @@ abstract class _PlayerPlaybackController with Store {
     if (player == null) {
       return null;
     }
-    // 用原生方式编码截帧：PlayerState 里的尺寸可能是过期的。
+    // Encode the captured frame natively; PlayerState dimensions may be stale.
     return player.safeScreenshot(format: 'image/png');
   }
 }

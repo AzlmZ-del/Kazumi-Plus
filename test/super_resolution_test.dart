@@ -1,0 +1,100 @@
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:kazumi/pages/player/controller/player_super_resolution.dart';
+import 'package:kazumi/pages/player/super_resolution_dialog.dart';
+import 'package:kazumi/utils/constants.dart';
+
+void main() {
+  test('stored shader values preserve compatibility and reject unknown values', () {
+    expect(SuperResolutionMode.fromStorageValue(-1), SuperResolutionMode.off);
+    for (final mode in SuperResolutionMode.values) {
+      expect(SuperResolutionMode.fromStorageValue(mode.storageValue), mode);
+    }
+    expect(SuperResolutionShader.fromStorageValue(1), SuperResolutionShader.fragment);
+    expect(SuperResolutionShader.fromStorageValue(-1), SuperResolutionShader.fragment);
+    expect(SuperResolutionShader.fromStorageValue(2),
+        Platform.isWindows || Platform.isLinux
+            ? SuperResolutionShader.compute
+            : SuperResolutionShader.fragment);
+  });
+
+  test('both compute chains reference complete bundled shader assets', () {
+    for (final chain in [mpvAnime4KShadersCompute, mpvAnime4KShadersLiteCompute]) {
+      expect(chain.first, 'Anime4K_Clamp_Highlights.glsl');
+      for (final name in chain) {
+        final file = File('assets/shaders/$name');
+        expect(file.existsSync(), isTrue, reason: name);
+        if (name.endsWith('_Compute.glsl')) {
+          expect(file.readAsStringSync(), contains('//!COMPUTE'));
+        }
+      }
+    }
+    expect(mpvAnime4KShadersCompute, contains('Anime4K_Restore_CNN_VL_Compute.glsl'));
+    expect(mpvAnime4KShadersLiteCompute, containsAll([
+      'Anime4K_Restore_CNN_M_Compute.glsl', 'Anime4K_Restore_CNN_S_Compute.glsl',
+    ]));
+  });
+
+  Future<void> openDialog(WidgetTester tester,
+      {required ValueChanged<SuperResolutionSelection?> result}) async {
+    await tester.pumpWidget(MaterialApp(home: Builder(builder: (context) {
+      return Scaffold(body: TextButton(onPressed: () async {
+        result(await showDialog<SuperResolutionSelection>(context: context,
+            builder: (_) => const SuperResolutionDialog(
+                mode: SuperResolutionMode.off,
+                shader: SuperResolutionShader.fragment)));
+      }, child: const Text('open')));
+    })));
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('apply returns both selections and warns for quality mode', (tester) async {
+    SuperResolutionSelection? selection;
+    await openDialog(tester, result: (value) => selection = value);
+    expect(find.text('图形性能不足时可能卡顿'), findsNothing);
+    await tester.tap(find.text('质量档'));
+    await tester.pumpAndSettle();
+    expect(find.text('图形性能不足时可能卡顿'), findsOneWidget);
+    if (SuperResolutionShader.selectable) {
+      await tester.tap(find.text('计算着色器'));
+      await tester.pumpAndSettle();
+    }
+    await tester.tap(find.text('应用'));
+    await tester.pumpAndSettle();
+    expect(selection, (SuperResolutionMode.quality,
+        SuperResolutionShader.selectable
+            ? SuperResolutionShader.compute
+            : SuperResolutionShader.fragment));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('cancel discards edited choices', (tester) async {
+    var completed = false;
+    SuperResolutionSelection? selection;
+    await openDialog(tester, result: (value) {
+      completed = true;
+      selection = value;
+    });
+    await tester.tap(find.text('效率档'));
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(completed, isTrue);
+    expect(selection, isNull);
+  });
+
+  testWidgets('dialog and rich help fit a narrow window', (tester) async {
+    tester.view.physicalSize = const Size(390, 700);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await openDialog(tester, result: (_) {});
+    await tester.tap(find.byIcon(Icons.help_outline_rounded).first);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+  });
+}
