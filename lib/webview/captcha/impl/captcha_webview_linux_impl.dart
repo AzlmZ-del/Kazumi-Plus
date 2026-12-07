@@ -18,11 +18,11 @@ class CaptchaWebviewLinuxImpl extends CaptchaWebviewController<Webview> {
     String userAgent = '',
     SourceNetworkRoute route = const SourceNetworkRoute.system(),
   }) async {
-    // desktop_webview_window 只暴露 setApplicationNameForUserAgent（在默认 UA
-    // 后追加一段），无法整体替换 UA，也没有注入请求头的入口。用 userScript
-    // 覆盖 navigator.userAgent 只能骗过页面 JS，HTTP 请求头仍是 WebKit 默认值，
-    // 对 Cloudflare 这类按请求头校验的 WAF 毫无作用，反而会制造「已对齐」的假象。
-    // 因此 Linux 保持随机浏览器 UA，UA 对齐能力只在能真正改请求头的平台生效。
+    // desktop_webview_window only exposes setApplicationNameForUserAgent, which
+    // appends to the default UA; it cannot replace the UA or inject request headers.
+    // Overriding navigator.userAgent with a userScript only affects page JS; HTTP
+    // headers retain the WebKit default, so header-based WAFs such as Cloudflare
+    // still reject the mismatch. Linux keeps the browser UA; other platforms align it.
     final proxyConfig = _getProxyConfiguration(route.proxyUrl);
     webviewController ??= await WebviewWindow.create(
       configuration: CreateConfiguration(headless: true, proxy: proxyConfig),
@@ -91,7 +91,7 @@ class CaptchaWebviewLinuxImpl extends CaptchaWebviewController<Webview> {
 
   Future<void> _onNavigationCompletion() async {
     if (webviewController?.isNavigating.value == false) {
-      // Type-1：之前见到过验证码图片，这里检查它是否已经消失。
+      // Type-1: captcha image was seen; check if it has disappeared.
       if (captchaWasFound) {
         final present = await _isCaptchaPresent();
         if (!present && !captchaDisappearedController.isClosed) {
@@ -102,7 +102,7 @@ class CaptchaWebviewLinuxImpl extends CaptchaWebviewController<Webview> {
           captchaDisappearedController.add(null);
         }
       }
-      // 自动化验证已标记为点击过，页面跳转即可确认成功。
+      // Automated verification marked a click; page navigation confirms success.
       if (buttonWasClicked && !captchaDisappearedController.isClosed) {
         logEventController.add(
           '[Captcha WebView] Button click and page navigated, verification done',
@@ -432,7 +432,6 @@ $script
       final cookieString = cookies
           .map((c) => '${c.name}=${c.value}')
           .join('; ');
-      logEventController.add('[Captcha WebView] Cookies: $cookieString');
       return cookieString;
     } catch (e) {
       KazumiLogger().e('[Captcha WebView] getCookieString error: $e');
@@ -470,9 +469,9 @@ $script
     }
   }
 
-  /// WebKitGTK 通过 jsc_value_to_json 返回结果，字符串会带外围双引号且内容
-  /// 被转义，必须解码后才能当作 HTML 或 UA 使用。旧 WebKit 若返回裸字符串，
-  /// 解码失败则按原值回落。
+  /// WebKitGTK returns JSON via jsc_value_to_json, quoting and escaping strings.
+  /// Decode them before using HTML or UA values. Older WebKit may return plain
+  /// strings; fall back to the raw value if decoding fails.
   String _decodeJsString(String? raw) {
     if (raw == null || raw.isEmpty) return '';
     try {

@@ -8,21 +8,21 @@ import 'package:kazumi/services/logging/logger.dart';
 import 'package:kazumi/utils/async_single_flight.dart';
 import 'package:kazumi/webview/captcha/captcha_webview_controller.dart';
 
-/// 验证码验证服务
+/// CAPTCHA verification service.
 ///
-/// 三种验证流程各自加载搜索页并等待验证通过：
+/// Three verification flows load the search page and wait for verification:
 ///
-/// - **类型1：图片验证码**（[loadForCaptcha] + [submitCaptcha]）
-///   监听验证码图片并经 [onCaptchaImageUrl] 交给 UI，UI 回传用户输入后
-///   在页面内填写并提交，验证码图片消失即视为通过。
-/// - **类型2：自动点击验证按钮**（[loadForButtonClick]）
-///   检测到按钮后自动点击，按钮消失或页面跳转即视为通过。
-/// - **类型3：自定义 JavaScript 验证**（[loadForCustomScript]）
-///   注入规则提供的脚本，脚本调用 KazumiCaptcha.done 或返回 true 即通过。
+/// - **Type 1: image CAPTCHA** ([loadForCaptcha] + [submitCaptcha]).
+///   Send detected images to the UI through [onCaptchaImageUrl], then fill in
+///   and submit the user input. The image disappearing signals success.
+/// - **Type 2: automatic button click** ([loadForButtonClick]).
+///   Click the detected button; its disappearance or navigation signals success.
+/// - **Type 3: custom JavaScript verification** ([loadForCustomScript]).
+///   Inject the rule script; KazumiCaptcha.done or a true return signals success.
 ///
-/// 验证通过后统一收尾：收割验证后页面的 HTML，保存 Cookie 与 User-Agent 到
-/// [PluginCookieManager]，再将 HTML 交给 onVerified。UI 能解析该 HTML 时直接
-/// 展示结果，否则回落到重新检索。
+/// After verification, harvest page HTML and save cookies and User-Agent to
+/// [PluginCookieManager], then pass the HTML to onVerified. The UI displays
+/// parsed results or falls back to another search.
 class CaptchaVerificationService {
   CaptchaVerificationService({
     SourceNetworkResolver? resolver,
@@ -56,11 +56,11 @@ class CaptchaVerificationService {
 
   CaptchaWebviewController? _controller;
 
-  /// 规则自带的 UA。WebView 必须与后续 dio 请求用同一个 UA，
-  /// 否则验证通过的 clearance cookie 会因 UA 不一致而立即失效。
+  /// The rule UA must match subsequent dio requests; otherwise clearance
+  /// cookies become invalid immediately due to the UA mismatch.
   String _ruleUserAgent = '';
 
-  /// 设置规则 UA，必须在首次加载页面前调用。
+  /// Set the rule UA before loading the first page.
   void applyRuleUserAgent(String userAgent) {
     _ruleUserAgent = userAgent;
   }
@@ -78,29 +78,29 @@ class CaptchaVerificationService {
   bool _disposed = false;
   String _pageUrl = '';
 
-  /// 共享收尾任务。收割页面需要数秒，期间用户仍可取消，两条路径便会同时
-  /// 对同一个 WebView 卸载页面和读取内容。汇合到同一次收尾以避免并发访问，
-  /// 也使 [cancelAndSave] 的 await 覆盖住调用方随后的 dispose。
+  /// Share finalization: harvesting takes seconds, and cancellation may otherwise
+  /// read and unload the same WebView concurrently. Joining the same task also
+  /// makes [cancelAndSave] await finalization before the caller disposes the view.
   final AsyncSingleFlight<String> _finalize = AsyncSingleFlight<String>();
 
   bool _outcomeClaimed = false;
 
-  /// 认领向 UI 提交结果的权利。
+  /// Claim the right to deliver the outcome to the UI.
   ///
-  /// 收尾任务的归属与结果的归属可以不同：成功路径先启动收尾，用户随后取消，
-  /// 此时应由取消提交结果。故在共享收尾之外单独仲裁——取消在 [cancelAndSave]
-  /// 入口同步认领，成功路径在收尾结束后认领，后到者放弃提交。
+  /// Finalization and outcome ownership may differ: success can start finalization
+  /// before cancellation claims the outcome. Arbitrate separately: [cancelAndSave]
+  /// claims synchronously; success claims after finalization. The later claim loses.
   bool _claimOutcome() {
     if (_outcomeClaimed) return false;
     _outcomeClaimed = true;
     return true;
   }
 
-  /// 订阅验证通过事件：收尾后把收割到的 HTML 交给 [onVerified]。
+  /// Listen for verification and deliver harvested HTML to [onVerified].
   ///
-  /// [onFinalizing] 在观察到验证通过、开始收尾之前触发。收尾需要数秒，
-  /// 调用方若对验证设有超时，必须以此为准而非 [onVerified]，
-  /// 否则超时会在收尾途中把已经成功的验证判成失败。
+  /// [onFinalizing] fires on verification before finalization takes several seconds.
+  /// Callers with a verification timeout must use this event, not [onVerified],
+  /// to avoid timing out a successful verification during finalization.
   void _listenForVerification(
     String pluginName,
     void Function(String pageHtml) onVerified, {
@@ -112,7 +112,7 @@ class CaptchaVerificationService {
 
     Future<void> onDisappeared() async {
       _disappearedSub?.cancel();
-      // 重新读取：订阅到事件之间可能已被 dispose 置空。
+      // Read again: dispose may have cleared the controller since subscription.
       final current = _controller;
       if (current == null) return;
       onFinalizing?.call();
@@ -169,11 +169,11 @@ class CaptchaVerificationService {
     }
   }
 
-  /// 加载指定页面并开始监听验证码图片
+  /// Load a page and start monitoring CAPTCHA images.
   ///
-  /// [url] 要加载的页面地址
-  /// [captchaXpath] 验证码图片元素的 XPath
-  /// [inputXpath] 可选，验证码输入框的 XPath。如果提供，会在检测验证码前先触发输入框的 focus 事件
+  /// [url] is the page URL.
+  /// [captchaXpath] selects the CAPTCHA image.
+  /// [inputXpath] optionally selects an input to focus before CAPTCHA detection.
   Future<void> loadForCaptcha(
     String url,
     String captchaXpath, {
@@ -197,9 +197,9 @@ class CaptchaVerificationService {
     KazumiLogger().i('[CaptchaVerificationService] Page loading: $url');
   }
 
-  /// 在页面中填写 [captchaCode] 并点击 [buttonXpath] 提交
+  /// Fill in [captchaCode] and click [buttonXpath] to submit.
   ///
-  /// [onFinalizing] 在验证通过、开始收尾时触发，早于 [onVerified] 数秒。
+  /// [onFinalizing] fires on verification, seconds before [onVerified].
   Future<void> submitCaptcha({
     required String captchaCode,
     required String inputXpath,
@@ -227,7 +227,7 @@ class CaptchaVerificationService {
     );
   }
 
-  /// 加载 [url] 并在检测到 [buttonXpath] 后自动点击
+  /// Load [url] and automatically click [buttonXpath] when detected.
   Future<void> loadForButtonClick({
     required String url,
     required String buttonXpath,
@@ -245,7 +245,7 @@ class CaptchaVerificationService {
     );
   }
 
-  /// 加载 [url] 并注入规则提供的验证脚本 [script]
+  /// Load [url] and inject the rule verification [script].
   Future<void> loadForCustomScript({
     required String url,
     required String script,
@@ -263,10 +263,10 @@ class CaptchaVerificationService {
     );
   }
 
-  /// 用户取消验证：认领结果提交权并保存已有 Cookie。
+  /// Cancel verification: claim the outcome and save existing cookies.
   ///
-  /// 认领必须发生在任何 await 之前，这样即使验证恰好在此刻通过，
-  /// 其 onVerified 也不会再提交结果，由调用方按取消语义收尾。
+  /// Claim before any await so a concurrent success cannot deliver onVerified;
+  /// the caller then finalizes the operation as cancelled.
   Future<void> cancelAndSave(String pluginName) async {
     _claimOutcome();
     if (!_cancelled.isCompleted) _cancelled.complete();
@@ -275,10 +275,10 @@ class CaptchaVerificationService {
     } catch (_) {}
     _disappearedSub?.cancel();
     _disappearedSub = null;
-    // 先取到本地：dispose 可能在两次 await 之间把 _controller 置空。
+    // Capture locally: dispose may clear _controller between awaits.
     final controller = _controller;
     if (controller == null || _pageUrl.isEmpty) return;
-    // 若验证成功路径已在收尾，这里会汇合到那一次并等它把 Cookie 存完。
+    // Join any success finalization already running and wait for cookies to save.
     await _finalize.run(
       () => _saveCookiesAndUnload(
         controller,
@@ -289,14 +289,14 @@ class CaptchaVerificationService {
     );
   }
 
-  /// 保存 Cookie 与 User-Agent 并卸载页面。
+  /// Save cookies and User-Agent, then unload the page.
   ///
-  /// [harvestHtml] 为 true 时先收割验证后页面的 HTML 并返回，
-  /// 供上层直接解析检索结果；取消路径不收割。
+  /// When [harvestHtml] is true, return the verified page HTML for the caller
+  /// to parse search results directly; cancellation skips harvesting.
   ///
-  /// 按契约不抛异常：成功与取消两条路径共享这一个 Future，任何异常都会同时
-  /// 打断两边——成功路径的 onVerified 不再触发，取消路径 onDismiss 里的
-  /// dispose 与回落检索也会被跳过。故内部兜住异常，尽力返回已取到的内容。
+  /// Must not throw: success and cancellation share this Future. An exception
+  /// would prevent onVerified and skip dispose and fallback search in onDismiss.
+  /// Catch errors here and return any content already harvested.
   Future<String> _saveCookiesAndUnload(
     CaptchaWebviewController controller,
     String pluginName, {
@@ -305,7 +305,7 @@ class CaptchaVerificationService {
   }) async {
     String pageHtml = '';
     try {
-      // 先收割：等待结果页稳定的同时，也让 JS 写入的 Cookie 落地后再读取。
+      // Harvest first: let the result page settle and JS cookies persist before reading.
       if (harvestHtml) {
         pageHtml = await _waitForPageHtml(controller);
         KazumiLogger().i(
@@ -314,9 +314,6 @@ class CaptchaVerificationService {
       }
       final cookieString = await controller.getCookieString(_pageUrl);
       final userAgent = await controller.getUserAgent();
-      KazumiLogger().i(
-        '[CaptchaVerificationService] ${logPrefix}Captured cookies: $cookieString',
-      );
       if (cookieString.isNotEmpty) {
         await PluginCookieManager.instance.saveFromWebView(
           pluginName,
@@ -339,9 +336,9 @@ class CaptchaVerificationService {
     return pageHtml;
   }
 
-  /// 等待验证后的页面加载完成并返回其 HTML。
-  /// 验证消失事件可能早于结果页加载完成，因此短暂轮询；
-  /// 超时返回空字符串，由上层回落到重新检索。
+  /// Wait for the verified page to finish loading and return its HTML.
+  /// Poll briefly because CAPTCHA disappearance may precede page load completion;
+  /// return an empty string on timeout so the caller retries the search.
   Future<String> _waitForPageHtml(CaptchaWebviewController controller) async {
     const maxAttempts = 10;
     const interval = Duration(milliseconds: 300);
