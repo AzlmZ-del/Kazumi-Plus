@@ -309,7 +309,7 @@ class _BangumiSyncPageState extends State<BangumiSyncPage> {
                       onToggle: (value) async {
                         await GStorage.putSetting(
                           SettingsKeys.bangumiImmediateSyncToastEnable,
-                          value ?? false,
+                          value ?? !showToast,
                         );
                         if (mounted) setState(() {});
                       },

@@ -320,7 +320,7 @@ class _WebDavSyncPageState extends State<WebDavSyncPage> {
             onToggle: (value) async {
               await GStorage.putSetting(
                 SettingsKeys.webDavEnableHistory,
-                value ?? false,
+                value ?? !history,
               );
               if (mounted) setState(() {});
             },
@@ -334,7 +334,7 @@ class _WebDavSyncPageState extends State<WebDavSyncPage> {
             onToggle: (value) async {
               await GStorage.putSetting(
                 SettingsKeys.webDavEnableCollect,
-                value ?? false,
+                value ?? !collect,
               );
               if (mounted) setState(() {});
             },
@@ -348,7 +348,7 @@ class _WebDavSyncPageState extends State<WebDavSyncPage> {
             onToggle: (value) async {
               await GStorage.putSetting(
                 SettingsKeys.webDavEnableDanmakuShield,
-                value ?? false,
+                value ?? !shield,
               );
               if (mounted) setState(() {});
             },
@@ -362,7 +362,7 @@ class _WebDavSyncPageState extends State<WebDavSyncPage> {
             onToggle: (value) async {
               await GStorage.putSetting(
                 SettingsKeys.webDavEnableCredentials,
-                value ?? false,
+                value ?? !credentials,
               );
               if (mounted) setState(() {});
             },

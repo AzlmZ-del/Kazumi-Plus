@@ -11,18 +11,18 @@ import 'package:kazumi/services/backup/local_backup_service.dart';
 import 'package:kazumi/services/logging/logger.dart';
 import 'package:kazumi/services/storage/storage.dart';
 
-/// 「多设备同步」页里的【本地备份路径】卡：负责填目录、显示当前目录。
+/// The local backup path card on the multi-device sync page: picks and shows the directory.
 ///
-/// 目录既能手打完整路径，也能点「选择目录」开系统选择器回填 —— 两者最终
-/// 都走 `LocalBackupService` 的同一套落地流程（建目录 + 试写 + 存设置），
-/// 所以填错了会立刻在「保存」时被挡下来，而不是等到备份时才发现。
+/// The path can be typed in full or filled in by the OS picker behind "Select directory";
+/// both end up in the same `LocalBackupService` flow (create dir + trial write + save setting),
+/// so a bad path is rejected right at "Save" instead of at backup time.
 ///
-/// 与【同步服务器】卡的分工一致——这里只解决「备份到哪儿」，
-/// 「备份什么」和「什么时候备份」都在下面的【启用本地备份】卡里。
+/// Mirrors the sync server card split: this card only settles where to back up;
+/// what and when to back up live in the local backup card below.
 class LocalBackupDirectoryCard extends StatefulWidget {
   const LocalBackupDirectoryCard({super.key, required this.onDirectoryChanged});
 
-  /// 目录变化后通知父级重建：下面的【启用本地备份】卡要靠它决定按钮可用态。
+  /// Notifies the parent to rebuild after the directory changes: the local backup card below relies on it for button states.
   final VoidCallback onDirectoryChanged;
 
   @override
@@ -31,31 +31,31 @@ class LocalBackupDirectoryCard extends StatefulWidget {
 }
 
 class _LocalBackupDirectoryCardState extends State<LocalBackupDirectoryCard> {
-  /// 输入框与动作按钮的高度，与「同步服务器」卡的 `_fieldHeight` 同值。
+  /// Height of the input and action buttons, same as `_fieldHeight` on the sync server card.
   static const double _fieldHeight = 48;
 
-  /// 动作按钮的左右内缩，对齐卡内 `Divider(indent: 16)`，
-  /// 与「同步服务器」卡的 `_buttonInset` 同值。
+  /// Horizontal inset of the action buttons, aligning with the card's `Divider(indent: 16)`
+  /// and matching `_buttonInset` on the sync server card.
   static const double _buttonInset = 16;
 
   final LocalBackupService _service = inject<LocalBackupService>();
 
-  /// 目录输入框的内容。既可手打，也可由系统选择器回填。
+  /// Directory input content; typed by hand or filled in by the OS picker.
   final TextEditingController _pathController = TextEditingController();
 
-  /// 输入框焦点。拿到焦点时不再被外部改动回填覆盖，免得打字打到一半被换掉。
+  /// Input focus; while focused, external changes no longer overwrite the text mid-typing.
   final FocusNode _pathFocus = FocusNode();
 
-  /// 上一次与服务层对齐过的目录，用来识别「别处改了目录」。
+  /// Last directory synced with the service, used to detect changes made elsewhere.
   String _syncedDirectory = '';
 
-  /// 展开态。null 时退回 `initiallyExpanded`（未选目录就展开）。
+  /// Expand state; null falls back to `initiallyExpanded` (expanded when no directory is set).
   bool? _expanded;
 
-  /// 原生目录选择器正在前台。
+  /// The native directory picker is in the foreground.
   bool _selecting = false;
 
-  /// 正在把手填的路径落盘（建目录 + 试写）。
+  /// Persisting a hand-typed path (create dir + trial write).
   bool _saving = false;
 
   bool get _busy => _selecting || _saving;
@@ -67,8 +67,8 @@ class _LocalBackupDirectoryCardState extends State<LocalBackupDirectoryCard> {
     super.initState();
     _syncedDirectory = _service.directory;
     _pathController.text = _syncedDirectory;
-    // 失焦后补一次回填：有焦点时 `_scheduleDirectorySync` 会跳过，用户打完字移开
-    // 才轮到外部改动（在下面那张卡里选的目录）生效。
+    // Re-sync on blur: `_scheduleDirectorySync` skips while focused, so external
+    // changes (a directory picked in the card below) apply only after the user leaves.
     _pathFocus.addListener(_onFocusChanged);
   }
 
@@ -89,13 +89,13 @@ class _LocalBackupDirectoryCardState extends State<LocalBackupDirectoryCard> {
     super.dispose();
   }
 
-  /// 改 controller 放到帧后：build 期间通知 `EditableText` 会让它中途 setState。
+  /// Defer the controller update to after the frame: notifying `EditableText` during build would setState mid-build.
   void _scheduleDirectorySync() {
     final current = _service.directory;
     if (current == _syncedDirectory) return;
     if (_pathFocus.hasFocus) return;
-    // 用「上次已知目录为空」判断是不是首次选到目录：`_expanded` 在用户手动
-    // 展开/收起后就不再是 null，靠它判断会在重进页面时误收起。
+    // Detect the first directory via "previously empty": `_expanded` stops being null
+    // after manual toggling, so relying on it would collapse wrongly on page re-entry.
     final wasEmpty = _syncedDirectory.isEmpty;
     _syncedDirectory = current;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -108,7 +108,7 @@ class _LocalBackupDirectoryCardState extends State<LocalBackupDirectoryCard> {
     });
   }
 
-  /// 选完目录就收起展开区：这块本来就是「换目录」用的，和【同步服务器】卡一个习惯。
+  /// Collapse after a directory is picked: this area is for changing directories, same habit as the sync server card.
   void _collapseAfterSaved() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -124,7 +124,7 @@ class _LocalBackupDirectoryCardState extends State<LocalBackupDirectoryCard> {
     try {
       final selected = await _service.selectDirectory();
       if (!mounted) return;
-      if (selected == null) return; // 用户取消，不算失败，也不弹提示。
+      if (selected == null) return; // User cancelled: not a failure, no toast.
       _pathController.text = selected;
       _syncedDirectory = selected;
       KazumiDialog.showToast(message: '备份目录已更新');
@@ -139,10 +139,10 @@ class _LocalBackupDirectoryCardState extends State<LocalBackupDirectoryCard> {
     }
   }
 
-  /// 把手打的路径落盘。与 [_select] 的区别只在路径来源。
+  /// Persists a hand-typed path; differs from [_select] only in the path source.
   ///
-  /// 输入框为空时按「清除已设置的备份路径」处理，但要先二次确认：
-  /// 清掉之后备份按钮就得多走一次选目录流程，误触成本比误保存高。
+  /// An empty input clears the configured backup path, after a confirmation: clearing makes
+  /// the backup button run the picker flow again, costlier than a mistaken save.
   Future<void> _save() async {
     if (_busy) return;
     if (_pathController.text.trim().isEmpty) {
@@ -168,7 +168,7 @@ class _LocalBackupDirectoryCardState extends State<LocalBackupDirectoryCard> {
     }
   }
 
-  /// 只清路径、不动总开关：开关是「要不要自动备份」，与「备份到哪儿」是两件事。
+  /// Clears only the path, not the master switch: whether to auto back up and where are separate.
   Future<void> _clearDirectory() async {
     if (_busy) return;
     FocusManager.instance.primaryFocus?.unfocus();
@@ -242,8 +242,8 @@ class _LocalBackupDirectoryCardState extends State<LocalBackupDirectoryCard> {
           Column(
             spacing: 20,
             children: [
-              // 与【同步服务器】卡一致：输入框整行、固定 48 高、M3 描边。
-              // 可直接手打路径，也可以点下面的按钮开系统选择器回填。
+              // Same as the sync server card: full-width input, fixed 48 height, M3 outline.
+              // The path can be typed directly or filled in via the button below.
               SizedBox(
                 height: _fieldHeight,
                 child: TextField(
@@ -263,12 +263,12 @@ class _LocalBackupDirectoryCardState extends State<LocalBackupDirectoryCard> {
                   ),
                 ),
               ),
-              // 与【网页登录】卡的按钮组完全一致：两颗等宽平分整行、
-              // 等高 `kSyncBundledButtonHeight`、左右内缩 16dp 对齐卡内分隔线，
-              // 忙时只禁用不改文案（文字换了宽度会跳，`reserveText` 那套也不再需要）。
-              // 用 `Expanded` + `SizedBox(height:)` 而不是 stretch，理由同那张卡：
-              // `FilledButton` 内部的 `_InputPadding` 会把约束放松，必须靠 `Expanded`
-              // 给紧宽度。
+              // Identical button group to the web login card: two equal halves split the row,
+              // same `kSyncBundledButtonHeight`, 16dp inset aligning with the card divider,
+              // and only disabled while busy (label swaps shift width, so no `reserveText`).
+              // Uses `Expanded` + `SizedBox(height:)` instead of stretch, same reason as there:
+              // `FilledButton`'s inner `_InputPadding` loosens constraints, so `Expanded`
+              // must supply the tight width.
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: _buttonInset),
                 child: Row(
@@ -307,11 +307,11 @@ class _LocalBackupDirectoryCardState extends State<LocalBackupDirectoryCard> {
   }
 }
 
-/// 「多设备同步」页里的【启用本地备份】卡：总开关 + 四项内容开关 + 备份/恢复按钮。
+/// The local backup card on the multi-device sync page: master switch + four content toggles + backup/restore.
 ///
-/// 结构与【启用 WebDAV】卡同构：头部是总开关，展开区先列要备份的内容，
-/// 再给动作按钮。区别只在总开关控制的是「本地备份是否启用」，
-/// 而且没有网络可连，所以只有「选好目录」这一个前置条件。
+/// Structured like the WebDAV card: master switch in the header, backup contents in the
+/// expanded area, then the action buttons. Only difference: the master switch controls
+/// local backup, and with no network involved the sole prerequisite is a chosen directory.
 class LocalBackupSettingsCard extends StatefulWidget {
   const LocalBackupSettingsCard({
     super.key,
@@ -319,11 +319,11 @@ class LocalBackupSettingsCard extends StatefulWidget {
     this.onRestored,
   });
 
-  /// 本卡替用户选了备份目录（无目录时点备份会先选目录）后，通知页面重建
-  /// 上面的【本地备份路径】卡，把新目录回填到输入框。
+  /// Notifies the page to rebuild the local backup path card above after this card
+  /// picks a directory (backup without one picks first), filling the new path back in.
   final VoidCallback? onDirectoryChanged;
 
-  /// 从本地恢复成功后调用：服务器地址/账号等来自存储，需要整页重读。
+  /// Called after a successful local restore: server address/account come from storage, so the page must reload.
   final VoidCallback? onRestored;
 
   @override
@@ -332,21 +332,21 @@ class LocalBackupSettingsCard extends StatefulWidget {
 }
 
 class _LocalBackupSettingsCardState extends State<LocalBackupSettingsCard> {
-  /// 动作按钮的左右内缩，对齐卡内 `Divider(indent: 16)`。
+  /// Horizontal inset of the action buttons, aligning with the card's `Divider(indent: 16)`.
   static const double _buttonInset = 16;
 
   final LocalBackupService _service = inject<LocalBackupService>();
 
-  /// 展开态。总开关开着时进页面折叠（与【启用 WebDAV】卡一致）；
-  /// 关着时进页面直接展开，好让两颗手动按钮露出来。
+  /// Expand state; collapsed on entry when the master switch is on (like the WebDAV card),
+  /// expanded on entry when off so the two manual buttons stay visible.
   late bool _expanded;
 
-  /// 拨开关要联动展开/折叠，得拿到 `ExpansionTile` 的控制器。
+  /// Toggling must expand/collapse in sync, so keep an `ExpansionTile` controller.
   final ExpansibleController _tileController = ExpansibleController();
 
-  /// 正在跑的动作：`'backup'` / `'restore'` / `'other'` / null。
+  /// Running action: `'backup'` / `'restore'` / `'other'` / null.
   ///
-  /// `'other'` 是拨总开关这类没有独立按钮的页级动作，此时所有按钮进忙碌态。
+  /// `'other'` is a page-level action without its own button (e.g. the master switch); all buttons go busy.
   String? _busyAction;
 
   bool get _busy => _busyAction != null;
@@ -385,10 +385,10 @@ class _LocalBackupSettingsCardState extends State<LocalBackupSettingsCard> {
     }
   }
 
-  /// 不看总开关：它只管「改动后自动备份」。
+  /// Ignores the master switch, which only governs auto backup after changes.
   ///
-  /// 先补目录再查内容 —— 无目录时总开关是禁用的、内容开关也隐藏，
-  /// 反过来用户会卡在「想备份却没有任何可点的开关」上。
+  /// Pick a directory before checking contents: without one the master switch is disabled
+  /// and content toggles hidden, leaving the user with nothing to click.
   Future<void> _backup() async {
     if (_busy) return;
     if (_service.directory.isEmpty) {
@@ -407,8 +407,8 @@ class _LocalBackupSettingsCardState extends State<LocalBackupSettingsCard> {
     );
   }
 
-  /// 总开关关着（或一项都没选）时按全量恢复：那组开关此时是隐藏的。
-  /// 无目录时一次性选目录，不写入设置。
+  /// Restores everything when the master switch is off (or nothing is selected), since
+  /// those toggles are hidden. A one-off directory pick is not persisted.
   Future<void> _restore() async {
     if (_busy) return;
     final ignoreSelection = !_service.enabled || !_service.hasSelection;
@@ -427,14 +427,14 @@ class _LocalBackupSettingsCardState extends State<LocalBackupSettingsCard> {
           sourceDirectory: source,
           ignoreSelection: ignoreSelection,
         );
-        // 本卡只重建自己；同页的服务器地址与账号来自存储，得让页面整页重读。
+        // Only this card rebuilds here; server address and account come from storage, so reload the page.
         widget.onRestored?.call();
         return result.detail;
       },
     );
   }
 
-  /// 无目录时点备份：开目录选择器，选中就存成正式备份路径。
+  /// Backup without a directory: open the picker and save the choice as the backup path.
   Future<String?> _pickAndSaveDirectory() async {
     try {
       final selected = await _service.selectDirectory();
@@ -454,10 +454,10 @@ class _LocalBackupSettingsCardState extends State<LocalBackupSettingsCard> {
     if (mounted) setState(() {});
   }
 
-  /// 拨开关总是展开：关闭时不折叠，否则两颗手动按钮会被藏起来。
+  /// Toggling always expands (never collapses), otherwise the two manual buttons hide.
   ///
-  /// 与【启用 WebDAV】卡同款：`_expanded` 由 `onExpansionChanged` 统一更新，
-  /// 这里只驱动控制器，免得两处赋值打架。
+  /// Same as the WebDAV card: `_expanded` is updated only by `onExpansionChanged`, so
+  /// drive the controller here to avoid two competing assignments.
   Future<void> _toggleEnabled(bool value) async {
     if (_busy) return;
     _tileController.expand();
@@ -469,14 +469,14 @@ class _LocalBackupSettingsCardState extends State<LocalBackupSettingsCard> {
     }
   }
 
-  /// 由声明表生成一行内容开关，界面与服务层读同一份清单。
+  /// Builds one content toggle from the declaration table, shared by UI and service.
   Widget _buildItemTile(LocalBackupItem item) => SettingsTile.switchTile(
     leading: item.icon,
     title: Text(item.title),
     description: Text(item.description),
     initialValue: _service.isSelected(item),
     enabled: !_busy,
-    onToggle: (value) => _toggle(item.localKey, value ?? false),
+    onToggle: (value) => _toggle(item.localKey, value ?? !_service.isSelected(item)),
   );
 
   @override
@@ -486,7 +486,7 @@ class _LocalBackupSettingsCardState extends State<LocalBackupSettingsCard> {
     final configured = _service.directory.isNotEmpty;
     final enabled = _service.enabled;
     final followWebDav = _service.followWebDav;
-    // 没选目录时头部置灰；两颗手动按钮此时仍可点 —— 点下去会先让选目录。
+    // Dim the header without a directory; the manual buttons stay enabled and prompt for one.
     final dimmed = colors.onSurface.withValues(alpha: 0.38);
     final foreground = configured ? colors.onSurface : dimmed;
     final subtitleColor = configured ? secondary : dimmed;
@@ -495,7 +495,7 @@ class _LocalBackupSettingsCardState extends State<LocalBackupSettingsCard> {
               ? (followWebDav ? '已开启，备份选项跟随 WebDAV' : '已开启，请选择要备份内容')
               : '未开启，可用下方按钮手动备份或恢复')
         : '请先选择备份目录';
-    // 手动按钮不看总开关，也不看有没有目录，只在动作进行中禁用。
+    // Manual buttons ignore the master switch and directory, and only disable while an action runs.
     final canAct = !_busy;
 
     return TonalCard(
@@ -519,8 +519,8 @@ class _LocalBackupSettingsCardState extends State<LocalBackupSettingsCard> {
         trailing: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            // 备份中也允许收起：收起来只是把内容区藏了，动作照旧在跑。
-            // 开关本身仍受 `_busy` 限制。
+            // Collapsing is allowed during backup: it only hides the content area.
+            // The switch itself is still gated by `_busy`.
             Switch(
               value: enabled,
               onChanged: configured && !_busy ? _toggleEnabled : null,
@@ -531,12 +531,12 @@ class _LocalBackupSettingsCardState extends State<LocalBackupSettingsCard> {
         ),
         onExpansionChanged: (value) => setState(() => _expanded = value),
         children: [
-          // 与【启用 WebDAV】卡同节奏：头部开关下先来一条线。
+          // Same rhythm as the WebDAV card: a divider right below the header switch.
           const Divider(height: 1, indent: 16, endIndent: 16),
-          // 内容开关只在总开关开启时出现：关着时它们全是禁用态，
-          // 摆在界面上既点不动又占地方，不如整块藏掉，只留下面两颗手动按钮。
+          // Content toggles appear only when the master switch is on: otherwise they are
+          // all disabled, so hide the whole block and keep the two manual buttons.
           if (enabled) ...[
-            // 放在分割线上方：它是选择器，不是内容项之一。
+            // Sits above the divider: it is a selector, not a content item.
             SettingsTile.switchTile(
               leading: Icons.cloud_sync_rounded,
               title: const Text('跟随同步'),
@@ -544,27 +544,27 @@ class _LocalBackupSettingsCardState extends State<LocalBackupSettingsCard> {
               initialValue: followWebDav,
               enabled: !_busy,
               onToggle: (value) =>
-                  _toggle(SettingsKeys.localBackupFollowWebDav, value ?? false),
+                  _toggle(SettingsKeys.localBackupFollowWebDav, value ?? !followWebDav),
             ),
-            // 受「跟随同步」管辖的项：跟随云端时由【启用 WebDAV】那边决定，
-            // 这里整块藏起来，分割线也一起去掉，否则会剩一条悬空的线。
+            // Items governed by "follow sync": when following the cloud the WebDAV card
+            // decides them, so hide the block and its divider to avoid a dangling line.
             if (!followWebDav) ...[
               const Divider(height: 1, indent: 16, endIndent: 16),
               for (final item in localBackupItems)
                 if (item.followsWebDav) _buildItemTile(item),
             ],
-            // 不跟随的项（目前只有「应用设置」）永远显示：它只存本地，
-            // 藏起来的话开关还在生效，用户却再也关不掉。
+            // Non-following items (currently only app settings) always show: local-only,
+            // hiding them would keep them active with no way to turn them off.
             for (final item in localBackupItems)
               if (!item.followsWebDav) ...[
                 const Divider(height: 1, indent: 16, endIndent: 16),
                 _buildItemTile(item),
               ],
           ],
-          // 按钮区常驻：手动备份/恢复不看总开关，没设目录时点下去会先让选目录。
+          // Button area is always present: manual backup/restore ignore the master switch and prompt for a directory.
           Padding(
-            // 横向在 childrenPadding 的 12dp 之上再缩 16dp，对齐卡内
-            // `Divider(indent: 16, endIndent: 16)`；顶部 10dp 与开关列表拉开。
+            // 16dp inset on top of childrenPadding's 12dp, aligning with the card's
+            // `Divider(indent: 16, endIndent: 16)`; 10dp top gap separates the toggle list.
             padding: const EdgeInsets.symmetric(horizontal: _buttonInset),
             child: Padding(
               padding: const EdgeInsets.only(top: 10),
