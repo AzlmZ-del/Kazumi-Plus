@@ -399,9 +399,8 @@ class GStorage {
     await resetSettings(SettingsKeys.byGroup(SettingGroup.player));
   }
 
-  /// Credentials excluded from plaintext Hive settings backups.
-  /// Passwords and tokens use the AES-encrypted
-  /// `LocalBackupSection.credentials` section instead.
+  /// Credentials and installation-local sync state excluded from settings backups.
+  /// Passwords and tokens use the AES-encrypted credentials section instead.
   static const Set<String> settingBackupExcludedKeys = {
     'bangumiAccessToken',
     'bangumiWebCookie',
@@ -410,6 +409,9 @@ class GStorage {
     'webDavURL',
     'webDavUsername',
     'webDavPasswd',
+    'historySyncDeviceId',
+    'historySyncSequence',
+    'historySyncSnapshotInitialized',
   };
 
   /// Hive uses lowercase box names for .hive files; see [_boxFilePath].
@@ -457,8 +459,8 @@ class GStorage {
 
   /// Replaces settings from [filePath] and returns the backup entry count.
   /// Keys absent from the backup are removed, except [excludedKeys], which
-  /// retain local values so settings restore cannot erase restored credentials.
-  /// Read the backup before clearing the main box.
+  /// remain untouched so credentials and installation-local sync state survive.
+  /// Read the backup before replacing unprotected settings.
   static Future<int> restoreSettingsBox(
     String filePath, {
     Set<String> excludedKeys = settingBackupExcludedKeys,
@@ -489,25 +491,24 @@ class GStorage {
     } finally {
       await _deleteQuietly(tempDir);
     }
-    final merged = mergeSettingsForRestore(
-      current: _setting.toMap(),
-      backup: entries,
-      excludedKeys: excludedKeys,
-    );
-    await _setting.clear();
-    if (merged.isNotEmpty) {
-      await _setting.putAll(merged);
+    // Leave protected keys untouched, including concurrent sync sequence updates.
+    final replacedKeys = _setting.keys
+        .where((key) => !excludedKeys.contains(key))
+        .toList();
+    await _setting.deleteAll(replacedKeys);
+    if (entries.isNotEmpty) {
+      await _setting.putAll(entries);
     }
     await _setting.flush();
     KazumiLogger().i(
-      'GStorage: settings restored. keys=${entries.length} total=${merged.length}',
+      'GStorage: settings restored. keys=${entries.length} total=${_setting.length}',
     );
     // Reload UI settings after bulk replacement bypasses per-key listeners.
     notifySettingsReloaded();
     return entries.length;
   }
 
-  /// Replaces non-credential settings from backup while retaining local credentials.
+  /// Replaces unprotected settings while retaining local credentials and sync state.
   /// Kept pure for testing without the app-initialized `_setting` box.
   static Map<dynamic, dynamic> mergeSettingsForRestore({
     required Map<dynamic, dynamic> current,

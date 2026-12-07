@@ -5,7 +5,7 @@ import 'package:hive_ce/hive.dart';
 import 'package:kazumi/services/storage/storage.dart';
 import 'package:logger/logger.dart';
 
-/// `GStorage._setting` 只在 App 启动后存在，这里用同名临时箱复刻导出/恢复的读写方式。
+/// Uses a temporary settings box to reproduce export/restore without app startup.
 void main() {
   setUpAll(() => Logger.level = Level.off);
 
@@ -53,10 +53,10 @@ void main() {
       if (await exportDir.exists()) await exportDir.delete(recursive: true);
     }
 
-    // 备份文件里不能出现口令。
+    // Passwords must be excluded from the backup.
     expect(await File(backup).exists(), isTrue);
 
-    // 模拟「整箱覆盖」：清空后按备份写回。
+    // Simulate full replacement by clearing the box and restoring backup entries.
     final readDir = await Directory.systemTemp.createTemp('kazumi-read-');
     final Map<dynamic, dynamic> entries;
     try {
@@ -100,7 +100,7 @@ void main() {
   });
 
   test('settings restore keeps local credentials alive', () {
-    // 回归：整箱覆盖曾把刚恢复的凭据一起清掉，导致「恢复后账号丢了」。
+    // Regression: full settings replacement erased previously restored credentials.
     final merged = GStorage.mergeSettingsForRestore(
       current: {
         'bangumiAccessToken': 'tok',
@@ -111,7 +111,7 @@ void main() {
       backup: {
         'themeMode': 'light',
         'danmakuOpacity': 0.5,
-        // 备份里即使混入凭据也不该回灌。
+        // Ignore credentials even if an old backup contains them.
         'bangumiAccessToken': 'old-tok-from-backup',
       },
     );
@@ -121,6 +121,40 @@ void main() {
     expect(merged['themeMode'], 'light', reason: '非凭据键应被备份覆盖');
     expect(merged['danmakuOpacity'], 0.5);
     expect(merged.containsKey('staleKey'), isFalse, reason: '备份里没有的键应被清掉');
+  });
+
+  test('old backups cannot replace or rewind local history sync state', () {
+    final merged = GStorage.mergeSettingsForRestore(
+      current: {
+        'historySyncDeviceId': 'local-device',
+        'historySyncSequence': 900,
+        'historySyncSnapshotInitialized': true,
+      },
+      backup: {
+        'historySyncDeviceId': 'backup-device',
+        'historySyncSequence': 12,
+        'historySyncSnapshotInitialized': false,
+        'themeMode': 2,
+      },
+    );
+    expect(merged['historySyncDeviceId'], 'local-device');
+    expect(merged['historySyncSequence'], 900);
+    expect(merged['historySyncSnapshotInitialized'], isTrue);
+    expect(merged['themeMode'], 2);
+  });
+
+  test('new installations do not inherit history sync state from backup', () {
+    final merged = GStorage.mergeSettingsForRestore(current: {}, backup: {
+      'historySyncDeviceId': 'other-device',
+      'historySyncSequence': 42,
+      'historySyncSnapshotInitialized': true,
+      'themeMode': 1,
+    });
+    expect(merged, {'themeMode': 1});
+    expect(GStorage.settingBackupExcludedKeys, containsAll([
+      'historySyncDeviceId', 'historySyncSequence',
+      'historySyncSnapshotInitialized',
+    ]));
   });
 
   test('settings restore keeps every excluded key that exists locally', () {
