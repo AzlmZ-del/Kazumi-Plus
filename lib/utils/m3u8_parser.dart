@@ -169,11 +169,11 @@ class M3u8Parser {
       }
     }
 
-    // 满足任一条就当作点播：
-    // 1. 带 #EXT-X-ENDLIST，或
-    // 2. 带 #EXT-X-PLAYLIST-TYPE:VOD，或
-    // 3. 分片数量有限，且没有明确标成直播 EVENT 流。
-    // 很多第三方视频源对点播内容同样不写 #EXT-X-ENDLIST。
+    // Consider it VOD if:
+    // 1. Has #EXT-X-ENDLIST, or
+    // 2. Has #EXT-X-PLAYLIST-TYPE:VOD, or
+    // 3. Has finite segments and is not explicitly a live EVENT stream.
+    // Many third-party video sources omit #EXT-X-ENDLIST for VOD content.
     final bool isVod =
         hasEndList || isExplicitVod || (!isLiveEvent && segments.isNotEmpty);
 
@@ -263,16 +263,17 @@ class M3u8Parser {
     return path.endsWith('.m3u8');
   }
 
-  /// 展开嵌套 M3U8 片段。
-  /// [fetcher] 异步回调，给定 URL 返回 M3U8 文本内容。
-  /// [maxDepth] 递归深度上限，防止无限嵌套。
+  /// Expands nested media playlists, propagating fetch and parse failures.
+  /// [fetcher] returns playlist text; [maxDepth] bounds recursive expansion.
   static Future<List<M3u8Segment>> resolveNestedSegments(
     List<M3u8Segment> segments,
     Future<String> Function(String url) fetcher, {
     int maxDepth = 3,
   }) async {
-    if (maxDepth <= 0) return segments;
     if (!segments.any((s) => _isM3u8Url(s.uri))) return segments;
+    if (maxDepth <= 0) {
+      throw const FormatException('Nested M3U8 depth limit exceeded');
+    }
 
     final result = <M3u8Segment>[];
     int groupOffset = 0;
@@ -288,46 +289,40 @@ class M3u8Parser {
         continue;
       }
 
-      // 该 segment 的 URI 指向嵌套 m3u8，展开
-      try {
-        final content = await fetcher(seg.uri);
-        final nested = parseMediaPlaylist(content, seg.uri);
-        final resolved = await resolveNestedSegments(
-          nested.segments,
-          fetcher,
-          maxDepth: maxDepth - 1,
-        );
+      final content = await fetcher(seg.uri);
+      if (!content.trimLeft().startsWith('#EXTM3U') ||
+          detectType(content) != M3u8Type.media) {
+        throw const FormatException('Invalid nested M3U8 media playlist');
+      }
+      final nested = parseMediaPlaylist(content, seg.uri);
+      if (nested.segments.isEmpty) {
+        throw const FormatException('Nested M3U8 contains no media segments');
+      }
+      final resolved = await resolveNestedSegments(
+        nested.segments,
+        fetcher,
+        maxDepth: maxDepth - 1,
+      );
 
-        if (resolved.isEmpty) continue;
-
-        final nestedBase = seg.discontinuityGroup + groupOffset;
-        int maxNestedGroup = 0;
-        for (final ns in resolved) {
-          if (ns.discontinuityGroup > maxNestedGroup) {
-            maxNestedGroup = ns.discontinuityGroup;
-          }
+      final nestedBase = seg.discontinuityGroup + groupOffset;
+      int maxNestedGroup = 0;
+      for (final ns in resolved) {
+        if (ns.discontinuityGroup > maxNestedGroup) {
+          maxNestedGroup = ns.discontinuityGroup;
         }
+      }
 
-        for (final ns in resolved) {
-          result.add(M3u8Segment(
-            duration: ns.duration,
-            uri: ns.uri,
-            discontinuityGroup: ns.discontinuityGroup + nestedBase,
-            key: ns.key,
-          ));
-        }
-
-        // 后续 segment 的 group 需要额外偏移，避免碰撞
-        groupOffset += maxNestedGroup;
-      } catch (e) {
-        // 获取/解析失败，保留原始 segment
+      for (final ns in resolved) {
         result.add(M3u8Segment(
-          duration: seg.duration,
-          uri: seg.uri,
-          discontinuityGroup: seg.discontinuityGroup + groupOffset,
-          key: seg.key,
+          duration: ns.duration,
+          uri: ns.uri,
+          discontinuityGroup: ns.discontinuityGroup + nestedBase,
+          key: ns.key,
         ));
       }
+
+      // Offset later groups to avoid collisions with nested discontinuities.
+      groupOffset += maxNestedGroup;
     }
 
     return result;
