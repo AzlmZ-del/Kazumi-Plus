@@ -2,9 +2,8 @@
     name: "release"
     
     on:
-      # 上游这里还监听 push tags，但本仓已用 android-release.yaml 承担
-      # 发版（同一 tag 会同时触发两套流水线、抢同一个 Release），
-      # 所以这套只保留手动触发。
+      # Keep this workflow manual: android-release.yaml handles tags to avoid
+      # competing pipelines publishing the same release.
       workflow_dispatch:
         inputs:
           logLevel:
@@ -17,7 +16,7 @@
       DANDANAPI_KEY: ${{ secrets.DANDANAPI_KEY }}
       KAZUMI_APPID: ${{ secrets.KAZUMI_APPID }}
       KAZUMI_KEY: ${{ secrets.KAZUMI_KEY }}
-      FLUTTER_MASTER_COMMIT: 06f1c24345a29b26fc388ca8072f2b03a36a4d82
+      FLUTTER_MASTER_COMMIT: f1b05b462f2c830950fa1a6c7531cd8cd7745b12
 
     jobs:
       flutter-test:
@@ -131,8 +130,7 @@
           - name: Set up Flutter
             uses: subosito/flutter-action@v2.16.0
             with:
-              channel: master
-              flutter-version: ${{ env.FLUTTER_MASTER_COMMIT }}
+              channel: stable
           - name: Set up Java
             uses: actions/setup-java@v4
             with:
