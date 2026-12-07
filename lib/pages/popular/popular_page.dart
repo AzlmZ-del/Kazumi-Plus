@@ -94,7 +94,7 @@ class _PopularPageState extends State<PopularPage> {
                       height: 400,
                       child: BangumiMirrorErrorWidget(
                         onRetry: () {
-                          if (popularController.trendList.isEmpty) {
+                          if (popularController.currentTag.isEmpty) {
                             popularController.queryBangumiByTrend();
                           } else {
                             popularController.queryBangumiByTag();
@@ -133,7 +133,7 @@ class _PopularPageState extends State<PopularPage> {
     if (MediaQuery.sizeOf(context).width > LayoutBreakpoint.medium['width']!) {
       crossCount = 6;
     }
-    // 已收藏的番剧加边框高亮，与时间线卡片同一套配色。
+    // Highlight collected subjects with the same border colors as timeline cards.
     final collectedIds = CollectRepository().getBangumiIdsByTypes(
       CollectType.values.where((type) => type.isCollected).toList(),
     );
@@ -141,11 +141,11 @@ class _PopularPageState extends State<PopularPage> {
       padding: const EdgeInsets.all(8),
       sliver: SliverGrid(
         gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-          // 行间距
+          // Row spacing.
           mainAxisSpacing: StyleString.cardSpace - 2,
-          // 列间距
+          // Column spacing.
           crossAxisSpacing: StyleString.cardSpace,
-          // 列数
+          // Column count.
           crossAxisCount: crossCount,
           mainAxisExtent:
               MediaQuery.of(context).size.width / crossCount / 0.65 +
@@ -187,7 +187,7 @@ class _PopularPageState extends State<PopularPage> {
                   ((constraints.maxHeight - kToolbarHeight) /
                           (maxExtent - kToolbarHeight))
                       .clamp(0.0, 1.0));
-              // 字重收缩后为 w500，展开时为 w700
+              // Use w500 when collapsed and w700 when expanded.
               final fontWeight = t < 0.5 ? FontWeight.w700 : FontWeight.w500;
               final fontSize = lerpDouble(28, 20, t)!;
               return Align(

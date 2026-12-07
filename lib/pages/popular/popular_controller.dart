@@ -13,6 +13,7 @@ abstract class _PopularController with Store {
   static const int _trendPageSize = 24;
 
   int _trendOffset = 0;
+  int _queryGeneration = 0;
 
   @observable
   String currentTag = '';
@@ -35,22 +36,31 @@ abstract class _PopularController with Store {
       BangumiAcceleration.current == BangumiAcceleration.mirror;
 
   void setCurrentTag(String s) {
+    if (currentTag == s) return;
+    _queryGeneration++;
     currentTag = s;
+    isLoadingMore = false;
+    isTimeOut = false;
   }
 
   void clearBangumiList() {
+    _queryGeneration++;
     bangumiList.clear();
+    isLoadingMore = false;
   }
 
-  // 异步 action 把每个 await 之间的片段各自提交为一次事务，
-  // 从而把多次完成写入合并成一条通知。
+  // Async actions batch state changes between awaits into one notification.
   @action
   Future<void> queryBangumiByTrend({String type = 'add'}) async {
+    if (currentTag.isNotEmpty || (type != 'init' && isLoadingMore)) return;
     if (type == 'init') {
+      _queryGeneration++;
       trendList.clear();
       _trendOffset = 0;
     }
+    final generation = _queryGeneration;
     isLoadingMore = true;
+    isTimeOut = false;
     final page = _bangumiMirrorEnabled
         ? await BangumiApi.getBangumiMirrorPopularSubjects(
             limit: _trendPageSize,
@@ -60,6 +70,7 @@ abstract class _PopularController with Store {
             limit: _trendPageSize,
             offset: _trendOffset,
           );
+    if (generation != _queryGeneration || currentTag.isNotEmpty) return;
     final result = page.items;
     if (result.isNotEmpty) {
       _trendOffset += _trendPageSize;
@@ -77,11 +88,15 @@ abstract class _PopularController with Store {
 
   @action
   Future<void> queryBangumiByTag({String type = 'add'}) async {
+    if (currentTag.isEmpty || (type != 'init' && isLoadingMore)) return;
     if (type == 'init') {
+      _queryGeneration++;
       bangumiList.clear();
     }
+    final generation = _queryGeneration;
+    final tag = currentTag;
     isLoadingMore = true;
-    var tag = currentTag;
+    isTimeOut = false;
     final page = _bangumiMirrorEnabled
         ? await BangumiApi.getBangumiMirrorPopularSubjects(
             tag: tag,
@@ -91,6 +106,7 @@ abstract class _PopularController with Store {
             rank: Random().nextInt(8000) + 1,
             tag: tag,
           );
+    if (generation != _queryGeneration || currentTag != tag) return;
     bangumiList.addAll(page.items);
     isLoadingMore = false;
     if (page.failed && bangumiList.isNotEmpty) {
