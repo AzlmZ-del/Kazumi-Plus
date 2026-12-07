@@ -2,6 +2,37 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kazumi/utils/episode_url.dart';
 
 void main() {
+  group('episodeUrlKey', () {
+    test(
+      'ignores only path trailing slashes and preserves query and fragment',
+      () {
+        for (final suffix in ['', '?p=2', '#part/', '?next=/other/#part/']) {
+          final plain = 'https://example.com/play/123$suffix';
+          final slashed = 'https://example.com/play/123///$suffix';
+          expect(episodeUrlKey(slashed), episodeUrlKey(plain));
+          expect(episodeUrlKey(slashed), plain);
+        }
+        expect(episodeUrlKey(''), '');
+        expect(episodeUrlKey('https://example.com/'), 'https://example.com');
+        expect(
+          episodeUrlKey('https://example.com/play/1?p=2'),
+          isNot(episodeUrlKey('https://example.com/play/1?p=3')),
+        );
+        expect(
+          episodeUrlKey('https://example.com/play/1#one'),
+          isNot(episodeUrlKey('https://example.com/play/1#two')),
+        );
+      },
+    );
+
+    test('request URLs retain slashes independently of identity keys', () {
+      const source = 'https://example.com/play/123/?p=2#part';
+      final request = normalizeEpisodeUrl('https://example.com', source);
+      expect(request, source);
+      expect(episodeUrlKey(request), 'https://example.com/play/123?p=2#part');
+      expect(Uri.parse(request).resolve('next').path, '/play/123/next');
+    });
+  });
   group('normalizeEpisodeUrl', () {
     const baseUrl = 'https://www.example.com';
 
@@ -25,10 +56,14 @@ void main() {
     });
 
     test('http 与 https 同站归一到同一 key（协议以 baseUrl 为准）', () {
-      final viaHttp =
-          normalizeEpisodeUrl(baseUrl, 'http://www.example.com/play/123.html');
-      final viaHttps =
-          normalizeEpisodeUrl(baseUrl, 'https://www.example.com/play/123.html');
+      final viaHttp = normalizeEpisodeUrl(
+        baseUrl,
+        'http://www.example.com/play/123.html',
+      );
+      final viaHttps = normalizeEpisodeUrl(
+        baseUrl,
+        'https://www.example.com/play/123.html',
+      );
       expect(viaHttp, viaHttps);
       expect(viaHttp, 'https://www.example.com/play/123.html');
     });
@@ -43,7 +78,9 @@ void main() {
     test('http baseUrl 下同站绝对 URL 保持 http', () {
       expect(
         normalizeEpisodeUrl(
-            'http://www.example.com', 'http://www.example.com/play/123.html'),
+          'http://www.example.com',
+          'http://www.example.com/play/123.html',
+        ),
         'http://www.example.com/play/123.html',
       );
     });
@@ -51,7 +88,9 @@ void main() {
     test('http baseUrl 下同站 https URL 归一到 http（同一 key）', () {
       expect(
         normalizeEpisodeUrl(
-            'http://www.example.com', 'https://www.example.com/play/123.html'),
+          'http://www.example.com',
+          'https://www.example.com/play/123.html',
+        ),
         'http://www.example.com/play/123.html',
       );
     });
@@ -91,14 +130,14 @@ void main() {
       );
     });
 
-    test('去除多余尾斜杠', () {
+    test('保留尾斜杠', () {
       expect(
         normalizeEpisodeUrl(baseUrl, '/play/123/'),
-        'https://www.example.com/play/123',
+        'https://www.example.com/play/123/',
       );
       expect(
-        normalizeEpisodeUrl(baseUrl, 'https://www.example.com/play/123///'),
-        'https://www.example.com/play/123',
+        normalizeEpisodeUrl(baseUrl, '/post/123/?p=2'),
+        'https://www.example.com/post/123/?p=2',
       );
     });
 
@@ -147,8 +186,11 @@ void main() {
         for (final raw in cases) {
           final once = normalizeEpisodeUrl(base, raw);
           final twice = normalizeEpisodeUrl(base, once);
-          expect(twice, once,
-              reason: 'not idempotent for: "$raw" (base: "$base")');
+          expect(
+            twice,
+            once,
+            reason: 'not idempotent for: "$raw" (base: "$base")',
+          );
         }
       }
     });

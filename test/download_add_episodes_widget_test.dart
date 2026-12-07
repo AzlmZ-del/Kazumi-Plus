@@ -17,10 +17,14 @@ import 'package:kazumi/plugins/plugins_controller.dart';
 import 'package:kazumi/services/plugin/rule_engine_models.dart';
 
 class _Source implements Plugin {
+  _Source({List<String>? firstRoad})
+      : firstRoad = firstRoad ?? const ['/old', '/new'];
+
   @override
   String name = 'source';
   int searches = 0;
   String? chapterSource;
+  final List<String> firstRoad;
   @override
   Future<PluginSearchResponse> queryBangumi(
     String keyword, {
@@ -45,7 +49,7 @@ class _Source implements Plugin {
   }) async {
     chapterSource = source;
     return [
-      Road(name: '线路A', data: ['/old', '/new'], identifier: ['已有集', '新集']),
+      Road(name: '线路A', data: firstRoad, identifier: ['已有集', '新集']),
       Road(name: '线路B', data: ['/other'], identifier: ['另一线路集']),
     ];
   }
@@ -55,7 +59,7 @@ class _Source implements Plugin {
 }
 
 class _Downloads implements DownloadController {
-  _Downloads() {
+  _Downloads({String existingUrl = '/old'}) {
     record = DownloadRecord(7, 'Anime', '', 'source', {
       4: DownloadEpisode(
         1,
@@ -71,7 +75,7 @@ class _Downloads implements DownloadController {
         null,
         '',
         0,
-        '/old',
+        existingUrl,
         storageSlot: 4,
       ),
     }, DateTime(2026));
@@ -178,6 +182,47 @@ void main() {
       await tester.tap(find.text('下载 1 集'));
       await tester.pumpAndSettle();
       expect(downloads.added, ['/new']);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'legacy episode without trailing slash still counts as downloaded',
+    (tester) async {
+      // A record saved before the URL normalization change has no trailing
+      // slash; the plugin now resolves the same episode with one.
+      final source = _Source(firstRoad: const ['/old/', '/new']);
+      final plugins = PluginsController()..pluginList.add(source);
+      final downloads = _Downloads(existingUrl: '/old');
+      await tester.pumpWidget(
+        MaterialApp(
+          navigatorObservers: [KazumiDialog.observer],
+          home: DownloadPage(controller: downloads, pluginsController: plugins),
+        ),
+      );
+      await tester.tap(find.byTooltip('更多操作'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('添加集数'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Anime 第二季'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('已有任务 1 集'), findsOneWidget);
+      await tester.tap(
+        find.descendant(
+          of: find.byType(DownloadEpisodeSheet),
+          matching: find.text('已有集'),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('下载 1 集'), findsNothing);
+      await tester.tap(
+        find.descendant(
+          of: find.byType(DownloadEpisodeSheet),
+          matching: find.text('新集'),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('下载 1 集'), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
     },
   );

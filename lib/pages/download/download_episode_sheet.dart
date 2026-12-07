@@ -12,6 +12,7 @@ import 'package:kazumi/modules/roads/road_module.dart';
 import 'package:kazumi/pages/download/download_controller.dart';
 import 'package:kazumi/pages/video/video_controller.dart';
 import 'package:kazumi/plugins/plugins.dart';
+import 'package:kazumi/utils/episode_url.dart';
 
 class DownloadEpisodeSheet extends StatefulWidget {
   final int road;
@@ -80,7 +81,8 @@ class _DownloadEpisodeSheetState extends State<DownloadEpisodeSheet> {
     final record = downloadController.getRecord(bangumiItem.id, plugin.name);
     return {
       for (final episode in record?.episodes.values ?? <DownloadEpisode>[])
-        if (episode.episodePageUrl.isNotEmpty) episode.episodePageUrl,
+        if (episode.episodePageUrl.isNotEmpty)
+          episodeUrlKey(episode.episodePageUrl),
     };
   }
 
@@ -92,14 +94,14 @@ class _DownloadEpisodeSheetState extends State<DownloadEpisodeSheet> {
     final claimedUrls = <String>{...existingUrls};
     if (road != null) {
       for (var index = 0; index < road.data.length; index++) {
-        if (claimedUrls.add(road.data[index])) {
+        if (claimedUrls.add(episodeUrlKey(road.data[index]))) {
           selectableEpisodes.add(index + 1);
         }
       }
     }
     final existingCount = road == null
         ? 0
-        : road.data.where(existingUrls.contains).length;
+        : road.data.where((url) => existingUrls.contains(episodeUrlKey(url))).length;
     final selectedEpisodes = _selectedEpisodes.intersection(
       selectableEpisodes.toSet(),
     );
@@ -298,7 +300,7 @@ class _DownloadEpisodeSheetState extends State<DownloadEpisodeSheet> {
       for (final episodeNumber in selected) {
         if (!mounted) return;
         final url = road.data[episodeNumber - 1];
-        if (!reservedUrls.add(url)) {
+        if (!reservedUrls.add(episodeUrlKey(url))) {
           _selectedEpisodes.remove(episodeNumber);
           continue;
         }

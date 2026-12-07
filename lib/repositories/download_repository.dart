@@ -1,10 +1,11 @@
 import 'package:kazumi/services/storage/storage.dart';
 import 'package:kazumi/modules/download/download_module.dart';
 import 'package:kazumi/services/logging/logger.dart';
+import 'package:kazumi/utils/episode_url.dart';
 
 abstract class IDownloadRepository {
-  /// 记录或剧集状态落盘时发出通知。进度 tick 只留在内存里，
-  /// 因此不会触发通知。
+  /// Emits when a record or an episode status is persisted. Progress ticks stay
+  /// in memory, so they do not emit.
   Stream<void> get changes;
 
   List<DownloadRecord> getAllRecords();
@@ -16,17 +17,17 @@ abstract class IDownloadRepository {
   Future<void> deleteEpisode(String recordKey, int episodeNumber);
   bool getForceAdBlocker();
 
-  /// 取指定番剧的下载记录。
+  /// Gets the download record for a subject and plugin.
   DownloadRecord? getRecordByBangumiId(int bangumiId, String pluginName);
 
-  /// 取指定集数的下载信息。
+  /// Gets a downloaded episode.
   DownloadEpisode? getEpisode(
       int bangumiId, String pluginName, int episodeNumber);
 
-  /// 取所有已完成下载的集数。
+  /// Gets all completed episodes.
   List<DownloadEpisode> getCompletedEpisodes(int bangumiId, String pluginName);
 
-  /// 按集数页面 URL 查下载记录，URL 为空时返回 null（兼容旧数据）。
+  /// Finds an episode by page URL; blank URLs return null for legacy records.
   DownloadEpisode? getEpisodeByUrl(
       int bangumiId, String pluginName, String episodePageUrl);
 }
@@ -45,7 +46,7 @@ class DownloadRepository implements IDownloadRepository {
         try {
           final record = _downloadsBox.get(key);
           if (record != null) {
-            // 把内存里的进度合并进记录。
+            // Merge in-memory progress into the record.
             final cachedEpisodes = _progressCache[key as String];
             if (cachedEpisodes != null) {
               for (final entry in cachedEpisodes.entries) {
@@ -55,7 +56,7 @@ class DownloadRepository implements IDownloadRepository {
             result.add(record);
           }
         } catch (e) {
-          // 单条记录读取失败，跳过该记录并记录日志
+          // Skip and log unreadable records.
           KazumiLogger().w(
               'DownloadRepository: failed to read record key=$key, skipping',
               error: e);
@@ -72,7 +73,7 @@ class DownloadRepository implements IDownloadRepository {
     try {
       final record = _downloadsBox.get(key);
       if (record != null) {
-        // 把内存里的进度合并进记录。
+        // Merge in-memory progress into the record.
         final cachedEpisodes = _progressCache[key];
         if (cachedEpisodes != null) {
           for (final entry in cachedEpisodes.entries) {
@@ -120,22 +121,21 @@ class DownloadRepository implements IDownloadRepository {
     }
   }
 
-  /// 记住上次落盘的状态，避免不必要的写入。
+  /// Track the last persisted status to avoid unnecessary writes.
   final Map<String, int> _lastPersistedStatus = {};
 
-  /// 进度更新的内存缓存（状态不变就不落盘）。
+  /// Cache progress in memory until the status changes.
   final Map<String, Map<int, DownloadEpisode>> _progressCache = {};
 
   @override
   Future<void> updateEpisode(
       String recordKey, int episodeNumber, DownloadEpisode episode) async {
     try {
-      // 更新内存缓存。
+      // Update the in-memory cache.
       _progressCache.putIfAbsent(recordKey, () => {});
       _progressCache[recordKey]![episodeNumber] = episode;
 
-      // 只在状态变化时写 Hive（不是每次进度更新都写）
-      // 这能大幅减少磁盘 I/O，也避免崩溃时把数据写坏。
+      // Persist status changes rather than every progress update to reduce disk I/O.
       final statusKey = '${recordKey}_$episodeNumber';
       final lastStatus = _lastPersistedStatus[statusKey];
       final shouldPersist = lastStatus != episode.status;
@@ -220,8 +220,9 @@ class DownloadRepository implements IDownloadRepository {
     if (episodePageUrl.isEmpty) return null;
     final record = getRecordByBangumiId(bangumiId, pluginName);
     if (record == null) return null;
+    final urlKey = episodeUrlKey(episodePageUrl);
     for (final episode in record.episodes.values) {
-      if (episode.episodePageUrl == episodePageUrl) {
+      if (episodeUrlKey(episode.episodePageUrl) == urlKey) {
         return episode;
       }
     }
