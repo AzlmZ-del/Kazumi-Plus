@@ -128,19 +128,25 @@ void FlutterWindow::RegisterIntentChannel() {
       FullscreenUtils::ExitNativeFullscreen(GetHandle());
       result->Success();
     } else if (call.method_name().compare("openWithMime") == 0) {
-      const auto* arguments = std::get_if<flutter::EncodableMap>(call.arguments());
+      const auto* arguments = call.arguments()
+          ? std::get_if<flutter::EncodableMap>(call.arguments()) : nullptr;
+      const std::string* url = nullptr;
       if (arguments) {
-        auto url_it = arguments->find(flutter::EncodableValue("url"));
-        if (url_it != arguments->end()) {
-          const std::string& url = std::get<std::string>(url_it->second);
-          ExternalPlayerUtils::OpenWithPlayer(url.c_str());
-          result->Success();
-        } else {
-          result->Error("InvalidArguments", "Missing 'url' argument");
-        }
-      } else {
-        result->Error("InvalidArguments", "Arguments are not a map");
+        const auto entry = arguments->find(flutter::EncodableValue("url"));
+        if (entry != arguments->end()) url = std::get_if<std::string>(&entry->second);
       }
+      if (!url || url->empty() || url->find('\0') != std::string::npos ||
+          url->find_first_of("\r\n") != std::string::npos) {
+        result->Error("InvalidArguments", "Expected a non-empty single-line URL");
+        return;
+      }
+      const auto opened = ExternalPlayerUtils::OpenWithPlayer(*url);
+      if (opened.error_code) {
+        result->Error(opened.error_code, "Unable to open external player",
+                      flutter::EncodableValue(static_cast<int64_t>(opened.system_error)));
+        return;
+      }
+      result->Success();
     } else {
       result->NotImplemented();
     }
