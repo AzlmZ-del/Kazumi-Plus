@@ -766,7 +766,8 @@ abstract class _DownloadController with Store {
 
       if (freshEpisode.status != DownloadStatus.resolving) return;
 
-      freshEpisode.networkM3u8Url = m3u8Url;
+      // Local sniffed playlists are single-use, so retries resolve again.
+      freshEpisode.networkM3u8Url = path.isAbsolute(m3u8Url) ? '' : m3u8Url;
       freshEpisode.status = DownloadStatus.downloading;
       await _repository.updateEpisode(
         request.recordKey,

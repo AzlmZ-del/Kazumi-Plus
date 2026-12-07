@@ -5,7 +5,7 @@ class ApiEndpoints {
   static const String version = appBuildName ?? '0.0.0';
 
   /// Rule API level.
-  static const int apiLevel = 9;
+  static const int apiLevel = 10;
 
   /// Project homepage.
   static const String projectUrl = "https://kazumi.app/";

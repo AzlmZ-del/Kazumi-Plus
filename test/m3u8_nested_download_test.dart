@@ -228,6 +228,28 @@ void main() {
     );
   }, timeout: const Timeout(Duration(seconds: 60)));
 
+  test('local sniffed playlist downloads network segments without persisting its path', () async {
+    final server = await _SyntheticHlsServer.start();
+    addTearDown(server.close);
+    final output = await _taskRoot.createTemp('local-playlist-');
+    final input = File(p.join(_taskRoot.path, 'sniffed.m3u8'));
+    await input.writeAsString(
+      '#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\n'
+      '${server.baseUrl}/media.ts\n#EXT-X-ENDLIST\n',
+    );
+    final episode = _pendingEpisode(output.path);
+    final manager = DownloadManager();
+    addTearDown(() => manager.cancel('local-playlist', 1));
+    final terminal = _awaitTerminal(manager, episode);
+    await manager.enqueue(_request('local-playlist', episode, input.path));
+    await terminal;
+    expect(episode.status, DownloadStatus.completed);
+    expect(episode.networkM3u8Url, isEmpty);
+    expect(server.requests.map((request) => request.path), ['/media.ts']);
+    expect(await File(p.join(output.path, 'seg_00000.ts')).readAsBytes(),
+        _syntheticMedia);
+  }, timeout: const Timeout(Duration(seconds: 60)));
+
   test('child playlist failure fails the episode without artifacts', () async {
     final server = await _SyntheticHlsServer.start();
     addTearDown(server.close);

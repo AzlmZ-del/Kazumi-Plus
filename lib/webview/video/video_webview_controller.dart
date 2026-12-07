@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:kazumi/services/network/source_network_route.dart';
 
@@ -12,25 +13,30 @@ import 'package:kazumi/webview/video/impl/video_webview_linux_impl.dart';
 import 'package:kazumi/webview/video/impl/video_webview_apple_impl.dart';
 import 'package:kazumi/services/platform/webview_feature_service.dart';
 import 'package:kazumi/services/video_source/video_source_format.dart';
+import 'package:kazumi/utils/m3u8_parser.dart';
+import 'package:kazumi/utils/media.dart';
+import 'package:crypto/crypto.dart';
+import 'package:path/path.dart' as path;
 
 typedef VideoParserEvent = ({String url, int offset, VideoSourceFormat format});
 
 abstract class VideoWebviewController<T> {
-  // WebView 控制器。
+  // WebView controller.
   T? webviewController;
 
-  // 重试次数。
+  // Retry count.
   int count = 0;
-  // 上次观看位置。
+  // Last watched position.
   int offset = 0;
   bool isIframeLoaded = false;
   bool isVideoSourceLoaded = false;
 
-  /// 初始化 WebView。
+  /// WebView initialization method.
   ///
-  /// [userAgent] 规则自带的 UA。非空时 WebView 必须用它，让页面内拿到的
-  /// 资源与后续媒体请求保持同一个 UA，避免站点按 UA 做防盗链时对不上。
-  /// 为空时各平台自行回落到浏览器 UA 池。
+  /// [userAgent] is the rule's UA. When non-empty the WebView must use it so
+  /// resources fetched by the page share the same UA as later media requests,
+  /// avoiding anti-hotlink checks that compare UAs. When empty each platform
+  /// falls back to its browser UA pool.
   Future<void> init({
     String userAgent = '',
     SourceNetworkRoute route = const SourceNetworkRoute.system(),
@@ -39,19 +45,20 @@ abstract class VideoWebviewController<T> {
   final StreamController<bool> initEventController =
       StreamController<bool>.broadcast();
 
-  // webview 初始化完成时通知的流。
+  // Stream to notify when the webview is initialized.
   Stream<bool> get onInitialized => initEventController.stream;
 
   final StreamController<String> logEventController =
       StreamController<String>.broadcast();
 
-  // 订阅 webview 日志的流。
+  // Stream to subscribe to webview logs.
   Stream<String> get onLog => logEventController.stream;
 
   final StreamController<bool> videoLoadingEventController =
       StreamController<bool>.broadcast();
 
-  // 视频源地址解析完成时通知的流，带上播放起点与解析器确认过的格式信息。
+  // Stream to notify when a video source URL is resolved, including its
+  // playback offset and any format information confirmed by the parser.
   final StreamController<VideoParserEvent> _videoParserEventController =
       StreamController<VideoParserEvent>.broadcast();
 
@@ -64,6 +71,27 @@ abstract class VideoWebviewController<T> {
     VideoSourceFormat format = VideoSourceFormat.auto,
   }) {
     _videoParserEventController.add((url: url, offset: offset, format: format));
+  }
+
+  /// Playlists fetched by non-GET requests cannot be replayed by URL, so they
+  /// are played from a local copy of [body].
+  @protected
+  Future<void> notifySniffedSource(
+    String url, {
+    String? method,
+    String? body,
+    VideoSourceFormat format = VideoSourceFormat.auto,
+  }) async {
+    if (method == null || body == null || method.toUpperCase() == 'GET') {
+      notifyVideoSourceResolved(url, format: format);
+      return;
+    }
+    final playlist = M3u8Parser.absolutizeUris(body, url);
+    final name = 'kazumi_${md5.convert(utf8.encode(playlist))}.m3u8';
+    final file = File(path.join(await getPlayerTempPath(), name));
+    await file.writeAsString(playlist);
+    logEventController.add('Loading $method playlist body from $url');
+    notifyVideoSourceResolved(file.path, format: VideoSourceFormat.hls);
   }
 
   void disposeEventControllers() {
@@ -81,13 +109,13 @@ abstract class VideoWebviewController<T> {
     }
   }
 
-  /// 让 WebView 加载指定 URL。
+  /// WebView load URL method.
   Future<void> loadUrl(String url, bool useLegacyParser, {int offset = 0});
 
-  /// 让 WebView 卸载当前页面。
+  /// WebView unload page method.
   Future<void> unloadPage();
 
-  /// 释放 WebView 资源。
+  /// WebView dispose method.
   Future<void> dispose();
 }
 

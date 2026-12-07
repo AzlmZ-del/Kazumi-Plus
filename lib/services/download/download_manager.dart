@@ -570,7 +570,6 @@ class DownloadManager implements IDownloadManager {
       );
 
       episode.status = DownloadStatus.downloading;
-      episode.networkM3u8Url = m3u8Url;
       _notifyProgress(task, episode);
 
       String m3u8Content;
@@ -1131,6 +1130,7 @@ class DownloadManager implements IDownloadManager {
     Map<String, String> headers,
     CancelToken cancelToken,
   ) async {
+    if (path.isAbsolute(url)) return File(url).readAsString();
     final fetchToken = CancelToken();
 
     if (cancelToken.isCancelled) {

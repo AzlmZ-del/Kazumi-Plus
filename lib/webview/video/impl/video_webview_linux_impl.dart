@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:kazumi/webview/video/video_webview_controller.dart';
 import 'package:kazumi/services/network/proxy_utils.dart';
 import 'package:kazumi/services/logging/logger.dart';
@@ -13,10 +14,12 @@ class VideoWebviewLinuxImpl extends VideoWebviewController<Webview> {
     String userAgent = '',
     SourceNetworkRoute route = const SourceNetworkRoute.system(),
   }) async {
-    // desktop_webview_window 只暴露 setApplicationNameForUserAgent（在默认 UA
-    // 后追加一段），无法整体替换 UA。用 userScript 覆盖 navigator.userAgent
-    // 只能骗过页面 JS，HTTP 请求头仍是 WebKit 默认值，对按请求头校验的 WAF
-    // 无效，反而制造「已对齐」的假象。故 Linux 保持默认 UA。
+    // desktop_webview_window only exposes setApplicationNameForUserAgent
+    // (appending to the default UA) and cannot replace it. Overriding
+    // navigator.userAgent via userScript only fools page JS; HTTP request
+    // headers stay WebKit defaults, which WAFs that check headers reject and
+    // which creates a false "aligned" impression. Linux therefore keeps the
+    // default UA.
     final proxyConfig = _getProxyConfiguration(route.proxyUrl);
     webviewController ??= await WebviewWindow.create(
       configuration: CreateConfiguration(
@@ -97,6 +100,20 @@ class VideoWebviewLinuxImpl extends VideoWebviewController<Webview> {
 
   Future<void> initJSBridge(bool useLegacyParser) async {
     webviewController!.addOnWebMessageReceivedCallback((message) async {
+      if (message.startsWith('playlistMessage:')) {
+        final data = jsonDecode(message.substring('playlistMessage:'.length));
+        final String url = data['url'];
+        logEventController.add('Callback received: [playlist] $url');
+        if (url.contains('http') && !isVideoSourceLoaded) {
+          logEventController.add('Loading video source: $url');
+          isIframeLoaded = true;
+          isVideoSourceLoaded = true;
+          videoLoadingEventController.add(false);
+          unloadPage();
+          notifySniffedSource(url, method: data['method'], body: data['body']);
+        }
+        return;
+      }
       if (message.contains('iframeMessage:')) {
         String messageItem = Uri.encodeFull(
           message.replaceFirst('iframeMessage:', ''),
@@ -198,13 +215,29 @@ class VideoWebviewLinuxImpl extends VideoWebviewController<Webview> {
   """;
 
   static const String blobScript = """
+    const _fetchMethods = new WeakMap();
+    const _fetch = window.fetch;
+    if (_fetch) {
+        window.fetch = function (input, init) {
+            const method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+            return _fetch.apply(window, arguments).then((response) => {
+                _fetchMethods.set(response, method);
+                return response;
+            });
+        };
+    }
+
+    function postPlaylist(url, method, body) {
+        window.webkit.messageHandlers.msgToNative.postMessage('playlistMessage:' + JSON.stringify({ url: String(url), method: String(method), body: body }));
+    }
+
     const _r_text = window.Response.prototype.text;
     window.Response.prototype.text = function () {
         return new Promise((resolve, reject) => {
             _r_text.call(this).then((text) => {
                 resolve(text);
                 if (text.trim().startsWith("#EXTM3U")) {
-                    window.webkit.messageHandlers.msgToNative.postMessage('videoMessage:' + this.url);
+                    postPlaylist(this.url, _fetchMethods.get(this) || 'GET', text);
                 }
             }).catch(reject);
         });
@@ -216,7 +249,7 @@ class VideoWebviewLinuxImpl extends VideoWebviewController<Webview> {
             try {
                 let content = this.responseText;
                 if (content.trim().startsWith("#EXTM3U")) {
-                    window.webkit.messageHandlers.msgToNative.postMessage('videoMessage:' + args[1]);
+                    postPlaylist(args[1], args[0], content);
                 };
             } catch { }
         });

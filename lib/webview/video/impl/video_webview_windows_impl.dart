@@ -24,7 +24,8 @@ class VideoWebviewWindowsImpl
     initEventController.add(true);
   }
 
-  /// WebView2 只能在实例启动后设置 UA，故放在 [HeadlessWebview.run] 之后。
+  /// WebView2 only allows setting the UA after the instance starts, so this
+  /// runs after [HeadlessWebview.run].
   Future<void> _applyUserAgent(String ruleUserAgent) async {
     final resolved = resolveWebviewUserAgent(ruleUserAgent);
     try {
@@ -35,8 +36,9 @@ class VideoWebviewWindowsImpl
     }
   }
 
-  /// WebView2 的 environment 是进程级一次性创建，代理参数只能首次给。
-  /// 直连时用 `--no-proxy-server` 强制 DIRECT；否则按规则给的代理设置。
+  /// WebView2 creates its environment once per process, so proxy arguments are
+  /// only accepted on first use. Direct routes force DIRECT via
+  /// `--no-proxy-server`; otherwise use the route's proxy.
   Future<void> _setupProxy(SourceNetworkRoute route) async {
     final arguments = route.isDirect
         ? '--no-proxy-server'
@@ -79,7 +81,12 @@ class VideoWebviewWindowsImpl
         isVideoSourceLoaded = true;
         videoLoadingEventController.add(false);
         logEventController.add('Loading m3u8 source: $url');
-        notifyVideoSourceResolved(url, format: VideoSourceFormat.hls);
+        notifySniffedSource(
+          url,
+          method: data['method'],
+          body: data['responseBody'],
+          format: VideoSourceFormat.hls,
+        );
       }),
     );
     subscriptions.add(
@@ -124,10 +131,11 @@ class VideoWebviewWindowsImpl
     disposeEventControllers();
   }
 
-  // webview_windows 没有卸载当前页面的方法。
-  // 用 loadUrl 会新开一个标签页，导致内存泄漏。
-  // 直接销毁 webview 控制器又要在切集时重新初始化，代价太大。
-  // 所以这里改成跳到一个空白页来替代卸载。
+  // The webview_windows package has no method to unload the current page.
+  // The loadUrl method opens a new tab, which can lead to memory leaks.
+  // Disposing the webview controller would require reinitialization when
+  // switching episodes, which is costly.
+  // Redirecting to a blank page is therefore used as an unload substitute.
   Future<void> redirect2Blank() async {
     if (headlessWebview == null) return;
     try {

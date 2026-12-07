@@ -154,7 +154,11 @@ class VideoWebviewImpl
             isVideoSourceLoaded = true;
             videoLoadingEventController.add(false);
             unloadPage();
-            notifyVideoSourceResolved(message);
+            notifySniffedSource(
+              message,
+              method: args.elementAtOrNull(1),
+              body: args.elementAtOrNull(2),
+            );
           }
         },
       );
@@ -167,6 +171,20 @@ class VideoWebviewImpl
       await webviewController?.evaluateJavascript(
         source: """
         try { window.flutter_inappwebview.callHandler('LogBridge', 'BlobParser script loaded: ' + window.location.href); } catch(e) {}
+        const _fetchMethods = new WeakMap();
+        function trackFetchMethod(win) {
+            const _fetch = win.fetch;
+            if (!_fetch) return;
+            win.fetch = function (input, init) {
+                const method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+                return _fetch.apply(win, arguments).then((response) => {
+                    _fetchMethods.set(response, method);
+                    return response;
+                });
+            };
+        }
+        trackFetchMethod(window);
+
         const _r_text = window.Response.prototype.text;
         window.Response.prototype.text = function () {
             return new Promise((resolve, reject) => {
@@ -174,7 +192,7 @@ class VideoWebviewImpl
                     resolve(text);
                     if (text.trim().startsWith("#EXTM3U")) {
                         window.flutter_inappwebview.callHandler('LogBridge', 'M3U8 source found: ' + this.url);
-                        window.flutter_inappwebview.callHandler('VideoBridgeDebug', this.url);
+                        window.flutter_inappwebview.callHandler('VideoBridgeDebug', this.url, _fetchMethods.get(this) || 'GET', text);
                     }
                 }).catch(reject);
             });
@@ -187,7 +205,7 @@ class VideoWebviewImpl
                     let content = this.responseText;
                     if (content.trim().startsWith("#EXTM3U")) {
                         window.flutter_inappwebview.callHandler('LogBridge', 'M3U8 source found: ' + args[1]);
-                        window.flutter_inappwebview.callHandler('VideoBridgeDebug', args[1]);
+                        window.flutter_inappwebview.callHandler('VideoBridgeDebug', args[1], args[0], content);
                     };
                 } catch {}
             });
@@ -199,6 +217,7 @@ class VideoWebviewImpl
             const iframeWindow = iframe.contentWindow;
             if (!iframeWindow) return;
 
+            trackFetchMethod(iframeWindow);
             const iframe_r_text = iframeWindow.Response.prototype.text;
             iframeWindow.Response.prototype.text = function () {
               return new Promise((resolve, reject) => {
@@ -206,7 +225,7 @@ class VideoWebviewImpl
                   resolve(text);
                   if (text.trim().startsWith("#EXTM3U")) {
                     window.flutter_inappwebview.callHandler('LogBridge', 'M3U8 source found in iframe: ' + this.url);
-                    window.flutter_inappwebview.callHandler('VideoBridgeDebug', this.url);
+                    window.flutter_inappwebview.callHandler('VideoBridgeDebug', this.url, _fetchMethods.get(this) || 'GET', text);
                   }
                 }).catch(reject);
               });
@@ -219,7 +238,7 @@ class VideoWebviewImpl
                   let content = this.responseText;
                   if (content.trim().startsWith("#EXTM3U") && args[1] !== null && args[1] !== undefined) {
                     window.flutter_inappwebview.callHandler('LogBridge', 'M3U8 source found in iframe: ' + args[1]);
-                    window.flutter_inappwebview.callHandler('VideoBridgeDebug', args[1]);
+                    window.flutter_inappwebview.callHandler('VideoBridgeDebug', args[1], args[0], content);
                   };
                 } catch {}
               });

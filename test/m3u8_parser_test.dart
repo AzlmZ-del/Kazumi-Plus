@@ -2,6 +2,27 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kazumi/utils/m3u8_parser.dart';
 
 void main() {
+  group('absolutizeUris', () {
+    test('resolves segments, variants and URI attributes without changing absolute URLs', () {
+      const source = '#EXTM3U\r\n'
+          '#EXT-X-KEY:METHOD=AES-128,URI="../key.bin"\r\n'
+          '#EXT-X-MAP:URI="/init.mp4"\r\n'
+          '#EXT-X-MEDIA:TYPE=AUDIO,URI="//cdn.example.com/audio.m3u8"\r\n'
+          '#EXTINF:10,\r\n  seg.ts?x=1  \r\n'
+          'https://other.example.com/seg.ts\r\n'
+          '#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://key"\r\n';
+      final result = M3u8Parser.absolutizeUris(source,
+          'https://example.com:8443/hls/list.m3u8?token=1');
+      expect(result, contains('URI="https://example.com:8443/key.bin"'));
+      expect(result, contains('URI="https://example.com:8443/init.mp4"'));
+      expect(result, contains('URI="https://cdn.example.com/audio.m3u8"'));
+      expect(result, contains('  https://example.com:8443/hls/seg.ts?x=1  \r\n'));
+      expect(result, contains('https://other.example.com/seg.ts\r\n'));
+      expect(result, contains('URI="skd://key"'));
+      expect(M3u8Parser.absolutizeUris(result,
+          'https://example.com:8443/hls/list.m3u8?token=1'), result);
+    });
+  });
   group('M3U8 Parser', () {
     // ── Master playlist ──────────────────────────────────────────────────────
     test('Test 1: Mux master playlist', () {
