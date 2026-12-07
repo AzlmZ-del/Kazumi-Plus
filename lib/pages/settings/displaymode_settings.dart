@@ -1,10 +1,9 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/scheduler.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_displaymode/flutter_displaymode.dart';
 
 import 'package:kazumi/bean/settings/settings_list.dart';
 import 'package:kazumi/bean/settings/settings_detail_scaffold.dart';
+import 'package:kazumi/bean/widget/error_widget.dart';
 import 'package:kazumi/bean/widget/loading_indicator.dart';
 import 'package:kazumi/services/storage/storage.dart';
 
@@ -19,67 +18,86 @@ class _SetDisplayModeState extends State<SetDisplayMode> {
   List<DisplayMode> modes = <DisplayMode>[];
   DisplayMode? active;
   DisplayMode? preferred;
+  bool _loading = false;
+  bool _failed = false;
 
   @override
   void initState() {
     super.initState();
-    init();
-    SchedulerBinding.instance.addPostFrameCallback((_) {
-      fetchAll();
+    _load();
+  }
+
+  Future<void> _load({DisplayMode? selectedMode}) async {
+    if (_loading) return;
+    setState(() {
+      _loading = true;
+      _failed = false;
     });
-  }
-
-  Future<void> fetchAll() async {
-    preferred = await FlutterDisplayMode.preferred;
-    active = await FlutterDisplayMode.active;
-    await GStorage.putSetting(SettingsKeys.displayMode, preferred.toString());
-    setState(() {});
-  }
-
-  Future<void> init() async {
     try {
-      modes = await FlutterDisplayMode.supported;
-    } on PlatformException catch (_) {}
-    var res = await getDisplayModeType(modes);
-
-    preferred = modes.toList().firstWhere((el) => el == res);
-    FlutterDisplayMode.setPreferredMode(preferred!);
-  }
-
-  Future<DisplayMode> getDisplayModeType(List<DisplayMode> modes) async {
-    var value = GStorage.getSetting(SettingsKeys.displayMode);
-    DisplayMode f = DisplayMode.auto;
-    if (value != null) {
-      f = modes.firstWhere((e) => e.toString() == value);
+      final available = selectedMode == null
+          ? await FlutterDisplayMode.supported
+          : modes;
+      if (!mounted) return;
+      final saved = GStorage.getSetting(SettingsKeys.displayMode);
+      final selected =
+          selectedMode ??
+          available.firstWhere(
+            (mode) => mode.toString() == saved,
+            orElse: () => DisplayMode.auto,
+          );
+      // Read back only after applying the mode, so stale reads cannot overwrite it.
+      await FlutterDisplayMode.setPreferredMode(selected);
+      if (!mounted) return;
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      if (!mounted) return;
+      final nextPreferred = await FlutterDisplayMode.preferred;
+      if (!mounted) return;
+      final nextActive = await FlutterDisplayMode.active;
+      if (!mounted) return;
+      await GStorage.putSetting(
+        SettingsKeys.displayMode,
+        nextPreferred.toString(),
+      );
+      if (!mounted) return;
+      modes = available;
+      preferred = nextPreferred;
+      active = nextActive;
+    } catch (_) {
+      if (mounted) _failed = true;
+    } finally {
+      if (mounted) setState(() => _loading = false);
     }
-    return f;
   }
 
   @override
   Widget build(BuildContext context) {
     return SettingsDetailScaffold(
       title: const Text('屏幕帧率设置'),
-      body: (modes.isEmpty)
+      body: _loading
           ? const LoadingIndicator()
+          : _failed
+          ? GeneralErrorWidget(
+              title: '无法加载屏幕帧率设置',
+              errMsg: '请重试，或返回后重新打开此页面。',
+              onRetry: () => _load(),
+            )
           : SettingsList(
               sections: [
                 SettingsRadioSection<DisplayMode>(
-                  title: Text('没有生效? 重启app试试'),
+                  title: const Text('没有生效? 重启app试试'),
                   groupValue: preferred,
-                  onChanged: (DisplayMode? newMode) async {
-                    await FlutterDisplayMode.setPreferredMode(newMode!);
-                    await Future<dynamic>.delayed(
-                      const Duration(milliseconds: 100),
-                    );
-                    await fetchAll();
+                  onChanged: (DisplayMode? newMode) {
+                    if (newMode != null) _load(selectedMode: newMode);
                   },
                   tiles: modes
-                      .map((e) => SettingsTile<DisplayMode>.radioTile(
-                            radioValue: e,
-                            title: e == DisplayMode.auto
-                                ? Text('自动')
-                                : Text('$e${e == active ? "  [系统]" : ""}'),
-                          ))
+                      .map(
+                        (e) => SettingsTile<DisplayMode>.radioTile(
+                          radioValue: e,
+                          title: e == DisplayMode.auto
+                              ? const Text('自动')
+                              : Text('$e${e == active ? "  [系统]" : ""}'),
+                        ),
+                      )
                       .toList(),
                 ),
               ],
