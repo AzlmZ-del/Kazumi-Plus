@@ -98,7 +98,7 @@ class RestrictedJsonPath {
   }
 }
 
-/// 执行 API 请求模板，并解析受支持的几种 JSON 响应形态。
+/// Executes API request templates and parses supported JSON response shapes.
 class ApiRuleStrategy {
   const ApiRuleStrategy();
 
@@ -138,8 +138,8 @@ class ApiRuleStrategy {
     );
   }
 
-  /// 校验搜索规则里所有 JSONPath 表达式。
-  /// 插件编辑器也用它，在保存前拒掉非法规则。
+  /// Validates all JSONPath expressions in a search rule. Also used by the
+  /// plugin editor to reject invalid rules before saving.
   void validateSearchConfig(ApiSearchConfig config) {
     RestrictedJsonPath.validate(config.listPath);
     RestrictedJsonPath.validate(config.namePath);
@@ -171,7 +171,7 @@ class ApiRuleStrategy {
           diagnostics.add('搜索节点 $index 缺少名称或来源，已跳过');
           continue;
         }
-        // 用普通字符串替换，这样 @source 可以紧跟字母（如 `/GV@source`）。
+        // Plain replacement so @source may follow a letter (`/GV@source`).
         final src = template.isEmpty
             ? source
             : template.replaceAll('@source', Uri.encodeComponent(source));
@@ -237,8 +237,8 @@ class ApiRuleStrategy {
     String baseUrl,
     List<String> diagnostics,
   ) {
-    // 只有剧集列表认反转前缀；线路列表与线路名列表按下标配对，
-    // 所以那里只剥掉标记并给出提示。
+    // Only the episode list honours the reverse prefix; road lists and road
+    // names pair by index, so the marker is stripped there and reported.
     final episodesSelector = splitReversePrefix(config.episodesPath);
     final roadsSelector = splitReversePrefix(config.roadsPath);
     if (roadsSelector.reverse) {
@@ -449,8 +449,9 @@ class ApiRuleStrategy {
     if (page.url.trim().isEmpty) {
       throw const ApiRuleFormatException('播放页地址模板不能为空');
     }
-    // 模板语言没有算术能力，所以从 0 起和从 1 起的下标都得提供；
-    // @episodeUrl 带的是 episodeUrlPath 抽出来的原始值，没有替代变量。
+    // The template language has no arithmetic, so both 0-based and 1-based
+    // indices must be provided; @episodeUrl carries the raw value extracted
+    // by episodeUrlPath and has no substitute.
     final variables = <String, Object?>{
       ...rootVariables,
       'episodeUrl': rawUrl,
@@ -477,10 +478,10 @@ class ApiRuleStrategy {
     );
   }
 
-  /// 构造那个把剧集 URL 换成媒体 URL 的请求。
+  /// Builds the request that turns an episode URL into a media URL.
   ///
-  /// 模板为空表示剧集 URL 本身就是接口地址，这是常见情况：
-  /// 它由章节规则的 `episodePage` 模板生成。
+  /// An empty template means the episode URL already is the endpoint, which is
+  /// the common case: the chapter rule's `episodePage` template produced it.
   PreparedRuleRequest preparePlayRequest(
     ApiPlayConfig config,
     String episodeUrl,
@@ -511,7 +512,7 @@ class ApiRuleStrategy {
     );
   }
 
-  /// 从播放接口的响应里读出媒体地址。
+  /// Reads the media URL out of a play API response.
   String parsePlayUrl(String raw, ApiPlayConfig config) {
     final document = decodeResponse(raw);
     final value = RestrictedJsonPath.readFirst(document, config.urlPath);
@@ -522,19 +523,25 @@ class ApiRuleStrategy {
     return url;
   }
 
-  /// 校验章节规则的 JSONPath 表达式与各格式特有的不变量。
-  /// 插件编辑器也用它，在保存前拒掉非法规则。
+  /// Validates the JSONPath and method whitelist of a play API block.
+  void validatePlayConfig(ApiPlayConfig config) {
+    RestrictedJsonPath.validate(config.urlPath);
+    final method = config.request.method.toUpperCase();
+    if (method != 'GET' && method != 'POST') {
+      throw ApiRuleFormatException('播放接口仅支持 GET/POST，当前为 $method');
+    }
+  }
+
+  /// Validates the JSONPath expressions and format-specific invariants of a
+  /// chapter rule. Also used by the plugin editor to reject invalid rules
+  /// before saving.
   void validateChapterConfig(ApiChapterConfig config) {
     for (final path in config.variables.values) {
       RestrictedJsonPath.validate(path);
     }
     final play = config.play;
     if (play != null) {
-      RestrictedJsonPath.validate(play.urlPath);
-      final method = play.request.method.toUpperCase();
-      if (method != 'GET' && method != 'POST') {
-        throw ApiRuleFormatException('播放接口仅支持 GET/POST，当前为 $method');
-      }
+      validatePlayConfig(play);
     }
     if (config.format == ApiChapterFormat.delimited) {
       RestrictedJsonPath.validate(
