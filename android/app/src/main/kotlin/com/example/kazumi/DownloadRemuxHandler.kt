@@ -73,6 +73,13 @@ class DownloadRemuxHandler(private val channel: MethodChannel) : MethodChannel.M
                             channel.invokeMethod("progress", mapOf("id" to job.id, "progress" to fraction))
                         }
                     }
+                },
+                { done, total ->
+                    main.post {
+                        if (!disposed && !job.cancelled.get() && jobs[job.id] === job) {
+                            channel.invokeMethod("segments", mapOf("id" to job.id, "done" to done, "total" to total))
+                        }
+                    }
                 })
             main.post {
                 jobs.remove(job.id, job)

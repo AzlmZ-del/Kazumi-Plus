@@ -22,6 +22,7 @@ class _Paths extends PathProviderPlatform {
 
 class _Engine implements DownloadRemuxEngine {
   final Map<String, void Function(double)> progressCallbacks = {};
+  final Map<String, void Function(int, int)> segmentCallbacks = {};
   final started = Completer<void>();
   Completer<void>? gate;
   final List<Completer<void>> callGates = [];
@@ -41,9 +42,11 @@ class _Engine implements DownloadRemuxEngine {
     String input,
     String output, {
     void Function(double progress)? onProgress,
+    void Function(int done, int total)? onSegments,
   }) async {
     calls++;
     if (onProgress != null) progressCallbacks[id] = onProgress;
+    if (onSegments != null) segmentCallbacks[id] = onSegments;
     if (calls == 2 && secondStarted != null && !secondStarted!.isCompleted) {
       secondStarted!.complete();
     }
@@ -361,6 +364,46 @@ void main() {
       );
       expect(episode.status, DownloadStatus.downloading);
       expect(await File(f.episode.localM3u8Path).exists(), isTrue);
+    },
+  );
+
+  test(
+    'conversion exposes remuxed segment counts and clears them at the end',
+    () async {
+      await fixture();
+      final repo = DownloadRepository();
+      final engine = _Engine()..gate = Completer<void>();
+      final controller = DownloadController(
+        repo,
+        _Manager(),
+        PluginsController(),
+        remuxService: DownloadRemuxService(engine),
+      );
+      final converting = controller.convertToMp4(1, 'source', 9);
+      await engine.started.future;
+      final segments = engine.segmentCallbacks.values.single;
+      expect(controller.getRemuxSegments(1, 'source', 9), isNull);
+
+      segments(0, 12);
+      expect(controller.getRemuxSegments(1, 'source', 9), (0, 12));
+      segments(5, 12);
+      expect(controller.getRemuxSegments(1, 'source', 9), (5, 12));
+      // Out-of-range reports must not reach the UI.
+      segments(13, 12);
+      expect(controller.getRemuxSegments(1, 'source', 9), (5, 12));
+      // A backwards or resized report would break the per-segment countdown.
+      segments(3, 12);
+      expect(controller.getRemuxSegments(1, 'source', 9), (5, 12));
+      segments(6, 11);
+      expect(controller.getRemuxSegments(1, 'source', 9), (5, 12));
+      segments(6, 12);
+      expect(controller.getRemuxSegments(1, 'source', 9), (6, 12));
+      segments(12, 12);
+      expect(controller.getRemuxSegments(1, 'source', 9), (12, 12));
+
+      engine.gate!.complete();
+      await converting;
+      expect(controller.getRemuxSegments(1, 'source', 9), isNull);
     },
   );
 

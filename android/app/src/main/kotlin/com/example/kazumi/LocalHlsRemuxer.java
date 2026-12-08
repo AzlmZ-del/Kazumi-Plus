@@ -36,6 +36,11 @@ public final class LocalHlsRemuxer {
     private static final Pattern ATTRIBUTE = Pattern.compile("([A-Z0-9-]+)=(\"[^\"]*\"|[^,]*)(?:,|$)");
     private LocalHlsRemuxer() {}
 
+    /** Reports remuxed segments as (done, total); named so the order cannot slip. */
+    public interface SegmentProgress {
+        void accept(int done, int total);
+    }
+
     public static final class Result {
         public final long durationMs, videoSamples, audioSamples;
         public final int videoTracks, audioTracks;
@@ -55,6 +60,11 @@ public final class LocalHlsRemuxer {
 
     public static Result remux(File playlist, File output, BooleanSupplier cancelled,
                                DoubleConsumer progress) throws Exception {
+        return remux(playlist, output, cancelled, progress, null);
+    }
+
+    public static Result remux(File playlist, File output, BooleanSupplier cancelled,
+                               DoubleConsumer progress, SegmentProgress segments) throws Exception {
         Objects.requireNonNull(cancelled);
         Objects.requireNonNull(progress);
         checkCancelled(cancelled);
@@ -70,11 +80,18 @@ public final class LocalHlsRemuxer {
             try {
                 Session session = new Session(muxer, cancelled, progress, parsed.durationUs);
                 long timelineUs = 0;
+                final int[] done = {0};
+                // A null callback must stay null: wrapping it would dereference
+                // null on the first segment.
+                final SegmentProgress onSegment = segments == null ? null : (read, total) ->
+                        segments.accept(done[0] + read, parsed.segmentCount);
                 session.reportProgress(0);
+                if (segments != null) segments.accept(0, parsed.segmentCount);
                 for (Group group : parsed.groups) {
                     checkCancelled(cancelled);
-                    session.extract(group, timelineUs);
+                    session.extract(group, timelineUs, onSegment);
                     timelineUs = Math.addExact(timelineUs, group.durationUs);
+                    done[0] += group.segments.size();
                     session.reportProgress(timelineUs);
                 }
                 session.finish(parsed.durationUs);
@@ -122,12 +139,15 @@ public final class LocalHlsRemuxer {
     private static final class SegmentSequence extends InputStream {
         private final List<Segment> segments;
         private final BooleanSupplier cancelled;
+        private final SegmentProgress onSegment;
         private int index;
+        private int reported;
         private InputStream current;
         private boolean closed;
-        SegmentSequence(List<Segment> segments, BooleanSupplier cancelled) {
+        SegmentSequence(List<Segment> segments, BooleanSupplier cancelled, SegmentProgress onSegment) {
             this.segments = segments;
             this.cancelled = cancelled;
+            this.onSegment = onSegment;
         }
         @Override public int read() throws IOException {
             byte[] single = new byte[1];
@@ -144,6 +164,7 @@ public final class LocalHlsRemuxer {
                     try { current = segments.get(index++).open(cancelled); }
                     catch (InterruptedIOException error) { throw error; }
                     catch (Exception error) { throw new IOException("无法读取或验证切片 " + segments.get(index - 1).file.getName() + ": " + error.getMessage(), error); }
+                    if (onSegment != null) onSegment.accept(++reported, segments.size());
                 }
                 final int count;
                 try { count = current.read(data, offset, length); }
@@ -168,6 +189,7 @@ public final class LocalHlsRemuxer {
     private static final class Playlist {
         final List<Group> groups = new ArrayList<>();
         long durationUs;
+        int segmentCount;
     }
 
     private static File localFile(File root, String reference) throws Exception {
@@ -258,6 +280,7 @@ public final class LocalHlsRemuxer {
                     group.segments.add(new Segment(file, key, key == null ? null : iv(explicitIv, Math.addExact(sequence, count - 1))));
                     group.durationUs = Math.addExact(group.durationUs, duration);
                     playlist.durationUs = Math.addExact(playlist.durationUs, duration);
+                    playlist.segmentCount++;
                     duration = -1;
                 } else if (line.contains("URI=")) throw new IOException("不支持的 HLS 外部资源标签");
             }
@@ -327,7 +350,7 @@ public final class LocalHlsRemuxer {
             if (type == C.TRACK_TYPE_VIDEO) video = existing; else audio = existing;
             return existing;
         }
-        void extract(Group group, long timelineUs) throws Exception {
+        void extract(Group group, long timelineUs, SegmentProgress onSegment) throws Exception {
             GroupOutput out = new GroupOutput(this, timelineUs);
             List<ElementaryStreamReader> videoReaders = new ArrayList<>();
             DefaultTsPayloadReaderFactory defaults = new DefaultTsPayloadReaderFactory(0);
@@ -344,7 +367,7 @@ public final class LocalHlsRemuxer {
             };
             TsExtractor extractor = new TsExtractor(TsExtractor.MODE_HLS, new TimestampAdjuster(0), factory);
             extractor.init(out);
-            try (InputStream input = new SegmentSequence(group.segments, cancelled)) {
+            try (InputStream input = new SegmentSequence(group.segments, cancelled, onSegment)) {
                 DefaultExtractorInput data = new DefaultExtractorInput((b, o, n) -> {
                     checkCancelled(cancelled); return input.read(b, o, n);
                 }, 0, C.LENGTH_UNSET);

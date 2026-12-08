@@ -37,6 +37,7 @@ abstract class _DownloadController with Store {
   final _remuxQueue = AsyncSerialQueue();
   final Map<String, ({DownloadRemuxJob job, Future<void> future})> _remuxJobs =
       {};
+  final Map<String, (int, int)> _remuxSegments = {};
 
   final IDownloadRepository _repository;
   final IDownloadManager _downloadManager;
@@ -287,6 +288,17 @@ abstract class _DownloadController with Store {
     final key = '${pluginName}_${bangumiId}_$episodeNumber';
     return _speeds[key] ?? 0.0;
   }
+
+  /// Segments remuxed so far, or null while no conversion is running.
+  (int, int)? getRemuxSegments(
+    int bangumiId,
+    String pluginName,
+    int episodeNumber,
+  ) =>
+      _remuxSegments[_resolveTaskKey(
+        '${pluginName}_$bangumiId',
+        episodeNumber,
+      )];
 
   @action
   void refreshRecords() {
@@ -940,6 +952,29 @@ abstract class _DownloadController with Store {
     _refreshRecord(recordKey);
   }
 
+  void _updateRemuxSegments(
+    String recordKey,
+    int taskNumber,
+    DownloadEpisode episode,
+    DownloadRemuxJob job,
+    int done,
+    int total,
+  ) {
+    final key = _resolveTaskKey(recordKey, taskNumber);
+    if (job.cancelled ||
+        !identical(_remuxJobs[key]?.job, job) ||
+        episode.status != DownloadStatus.converting) {
+      return;
+    }
+    if (done < 0 || total < 1 || done > total) return;
+    // The native side reports per segment; a jump would mean it batched them.
+    final previous = _remuxSegments[key];
+    if (previous != null && done < previous.$1) return;
+    if (previous != null && previous.$2 != total) return;
+    _remuxSegments[key] = (done, total);
+    _refreshRecord(recordKey);
+  }
+
   Future<void> convertToMp4(int bangumiId, String pluginName, int taskNumber) {
     final recordKey = '${pluginName}_$bangumiId';
     final key = _resolveTaskKey(recordKey, taskNumber);
@@ -995,6 +1030,14 @@ abstract class _DownloadController with Store {
               job,
               progress,
             ),
+            onSegments: (done, total) => _updateRemuxSegments(
+              recordKey,
+              taskNumber,
+              episode,
+              job,
+              done,
+              total,
+            ),
             persist: (converted) async {
               if (job.cancelled) throw DownloadRemuxCancelled();
               // Force a durable path write; progress caching alone is insufficient.
@@ -1030,6 +1073,7 @@ abstract class _DownloadController with Store {
           );
         } finally {
           _remuxJobs.remove(key);
+          _remuxSegments.remove(key);
           _refreshRecord(recordKey);
           try {
             if (!job.cancelled &&

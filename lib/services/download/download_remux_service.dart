@@ -11,6 +11,7 @@ abstract class DownloadRemuxEngine {
     String input,
     String output, {
     required void Function(double progress) onProgress,
+    void Function(int done, int total)? onSegments,
   });
   Future<void> cancel(String id);
 }
@@ -29,11 +30,27 @@ class AndroidDownloadRemuxEngine implements DownloadRemuxEngine {
         }
         return null;
       }
+      if (call.method == 'segments' && call.arguments is Map) {
+        final arguments = call.arguments as Map;
+        final id = arguments['id'];
+        final done = arguments['done'];
+        final total = arguments['total'];
+        if (id is String &&
+            done is int &&
+            total is int &&
+            done >= 0 &&
+            total > 0 &&
+            done <= total) {
+          _segmentCallbacks[id]?.call(done, total);
+        }
+        return null;
+      }
       throw MissingPluginException('Unknown remux callback: ${call.method}');
     });
   }
   static const channel = MethodChannel('com.predidit.kazumi/download_remux');
   final Map<String, void Function(double)> _progressCallbacks = {};
+  final Map<String, void Function(int, int)> _segmentCallbacks = {};
   @override
   bool get supported => Platform.isAndroid;
   @override
@@ -42,8 +59,10 @@ class AndroidDownloadRemuxEngine implements DownloadRemuxEngine {
     String input,
     String output, {
     required void Function(double progress) onProgress,
+    void Function(int done, int total)? onSegments,
   }) async {
     _progressCallbacks[id] = onProgress;
+    if (onSegments != null) _segmentCallbacks[id] = onSegments;
     try {
       await channel.invokeMethod<Object?>('remux', {
         'id': id,
@@ -52,6 +71,7 @@ class AndroidDownloadRemuxEngine implements DownloadRemuxEngine {
       });
     } finally {
       _progressCallbacks.remove(id);
+      _segmentCallbacks.remove(id);
     }
   }
 
@@ -84,6 +104,7 @@ class DownloadRemuxService {
     required String stem,
     required Future<void> Function(DownloadEpisode) persist,
     void Function(double progress)? onProgress,
+    void Function(int done, int total)? onSegments,
   }) async {
     final input = File(episode.localM3u8Path).absolute;
     final source = input.parent;
@@ -127,6 +148,9 @@ class DownloadRemuxService {
         temporary.path,
         onProgress: (progress) {
           if (!job.cancelled) onProgress?.call(progress);
+        },
+        onSegments: (done, total) {
+          if (!job.cancelled) onSegments?.call(done, total);
         },
       );
       if (job.cancelled) throw DownloadRemuxCancelled();

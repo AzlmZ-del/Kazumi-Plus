@@ -19,6 +19,7 @@ class _Engine implements DownloadRemuxEngine {
     String input,
     String output, {
     void Function(double progress)? onProgress,
+    void Function(int done, int total)? onSegments,
   }) async {
     this.onProgress = onProgress;
     await File(output).writeAsBytes([0, 0, 0, 24, 102, 116, 121, 112]);
