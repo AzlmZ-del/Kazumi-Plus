@@ -47,6 +47,7 @@ ModalBottomSheetRoute<T> adaptiveBottomSheetRoute<T>({
   double maxHeightFactor = 0.75,
   double compactLandscapeMaxHeightFactor = 0.9,
   bool enableDrag = true,
+  bool? showDragHandle,
   bool useRootNavigator = false,
   RouteSettings? routeSettings,
 }) {
@@ -54,7 +55,7 @@ ModalBottomSheetRoute<T> adaptiveBottomSheetRoute<T>({
   final localizations = MaterialLocalizations.of(context);
   return ModalBottomSheetRoute<T>(
     builder: (context) => _MaterialSheetSurface(
-      showDragHandle: enableDrag,
+      showDragHandle: showDragHandle ?? enableDrag,
       child: Builder(builder: builder),
     ),
     capturedThemes: InheritedTheme.capture(
@@ -92,6 +93,7 @@ Future<T?> showAdaptiveBottomSheet<T>({
   double maxHeightFactor = 0.75,
   double compactLandscapeMaxHeightFactor = 0.9,
   bool enableDrag = true,
+  bool? showDragHandle,
   bool useRootNavigator = false,
   RouteSettings? routeSettings,
 }) {
@@ -102,6 +104,7 @@ Future<T?> showAdaptiveBottomSheet<T>({
       maxHeightFactor: maxHeightFactor,
       compactLandscapeMaxHeightFactor: compactLandscapeMaxHeightFactor,
       enableDrag: enableDrag,
+      showDragHandle: showDragHandle,
       useRootNavigator: useRootNavigator,
       routeSettings: routeSettings,
     ),

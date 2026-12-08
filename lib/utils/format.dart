@@ -8,11 +8,21 @@ String formatBytes(int bytes) {
 }
 
 String formatSpeed(double bytesPerSec) {
-  if (bytesPerSec < 1024) return '${bytesPerSec.toStringAsFixed(0)} B/s';
-  if (bytesPerSec < 1024 * 1024) {
-    return '${(bytesPerSec / 1024).toStringAsFixed(1)} KB/s';
-  }
-  return '${(bytesPerSec / 1024 / 1024).toStringAsFixed(1)} MB/s';
+  // Narrow rows break after the "/" of the unit, so bind the number, the unit
+  // and the trailing "s" into one unbreakable run.
+  const join = '\u2060';
+  final value = bytesPerSec < 1024
+      ? bytesPerSec.toStringAsFixed(0)
+      : bytesPerSec < 1024 * 1024
+      ? (bytesPerSec / 1024).toStringAsFixed(1)
+      : (bytesPerSec / 1024 / 1024).toStringAsFixed(1);
+  final unit = bytesPerSec < 1024
+      ? 'B'
+      : bytesPerSec < 1024 * 1024
+      ? 'KB'
+      : 'MB';
+  return '$value$join$unit/$join'
+      's';
 }
 
 String durationToString(Duration duration) {

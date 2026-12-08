@@ -101,7 +101,9 @@ class _DownloadEpisodeSheetState extends State<DownloadEpisodeSheet> {
     }
     final existingCount = road == null
         ? 0
-        : road.data.where((url) => existingUrls.contains(episodeUrlKey(url))).length;
+        : road.data
+              .where((url) => existingUrls.contains(episodeUrlKey(url)))
+              .length;
     final selectedEpisodes = _selectedEpisodes.intersection(
       selectableEpisodes.toSet(),
     );
@@ -114,10 +116,15 @@ class _DownloadEpisodeSheetState extends State<DownloadEpisodeSheet> {
         final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
         final minSize = (240 * math.max(1.0, textScale) / constraints.maxHeight)
             .clamp(0.3, 1.0);
+        final initialSize = math.max(
+          MediaQuery.sizeOf(context).height < 600 ? 0.9 : 0.6,
+          minSize,
+        );
         return DraggableScrollableSheet(
-          initialChildSize: math.max(0.6, minSize),
-          minChildSize: minSize,
+          initialChildSize: initialSize,
+          minChildSize: initialSize,
           maxChildSize: math.max(0.9, minSize),
+          shouldCloseOnMinExtent: false,
           expand: false,
           builder: (context, scrollController) {
             _observerController.controller = scrollController;

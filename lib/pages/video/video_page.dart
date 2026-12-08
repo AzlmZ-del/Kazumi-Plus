@@ -556,6 +556,9 @@ class _VideoPageState extends State<VideoPage>
           },
           onDownload: (road) => showAdaptiveBottomSheet<void>(
             context: context,
+            maxHeightFactor: 0.95,
+            enableDrag: false,
+            showDragHandle: true,
             builder: (context) => DownloadEpisodeSheet(
               road: road,
               videoPageController: videoPageController,

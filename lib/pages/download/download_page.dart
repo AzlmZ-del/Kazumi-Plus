@@ -103,7 +103,14 @@ class _DownloadPageState extends State<DownloadPage> with KazumiDialogOwner {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: const SysAppBar(title: Text('下载管理')),
+      appBar: SysAppBar(
+        title: Text(
+          '下载管理',
+          style: Theme.of(
+            context,
+          ).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700),
+        ),
+      ),
       body: Observer(
         builder: (context) {
           final recordKeys = downloadController.recordKeys.toList();
@@ -166,6 +173,8 @@ class _DownloadPageState extends State<DownloadPage> with KazumiDialogOwner {
           },
           onDeleteAll: () => _confirmDeleteRecord(record),
           onAddEpisodes: () => _openAddEpisodes(record),
+          onOpenDetails: () => _openBangumiDetails(record),
+          onOpenPlugin: () => _openPluginEditor(record.pluginName),
           totalSpeed: totalSpeed,
           episodeTileBuilder: () {
             final episodes = record.episodes.values.toList()
@@ -175,6 +184,58 @@ class _DownloadPageState extends State<DownloadPage> with KazumiDialogOwner {
         );
       },
     );
+  }
+
+  /// Both pushes stack on this page, so the system back gesture returns here.
+  void _openBangumiDetails(DownloadRecord record) {
+    context.pushNamed(
+      '/info/',
+      arguments: BangumiItem(
+        id: record.bangumiId,
+        type: 2,
+        name: record.bangumiName,
+        nameCn: record.bangumiName,
+        summary: '',
+        airDate: '',
+        airWeekday: 0,
+        rank: 0,
+        images: {'large': record.bangumiCover},
+        tags: [],
+        alias: [],
+        ratingScore: 0.0,
+        votes: 0,
+        votesCount: [],
+        info: '',
+      ),
+    );
+  }
+
+  void _openPluginEditor(String pluginName) {
+    final pluginsController =
+        widget.pluginsController ?? inject<PluginsController>();
+    final plugin = pluginsController.pluginList
+        .where((plugin) => plugin.name == pluginName)
+        .firstOrNull;
+    if (plugin == null) {
+      KazumiDialog.showToast(message: '来源「$pluginName」当前不可用，请检查规则');
+      return;
+    }
+    context.pushNamed('/settings/plugin/editor', arguments: plugin);
+  }
+
+  /// Returns the only candidate, or the one whose title matches the record, so
+  /// the episode picker opens without a redundant "choose the bangumi" step.
+  static SearchItem? _autoSelectSearchResult(
+    List<SearchItem> results,
+    String bangumiName,
+  ) {
+    if (results.length == 1) return results.first;
+    final target = bangumiName.trim();
+    if (target.isEmpty) return null;
+    final matches = results
+        .where((item) => item.name.trim() == target)
+        .toList();
+    return matches.length == 1 ? matches.first : null;
   }
 
   Future<void> _openAddEpisodes(DownloadRecord record) async {
@@ -204,14 +265,16 @@ class _DownloadPageState extends State<DownloadPage> with KazumiDialogOwner {
             .where((item) => item.src.trim().isNotEmpty && seen.add(item.src))
             .toList();
         if (results.isEmpty) throw StateError('该来源没有找到番剧，请检查番剧名称或来源');
-        final selected = await task.showSheet<SearchItem>(
-          maxHeightFactor: 0.8,
-          builder: (context) => _DownloadSearchResultsSheet(
-            sourceName: source.name,
-            results: results,
-            onSelect: (item) => Navigator.of(context).pop(item),
-          ),
-        );
+        final selected =
+            _autoSelectSearchResult(results, record.bangumiName) ??
+            await task.showSheet<SearchItem>(
+              maxHeightFactor: 0.8,
+              builder: (context) => _DownloadSearchResultsSheet(
+                sourceName: source.name,
+                results: results,
+                onSelect: (item) => Navigator.of(context).pop(item),
+              ),
+            );
         final chapterToken = RuleCancelToken();
         final roads = await task.loading(
           message: '正在读取下载集数',
@@ -230,6 +293,8 @@ class _DownloadPageState extends State<DownloadPage> with KazumiDialogOwner {
           showAdaptiveBottomSheet<void>(
             context: context,
             maxHeightFactor: 0.95,
+            enableDrag: false,
+            showDragHandle: true,
             builder: (_) => DownloadEpisodeSheet(
               road: firstRoad,
               bangumiItem: BangumiItem(
@@ -275,11 +340,41 @@ class _DownloadPageState extends State<DownloadPage> with KazumiDialogOwner {
     return DownloadEpisodeTile(
       episode: episode,
       statusText: _getStatusText(record, episode),
+      detailText: _getDetailText(record, episode),
       actions: _getActionButtons(record, episode),
       onPlay: episode.status == DownloadStatus.completed
           ? () => _playEpisode(record, episode)
           : null,
     );
+  }
+
+  /// Second line of the episode row, kept short so a narrow screen stays tidy.
+  String? _getDetailText(DownloadRecord record, DownloadEpisode episode) {
+    switch (episode.status) {
+      case DownloadStatus.downloading:
+        final parts = <String>[
+          '${episode.downloadedSegments}/${episode.totalSegments} 分片',
+          if (episode.totalBytes > 0) '${formatBytes(episode.totalBytes)} 已下载',
+        ];
+        final speed = downloadController.getSpeed(
+          record.bangumiId,
+          record.pluginName,
+          episode.taskNumber,
+        );
+        if (speed > 0) parts.add(formatSpeed(speed));
+        return parts.join(' · ');
+      case DownloadStatus.converting:
+        final segments = downloadController.getRemuxSegments(
+          record.bangumiId,
+          record.pluginName,
+          episode.taskNumber,
+        );
+        if (segments == null) return null;
+        if (segments.$1 >= segments.$2) return '转换完毕，正在删除分片';
+        return '分片 · ${segments.$1}/${segments.$2}';
+      default:
+        return null;
+    }
   }
 
   String _getStatusText(DownloadRecord record, DownloadEpisode episode) {
@@ -291,14 +386,7 @@ class _DownloadPageState extends State<DownloadPage> with KazumiDialogOwner {
       case DownloadStatus.converting:
         return '${(episode.progressPercent * 100).toStringAsFixed(0)}% · 转换 MP4（保留弹幕）';
       case DownloadStatus.downloading:
-        final speed = downloadController.getSpeed(
-          record.bangumiId,
-          record.pluginName,
-          episode.taskNumber,
-        );
-        final speedText = speed > 0 ? ' · ${formatSpeed(speed)}' : '';
-        return '${(episode.progressPercent * 100).toStringAsFixed(0)}% · '
-            '${episode.downloadedSegments}/${episode.totalSegments} 分片$speedText';
+        return '${(episode.progressPercent * 100).toStringAsFixed(0)}%';
       case DownloadStatus.failed:
         return episode.errorMessage.isNotEmpty ? episode.errorMessage : '下载失败';
       case DownloadStatus.paused:
@@ -319,72 +407,88 @@ class _DownloadPageState extends State<DownloadPage> with KazumiDialogOwner {
     final colorScheme = Theme.of(context).colorScheme;
     final buttons = <Widget>[];
 
+    IconButton action(
+      IconData icon,
+      String tooltip,
+      VoidCallback onPressed, {
+      Color? color,
+      bool emphasized = false,
+    }) => IconButton(
+      icon: Icon(icon, size: 19, color: color),
+      onPressed: onPressed,
+      tooltip: tooltip,
+      visualDensity: VisualDensity.compact,
+      constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+      padding: EdgeInsets.zero,
+      style: IconButton.styleFrom(
+        backgroundColor: emphasized
+            ? colorScheme.primaryContainer.withValues(alpha: 0.65)
+            : null,
+        foregroundColor: emphasized
+            ? colorScheme.primary
+            : colorScheme.onSurfaceVariant,
+        highlightColor: colorScheme.surfaceContainerHighest,
+      ),
+    );
+
     switch (episode.status) {
       case DownloadStatus.completed:
         buttons.add(
-          IconButton(
-            icon: Icon(
-              Icons.play_circle_outline,
-              size: 20,
-              color: colorScheme.primary,
-            ),
-            onPressed: () => _playEpisode(record, episode),
-            tooltip: '播放',
-            visualDensity: VisualDensity.compact,
+          action(
+            Icons.play_arrow_rounded,
+            '播放',
+            () => _playEpisode(record, episode),
+            emphasized: true,
           ),
         );
         break;
       case DownloadStatus.downloading:
         buttons.add(
-          IconButton(
-            icon: const Icon(Icons.pause_rounded, size: 20),
-            onPressed: () => downloadController.pauseDownload(
+          action(
+            Icons.pause_rounded,
+            '暂停',
+            () => downloadController.pauseDownload(
               record.bangumiId,
               record.pluginName,
               episode.taskNumber,
             ),
-            tooltip: '暂停',
-            visualDensity: VisualDensity.compact,
           ),
         );
         break;
       case DownloadStatus.paused:
         buttons.add(
-          IconButton(
-            icon: const Icon(Icons.play_arrow_rounded, size: 20),
-            onPressed: () => downloadController.retryDownload(
+          action(
+            Icons.play_arrow_rounded,
+            '继续',
+            () => downloadController.retryDownload(
               bangumiId: record.bangumiId,
               pluginName: record.pluginName,
               episodeNumber: episode.taskNumber,
             ),
-            tooltip: '继续',
-            visualDensity: VisualDensity.compact,
+            emphasized: true,
           ),
         );
         break;
       case DownloadStatus.failed:
         buttons.add(
-          IconButton(
-            icon: const Icon(Icons.refresh_rounded, size: 20),
-            onPressed: () => downloadController.retryDownload(
+          action(
+            Icons.refresh_rounded,
+            '重试',
+            () => downloadController.retryDownload(
               bangumiId: record.bangumiId,
               pluginName: record.pluginName,
               episodeNumber: episode.taskNumber,
             ),
-            tooltip: '重试',
-            visualDensity: VisualDensity.compact,
+            emphasized: true,
           ),
         );
         break;
       case DownloadStatus.pending:
         buttons.add(
-          IconButton(
-            icon: Icon(
-              Icons.priority_high,
-              size: 20,
-              color: colorScheme.primary,
-            ),
-            onPressed: () {
+          action(
+            Icons.vertical_align_top_rounded,
+            '优先下载',
+            () {
               downloadController.priorityDownload(
                 bangumiId: record.bangumiId,
                 pluginName: record.pluginName,
@@ -392,8 +496,7 @@ class _DownloadPageState extends State<DownloadPage> with KazumiDialogOwner {
               );
               KazumiDialog.showToast(message: '已插队优先下载');
             },
-            tooltip: '优先下载',
-            visualDensity: VisualDensity.compact,
+            emphasized: true,
           ),
         );
         break;
@@ -405,19 +508,19 @@ class _DownloadPageState extends State<DownloadPage> with KazumiDialogOwner {
         downloadController.supportsMp4Conversion &&
         episode.localM3u8Path.toLowerCase().endsWith('.m3u8')) {
       buttons.add(
-        IconButton(
-          icon: const Icon(Icons.video_file_outlined, size: 20),
-          tooltip: '转为 MP4（保留弹幕）',
-          onPressed: () => _convertEpisode(record, episode),
+        action(
+          Icons.video_file_outlined,
+          '转为 MP4（保留弹幕）',
+          () => _convertEpisode(record, episode),
         ),
       );
     }
     if (episode.status == DownloadStatus.converting) {
       buttons.add(
-        IconButton(
-          icon: const Icon(Icons.cancel_outlined, size: 20),
-          tooltip: '取消转换，保留原切片',
-          onPressed: () => downloadController.cancelMp4Conversion(
+        action(
+          Icons.close_rounded,
+          '取消转换，保留原切片',
+          () => downloadController.cancelMp4Conversion(
             record.bangumiId,
             record.pluginName,
             episode.taskNumber,
@@ -426,15 +529,10 @@ class _DownloadPageState extends State<DownloadPage> with KazumiDialogOwner {
       );
     }
     buttons.add(
-      IconButton(
-        icon: Icon(
-          Icons.delete_outline,
-          size: 20,
-          color: colorScheme.onSurfaceVariant,
-        ),
-        onPressed: () => _confirmDeleteEpisode(record, episode),
-        tooltip: '删除',
-        visualDensity: VisualDensity.compact,
+      action(
+        Icons.delete_outline_rounded,
+        '删除',
+        () => _confirmDeleteEpisode(record, episode),
       ),
     );
 
