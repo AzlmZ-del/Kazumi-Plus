@@ -104,13 +104,61 @@ public final class LocalHlsRemuxer {
         Segment(File file, byte[] key, byte[] iv) { this.file = file; this.key = key; this.iv = iv; }
         InputStream open(BooleanSupplier cancelled) throws Exception {
             checkCancelled(cancelled);
-            InputStream source = new BufferedInputStream(new FileInputStream(file), 128 * 1024);
-            if (key == null) return source;
+            InputStream source = new FileInputStream(file);
             try {
-                Cipher cipher = Cipher.getInstance("AES/CBC/PKCS5Padding");
-                cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(key, "AES"), new IvParameterSpec(iv));
-                return new CipherInputStream(source, cipher);
-            } catch (Exception e) { source.close(); throw e; }
+                if (key != null) {
+                    Cipher cipher = Cipher.getInstance("AES/CBC/PKCS5Padding");
+                    cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(key, "AES"), new IvParameterSpec(iv));
+                    source = new CipherInputStream(source, cipher);
+                }
+            } catch (Exception e) {
+                try { source.close(); } catch (IOException closeError) { e.addSuppressed(closeError); }
+                throw e;
+            }
+            // Normalize each decrypted segment before concatenation, never the saved file.
+            return TsSegmentInputStream.open(source, cancelled);
+        }
+    }
+    private static final class SegmentSequence extends InputStream {
+        private final List<Segment> segments;
+        private final BooleanSupplier cancelled;
+        private int index;
+        private InputStream current;
+        private boolean closed;
+        SegmentSequence(List<Segment> segments, BooleanSupplier cancelled) {
+            this.segments = segments;
+            this.cancelled = cancelled;
+        }
+        @Override public int read() throws IOException {
+            byte[] single = new byte[1];
+            return read(single, 0, 1) < 0 ? -1 : single[0] & 255;
+        }
+        @Override public int read(byte[] data, int offset, int length) throws IOException {
+            if (offset < 0 || length < 0 || offset > data.length - length) throw new IndexOutOfBoundsException();
+            if (closed) throw new IOException("切片读取流已关闭");
+            checkCancelled(cancelled);
+            if (length == 0) return 0;
+            while (true) {
+                if (current == null) {
+                    if (index == segments.size()) return -1;
+                    try { current = segments.get(index++).open(cancelled); }
+                    catch (InterruptedIOException error) { throw error; }
+                    catch (Exception error) { throw new IOException("无法读取或验证切片 " + segments.get(index - 1).file.getName() + ": " + error.getMessage(), error); }
+                }
+                final int count;
+                try { count = current.read(data, offset, length); }
+                catch (InterruptedIOException error) { throw error; }
+                catch (IOException error) { throw new IOException("切片读取失败 " + segments.get(index - 1).file.getName() + ": " + error.getMessage(), error); }
+                if (count >= 0) return count;
+                current.close();
+                current = null;
+                checkCancelled(cancelled);
+            }
+        }
+        @Override public void close() throws IOException {
+            closed = true;
+            // Closing must never open subsequent segments, especially after cancellation.
+            if (current != null) { InputStream previous = current; current = null; previous.close(); }
         }
     }
     private static final class Group {
@@ -296,15 +344,7 @@ public final class LocalHlsRemuxer {
             };
             TsExtractor extractor = new TsExtractor(TsExtractor.MODE_HLS, new TimestampAdjuster(0), factory);
             extractor.init(out);
-            Enumeration<InputStream> streams = new Enumeration<InputStream>() {
-                int index;
-                public boolean hasMoreElements() { return index < group.segments.size(); }
-                public InputStream nextElement() {
-                    try { return group.segments.get(index++).open(cancelled); }
-                    catch (Exception e) { throw new IllegalStateException("无法读取或解密切片", e); }
-                }
-            };
-            try (InputStream input = new SequenceInputStream(streams)) {
+            try (InputStream input = new SegmentSequence(group.segments, cancelled)) {
                 DefaultExtractorInput data = new DefaultExtractorInput((b, o, n) -> {
                     checkCancelled(cancelled); return input.read(b, o, n);
                 }, 0, C.LENGTH_UNSET);
