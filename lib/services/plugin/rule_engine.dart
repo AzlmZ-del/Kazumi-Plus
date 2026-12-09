@@ -373,9 +373,6 @@ class DefaultRuleRequestExecutor implements RuleRequestExecutor {
 
   final RuleTextSender _textSender;
 
-  /// Tracks active refreshes to prevent repeated 401s from causing login loops.
-  final Set<String> _refreshing = {};
-
   static Future<String> _sendViaClient(
     PreparedRuleRequest request,
     Map<String, dynamic> headers,
@@ -441,7 +438,6 @@ class DefaultRuleRequestExecutor implements RuleRequestExecutor {
     RuleExecutionConfig config, {
     CancelToken? cancelToken,
   }) async {
-    final auth = config.auth!;
     _validateAuthUrl(request.url);
     final store = PluginCredentialsStore.instance;
     if (!store.hasCredentials(config.pluginName)) {
@@ -453,24 +449,8 @@ class DefaultRuleRequestExecutor implements RuleRequestExecutor {
       token = await _login(config, cancelToken: cancelToken);
     }
 
-    try {
-      return await _send(request, config,
+    return _send(request, config,
           token: token, cancelToken: cancelToken);
-    } on NetworkException catch (error) {
-      final status = error.statusCode;
-      if (status == null || !auth.shouldRefreshOn(status)) rethrow;
-      if (_refreshing.contains(config.pluginName)) rethrow;
-      _refreshing.add(config.pluginName);
-      try {
-        // Discard the rejected token and log in again.
-        await store.clearToken(config.pluginName);
-        final fresh = await _login(config, cancelToken: cancelToken);
-        return await _send(request, config,
-            token: fresh, cancelToken: cancelToken);
-      } finally {
-        _refreshing.remove(config.pluginName);
-      }
-    }
   }
 
   /// Runs the login request, extracts the token, and caches it.

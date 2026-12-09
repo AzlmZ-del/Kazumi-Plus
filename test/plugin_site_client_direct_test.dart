@@ -148,7 +148,7 @@ void main() {
     },
   );
 
-  test('401 status remains available for authentication refresh', () async {
+  test('401 status is preserved in network errors', () async {
     adapter = _RecordingAdapter(status: 401, body: '{"error":"expired"}');
     dio.httpClientAdapter = adapter;
     await expectLater(

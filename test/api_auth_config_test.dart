@@ -16,7 +16,6 @@ void main() {
         'tokenPath': r'$.data.token',
         'headerName': 'Authorization',
         'tokenPrefix': '',
-        'refreshOnStatus': [401, 403],
       });
 
       expect(config.login.method, 'POST');
@@ -26,7 +25,6 @@ void main() {
       expect(config.tokenPath, r'$.data.token');
       expect(config.headerName, 'Authorization');
       expect(config.tokenPrefix, '');
-      expect(config.refreshOnStatus, [401, 403]);
     });
 
     test('falls back to defaults for missing fields', () {
@@ -43,16 +41,16 @@ void main() {
       // Empty by default: several sites return tokens that already carry the
       // "Bearer " prefix, and blindly prepending one breaks them.
       expect(config.tokenPrefix, '');
-      expect(config.refreshOnStatus, [401]);
+      expect(config.toJson().containsKey('refreshOnStatus'), isFalse);
     });
 
-    test('refreshOnStatus ignores junk entries', () {
+    test('ignores legacy refreshOnStatus', () {
       final config = ApiAuthConfig.fromJson(const {
         'login': {'url': 'https://example.com/login'},
-        'refreshOnStatus': [401, 'x', 99, 500.0],
+        'refreshOnStatus': [401, 403],
       });
 
-      expect(config.refreshOnStatus, [401, 500]);
+      expect(config.toJson().containsKey('refreshOnStatus'), isFalse);
     });
   });
 }

@@ -155,30 +155,31 @@ void main() {
     expect(PluginCredentialsStore.instance.tokenFor('test-rule'), 'tok-1');
   });
 
-  test('a rejected token logs in again and retries once', () async {
+  test('a rejected cached token does not trigger another login', () async {
     await _saveCredentials();
-    await PluginCredentialsStore.instance.saveToken('test-rule', 'stale');
+    await PluginCredentialsStore.instance.saveToken('test-rule', 'persistent');
     final sender = _ScriptedSender([
       NetworkException(
         type: NetworkExceptionType.badResponse,
         message: '401',
         statusCode: 401,
       ),
-      '{"data":{"token":"tok-2"}}',
-      '{"data":[]}',
     ]);
     final executor = DefaultRuleRequestExecutor(textSender: sender.call);
-    final output = await executor.execute(
-        _request('https://example.org/api/search'), _config(auth: login));
 
-    expect(output, '{"data":[]}');
-    expect(sender.sent.first.headers['authorization'], 'stale');
-    expect(sender.loginCalls, 1);
-    expect(sender.sent.last.headers['authorization'], 'tok-2');
-    expect(PluginCredentialsStore.instance.tokenFor('test-rule'), 'tok-2');
+    await expectLater(
+      executor.execute(
+          _request('https://example.org/api/search'), _config(auth: login)),
+      throwsA(isA<NetworkException>()),
+    );
+
+    expect(sender.sent, hasLength(1));
+    expect(sender.sent.single.headers['authorization'], 'persistent');
+    expect(sender.loginCalls, 0);
+    expect(PluginCredentialsStore.instance.tokenFor('test-rule'), 'persistent');
   });
 
-  test('a non-refreshable status propagates without a second login', () async {
+  test('a server error propagates without another login', () async {
     await _saveCredentials();
     await PluginCredentialsStore.instance.saveToken('test-rule', 'tok-1');
     final sender = _ScriptedSender([
@@ -299,19 +300,16 @@ void main() {
     expect(sender.sent.single.request.followRedirects, isTrue);
   });
 
-  test('login, cached token and refresh all disable redirects', () async {
+  test('login and cached-token requests disable redirects', () async {
     await _saveCredentials();
     final sender = _ScriptedSender([
-      '{"data":{"token":"first"}}', 'ok',
-      const NetworkException(type: NetworkExceptionType.badResponse,
-        message: 'expired', statusCode: 401),
-      '{"data":{"token":"second"}}', 'ok',
+      '{"data":{"token":"first"}}', 'ok', 'ok',
     ]);
     final executor = DefaultRuleRequestExecutor(textSender: sender.call);
     final request = _request('https://example.org/search');
     await executor.execute(request, _config(auth: login));
     await executor.execute(request, _config(auth: login));
-    expect(sender.sent, hasLength(5));
+    expect(sender.sent, hasLength(3));
     expect(sender.sent.every((r) => !r.request.followRedirects), isTrue);
     expect(request.followRedirects, isTrue);
   });

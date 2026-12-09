@@ -80,8 +80,6 @@ abstract final class _RuleEditorText {
   static const authTokenHeader = '令牌请求头名称';
   static const authTokenPrefix = '令牌前缀';
   static const authTokenPrefixHelper = '如 Bearer；站点返回的令牌已自带前缀时留空。';
-  static const authRefreshOnStatus = '刷新令牌的状态码（逗号分隔）';
-  static const authRefreshOnStatusHelper = '响应返回这些状态码时清空令牌并重新登录一次，默认 401。';
   static const advancedOptions = '高级选项';
   static const groupBehavior = '行为设置';
   static const groupNetwork = '网络设置';
@@ -284,8 +282,6 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
       TextEditingController(text: ApiAuthConfig.defaultHeaderName);
   final TextEditingController authTokenPrefixController =
       TextEditingController();
-  final TextEditingController authRefreshOnStatusController =
-      TextEditingController(text: '401');
   String authLoginMethod = 'POST';
   String authLoginBodyType = ApiBodyType.json;
   bool authEnabled = false;
@@ -461,8 +457,6 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
     authTokenHeaderController.text =
         auth?.headerName ?? ApiAuthConfig.defaultHeaderName;
     authTokenPrefixController.text = auth?.tokenPrefix ?? '';
-    authRefreshOnStatusController.text =
-        (auth?.refreshOnStatus ?? const [401]).join(',');
     accountController.text = _accountStore.usernameFor(plugin.name) ?? '';
     passwordController.text = _accountStore.passwordFor(plugin.name) ?? '';
     antiCrawlerEnabled = plugin.antiCrawlerConfig.enabled;
@@ -528,7 +522,6 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
     authTokenPathController.dispose();
     authTokenHeaderController.dispose();
     authTokenPrefixController.dispose();
-    authRefreshOnStatusController.dispose();
     accountController.dispose();
     passwordController.dispose();
     captchaImageController.dispose();
@@ -979,11 +972,6 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
           label: _RuleEditorText.authTokenPrefix,
           helper: _RuleEditorText.authTokenPrefixHelper,
         ),
-        EditorTextField(
-          controller: authRefreshOnStatusController,
-          label: _RuleEditorText.authRefreshOnStatus,
-          helper: _RuleEditorText.authRefreshOnStatusHelper,
-        ),
       ];
 
   ApiAuthConfig? _buildAuthConfig() {
@@ -996,12 +984,6 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
     if (url.isEmpty) {
       throw const FormatException('登录接口地址不能为空');
     }
-    final statuses = authRefreshOnStatusController.text
-        .split(',')
-        .map((entry) => int.tryParse(entry.trim()))
-        .whereType<int>()
-        .where((code) => code >= 100 && code <= 599)
-        .toList();
     return ApiAuthConfig(
       enabled: true,
       login: ApiRequestConfig(
@@ -1023,7 +1005,6 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
           ? ApiAuthConfig.defaultHeaderName
           : authTokenHeaderController.text.trim(),
       tokenPrefix: authTokenPrefixController.text.trim(),
-      refreshOnStatus: statuses.isEmpty ? const [401] : statuses,
     );
   }
 
