@@ -10,6 +10,7 @@ class EditorTextField extends StatelessWidget {
     this.hint,
     this.helper,
     this.maxLines = 1,
+    this.minLines,
   });
 
   final TextEditingController controller;
@@ -17,6 +18,10 @@ class EditorTextField extends StatelessWidget {
   final String? hint;
   final String? helper;
   final int maxLines;
+
+  /// Null keeps the field pinned to [maxLines]; setting it lets the field start
+  /// at this many lines and wrap up to [maxLines] as the content needs.
+  final int? minLines;
 
   @override
   Widget build(BuildContext context) {
@@ -26,16 +31,7 @@ class EditorTextField extends StatelessWidget {
       const SizedBox(height: 8),
       Semantics(
         label: label,
-        child: TextField(
-          controller: controller,
-          maxLines: maxLines,
-          autocorrect: false,
-          enableSuggestions: false,
-          style: maxLines > 1
-              ? theme.textTheme.bodyMedium?.copyWith(fontFamily: 'monospace')
-              : null,
-          decoration: ruleInputDecoration(context, hint: hint),
-        ),
+        child: _buildField(context, theme),
       ),
       if (helper != null) ...[
         const SizedBox(height: 6),
@@ -44,6 +40,34 @@ class EditorTextField extends StatelessWidget {
                 ?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
       ],
     ]);
+  }
+
+  Widget _buildField(BuildContext context, ThemeData theme) {
+    final field = TextField(
+      controller: controller,
+      maxLines: maxLines,
+      minLines: minLines,
+      autocorrect: false,
+      enableSuggestions: false,
+      // Auto-growing fields share the plain inputs' typeface; only the
+      // fixed-height script editor keeps the monospace face.
+      style: minLines == null && maxLines > 1
+          ? theme.textTheme.bodyMedium?.copyWith(fontFamily: 'monospace')
+          : null,
+      decoration: ruleInputDecoration(context, hint: hint),
+    );
+    if (minLines == null) return field;
+    // A multiline TextField always soft-wraps, so each logical line is kept
+    // intact by giving the field its natural width and scrolling sideways.
+    return LayoutBuilder(
+      builder: (context, constraints) => SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minWidth: constraints.maxWidth),
+          child: IntrinsicWidth(child: field),
+        ),
+      ),
+    );
   }
 }
 

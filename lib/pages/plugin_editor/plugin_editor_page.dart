@@ -937,12 +937,14 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
         EditorTextField(
           controller: authLoginHeadersController,
           label: _RuleEditorText.authLoginHeaders,
-          maxLines: 4,
+          minLines: 1,
+          maxLines: 10,
         ),
         EditorTextField(
           controller: authLoginQueryController,
           label: _RuleEditorText.authLoginQuery,
-          maxLines: 4,
+          minLines: 1,
+          maxLines: 10,
         ),
         EditorSegmentedField<String>(
           label: _RuleEditorText.authLoginBodyType,
@@ -955,7 +957,8 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
             controller: authLoginBodyController,
             label: _RuleEditorText.authLoginBody,
             helper: _RuleEditorText.authLoginBodyHelper,
-            maxLines: 5,
+            minLines: 1,
+            maxLines: 10,
           ),
         const EditorSubheader(label: _RuleEditorText.groupToken),
         EditorTextField(
@@ -1235,12 +1238,14 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
         EditorTextField(
           controller: searchApiHeadersController,
           label: _RuleEditorText.searchHeaders,
-          maxLines: 4,
+          minLines: 1,
+          maxLines: 10,
         ),
         EditorTextField(
           controller: searchApiQueryController,
           label: _RuleEditorText.searchQuery,
-          maxLines: 4,
+          minLines: 1,
+          maxLines: 10,
         ),
         EditorSegmentedField<String>(
           label: _RuleEditorText.searchBodyType,
@@ -1252,7 +1257,8 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
           EditorTextField(
             controller: searchApiBodyController,
             label: _RuleEditorText.searchBody,
-            maxLines: 5,
+            minLines: 1,
+            maxLines: 10,
           ),
         EditorTextField(
           controller: searchApiListPathController,
@@ -1287,12 +1293,14 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
         EditorTextField(
           controller: chapterApiHeadersController,
           label: _RuleEditorText.chapterHeaders,
-          maxLines: 4,
+          minLines: 1,
+          maxLines: 10,
         ),
         EditorTextField(
           controller: chapterApiQueryController,
           label: _RuleEditorText.chapterQuery,
-          maxLines: 4,
+          minLines: 1,
+          maxLines: 10,
         ),
         EditorSegmentedField<String>(
           label: _RuleEditorText.chapterBodyType,
@@ -1304,7 +1312,8 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
           EditorTextField(
             controller: chapterApiBodyController,
             label: _RuleEditorText.chapterBody,
-            maxLines: 5,
+            minLines: 1,
+            maxLines: 10,
           ),
         EditorSegmentedField<String>(
           label: _RuleEditorText.chapterResponseFormat,
@@ -1379,7 +1388,8 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
         EditorTextField(
           controller: chapterApiVariablesController,
           label: _RuleEditorText.responseVariables,
-          maxLines: 5,
+          minLines: 1,
+          maxLines: 10,
         ),
         EditorTextField(
           controller: chapterApiPageURLController,
@@ -1390,7 +1400,8 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
           controller: chapterApiPageQueryController,
           label: _RuleEditorText.playPageQuery,
           helper: _RuleEditorText.playPageQueryHelper,
-          maxLines: 5,
+          minLines: 1,
+          maxLines: 10,
         ),
         ..._buildPlayApiFields(),
       ];
@@ -1426,12 +1437,14 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
                     EditorTextField(
                       controller: playApiHeadersController,
                       label: _RuleEditorText.playApiHeaders,
-                      maxLines: 4,
+                      minLines: 1,
+                      maxLines: 10,
                     ),
                     EditorTextField(
                       controller: playApiQueryController,
                       label: _RuleEditorText.playApiQuery,
-                      maxLines: 4,
+                      minLines: 1,
+                      maxLines: 10,
                     ),
                     EditorSegmentedField<String>(
                       label: _RuleEditorText.playApiBodyType,
@@ -1445,7 +1458,8 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
                         controller: playApiBodyController,
                         label: _RuleEditorText.playApiBody,
                         helper: _RuleEditorText.playApiBodyHelper,
-                        maxLines: 5,
+                        minLines: 1,
+                        maxLines: 10,
                       ),
                     EditorTextField(
                       controller: playApiUrlPathController,
