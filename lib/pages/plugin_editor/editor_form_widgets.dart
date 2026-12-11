@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:kazumi/bean/widget/connected_button_group.dart';
 import 'package:kazumi/pages/plugin_editor/rule_management_widgets.dart';
 
-class EditorTextField extends StatelessWidget {
+class EditorTextField extends StatefulWidget {
   const EditorTextField({
     super.key,
     required this.controller,
@@ -19,52 +19,85 @@ class EditorTextField extends StatelessWidget {
   final String? helper;
   final int maxLines;
 
-  /// Null keeps the field pinned to [maxLines]; setting it lets the field start
-  /// at this many lines and wrap up to [maxLines] as the content needs.
+  /// Null fixes the height; otherwise explicit newlines grow it up to [maxLines].
   final int? minLines;
+
+  @override
+  State<EditorTextField> createState() => _EditorTextFieldState();
+}
+
+class _EditorTextFieldState extends State<EditorTextField> {
+  final _focusNode = FocusNode();
+
+  @override
+  void dispose() {
+    _focusNode.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      Text(label, style: theme.textTheme.labelLarge),
-      const SizedBox(height: 8),
-      Semantics(
-        label: label,
-        child: _buildField(context, theme),
-      ),
-      if (helper != null) ...[
-        const SizedBox(height: 6),
-        Text(helper!,
-            style: theme.textTheme.bodySmall
-                ?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(widget.label, style: theme.textTheme.labelLarge),
+        const SizedBox(height: 8),
+        Semantics(label: widget.label, child: _buildField(context, theme)),
+        if (widget.helper != null) ...[
+          const SizedBox(height: 6),
+          Text(
+            widget.helper!,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ],
       ],
-    ]);
+    );
   }
 
   Widget _buildField(BuildContext context, ThemeData theme) {
     final field = TextField(
-      controller: controller,
-      maxLines: maxLines,
-      minLines: minLines,
+      controller: widget.controller,
+      focusNode: _focusNode,
+      maxLines: widget.maxLines,
+      minLines: widget.minLines,
       autocorrect: false,
       enableSuggestions: false,
-      // Auto-growing fields share the plain inputs' typeface; only the
-      // fixed-height script editor keeps the monospace face.
-      style: minLines == null && maxLines > 1
+      // Only the fixed-height script editor uses a monospace typeface.
+      style: widget.minLines == null && widget.maxLines > 1
           ? theme.textTheme.bodyMedium?.copyWith(fontFamily: 'monospace')
           : null,
-      decoration: ruleInputDecoration(context, hint: hint),
+      decoration: widget.minLines == null
+          ? ruleInputDecoration(context, hint: widget.hint)
+          : InputDecoration.collapsed(hintText: widget.hint),
     );
-    if (minLines == null) return field;
-    // A multiline TextField always soft-wraps, so each logical line is kept
-    // intact by giving the field its natural width and scrolling sideways.
-    return LayoutBuilder(
-      builder: (context, constraints) => SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: ConstrainedBox(
-          constraints: BoxConstraints(minWidth: constraints.maxWidth),
-          child: IntrinsicWidth(child: field),
+    if (widget.minLines == null) return field;
+    return ListenableBuilder(
+      listenable: _focusNode,
+      builder: (context, child) => GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: _focusNode.requestFocus,
+        child: InputDecorator(
+          decoration: ruleInputDecoration(context).copyWith(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 20),
+          ),
+          isFocused: _focusNode.hasFocus,
+          child: child,
+        ),
+      ),
+      // Natural width prevents soft wrapping; only the text scrolls inside the decoration.
+      child: LayoutBuilder(
+        builder: (context, constraints) => SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minWidth: constraints.maxWidth),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 18),
+              child: IntrinsicWidth(child: field),
+            ),
+          ),
         ),
       ),
     );

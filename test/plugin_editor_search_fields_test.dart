@@ -97,8 +97,12 @@ Finder _editableOf(String label) =>
 TextStyle? _styleOf(WidgetTester tester, String label) =>
     tester.widget<TextField>(_textFieldOf(label)).style;
 
+Finder _decorationOf(String label) => find
+    .descendant(of: _field(label), matching: find.byType(InputDecorator))
+    .first;
+
 double _heightOf(WidgetTester tester, String label) =>
-    tester.getSize(_textFieldOf(label)).height;
+    tester.getSize(_decorationOf(label)).height;
 
 /// Number of distinct visual rows the text actually occupies. A logical line
 /// that soft-wraps would add an extra row.
@@ -166,19 +170,51 @@ void main() {
     );
     // The field's own horizontal viewport, not the page's vertical one.
     final position = tester
-        .state<ScrollableState>(find.descendant(
-          of: scrollable.first,
-          matching: find.byWidgetPredicate(
-            (widget) =>
-                widget is Scrollable &&
-                widget.axisDirection == AxisDirection.right,
+        .state<ScrollableState>(
+          find.descendant(
+            of: scrollable.first,
+            matching: find.byWidgetPredicate(
+              (widget) =>
+                  widget is Scrollable &&
+                  widget.axisDirection == AxisDirection.right,
+            ),
           ),
-        ))
+        )
         .position;
 
     expect(position.axisDirection, AxisDirection.right);
     expect(position.maxScrollExtent, greaterThan(0));
-  });
+
+    final decoration = _decorationOf('搜索请求头（JSON）');
+    final frame = tester.getRect(decoration);
+    expect(
+      frame.width,
+      closeTo(tester.getSize(_field('搜索请求头（JSON）')).width, 0.5),
+    );
+    await tester.tapAt(frame.topLeft + const Offset(8, 8));
+    await tester.pumpAndSettle();
+    expect(tester.widget<InputDecorator>(decoration).isFocused, isTrue);
+    position.jumpTo(0);
+    await tester.pumpAndSettle();
+    final textBefore = tester.getTopLeft(_editableOf('搜索请求头（JSON）'));
+    await tester.dragFrom(
+      tester.getTopLeft(scrollable.first) + const Offset(200, 8),
+      const Offset(-120, 0),
+    );
+    await tester.pumpAndSettle();
+    expect(position.pixels, greaterThan(0));
+    expect(tester.getRect(decoration), frame);
+    expect(
+      tester.getTopLeft(_editableOf('搜索请求头（JSON）')).dx,
+      lessThan(textBefore.dx),
+    );
+    expect(_visualRows(tester, '搜索请求头（JSON）'), 1);
+
+    await tester.tapAt(frame.topLeft + const Offset(8, 8));
+    await tester.pumpAndSettle();
+    expect(tester.widget<InputDecorator>(decoration).isFocused, isTrue);
+    expect(tester.getRect(decoration), frame);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   testWidgets('short content still fills the available width', (tester) async {
     await _pump(tester);
@@ -186,8 +222,8 @@ void main() {
     await _type(tester, '搜索请求头（JSON）', '{}');
 
     expect(
-      tester.getSize(_textFieldOf('搜索请求头（JSON）')).width,
-      closeTo(tester.getSize(_textFieldOf('搜索请求地址（URL）')).width, 0.5),
+      tester.getSize(_decorationOf('搜索请求头（JSON）')).width,
+      closeTo(tester.getSize(_decorationOf('搜索请求地址（URL）')).width, 0.5),
     );
     expect(
       _heightOf(tester, '搜索请求头（JSON）'),
@@ -220,7 +256,12 @@ void main() {
     });
   }
 
-  for (final label in ['选集请求头（JSON）', '选集查询参数（JSON）', '响应变量（JSON：变量名 → JSONPath）', '播放页查询参数（JSON）']) {
+  for (final label in [
+    '选集请求头（JSON）',
+    '选集查询参数（JSON）',
+    '响应变量（JSON：变量名 → JSONPath）',
+    '播放页查询参数（JSON）',
+  ]) {
     testWidgets('$label does not soft-wrap', (tester) async {
       await _pump(tester, section: '选集');
       await _type(tester, label, wideLine);
