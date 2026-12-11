@@ -13,16 +13,12 @@ import 'package:kazumi/bean/widget/empty_state_widget.dart';
 import 'package:kazumi/bean/widget/loading_indicator.dart';
 import 'package:kazumi/bean/widget/split_list_row.dart';
 import 'package:kazumi/bean/widget/state_presentation.dart';
-import 'package:kazumi/modules/bangumi/airing_slot.dart';
-import 'package:kazumi/modules/bangumi/bangumi_data_snapshot.dart';
+import 'package:kazumi/modules/bangumi/timeline_snapshot.dart';
 import 'package:kazumi/modules/bangumi/bangumi_item.dart';
-import 'package:kazumi/modules/bangumi/site_schedule.dart';
 import 'package:kazumi/pages/timeline/platform_sheet.dart';
 import 'package:kazumi/pages/timeline/timeline_agenda.dart';
 import 'package:kazumi/pages/timeline/timeline_controller.dart';
 import 'package:kazumi/pages/timeline/timeline_week_schedule.dart';
-import 'package:kazumi/services/anime_schedule/airing_schedule_service.dart';
-import 'package:kazumi/services/anime_schedule/bangumi_data_service.dart';
 import 'package:kazumi/services/anime_schedule/episode_label_service.dart';
 import 'package:kazumi/services/storage/storage.dart';
 import 'package:kazumi/utils/anime_season.dart';
@@ -39,246 +35,89 @@ class TimelinePage extends StatefulWidget {
   State<TimelinePage> createState() => _TimelinePageState();
 }
 
-class _TimelinePageState extends State<TimelinePage> {
+class _TimelinePageState extends State<TimelinePage>
+    with WidgetsBindingObserver {
   TimelineController get _controller => widget.controller;
   late final bool _showRating;
 
-  /// Keep the loading surface until all data for the selected day is ready.
   bool _contentLoading = true;
-  bool _contentFailed = false;
-  bool _contentCommitted = false;
-  DateTime? _publishedDate;
   int _loadGeneration = 0;
-
-  static const _missingDataTimeout = Duration(seconds: 8);
-
-  /// Data snapshot frozen when the current page is published.
-  Map<int, AiringSlot> _airingSlots = const {};
-  Map<int, Map<String, String>?> _publishedLabels = const {};
-  Map<int, String> _publishedFallbackLabels = const {};
-  Map<int, Map<String, SiteSchedule>> _publishedWeek = const {};
-  bool _publishedCurrentSeason = false;
+  TimelineSnapshot? _published;
+  DateTime? _observedDay;
 
   late final _week = TimelineWeekSchedule(
     selectedSeason: () => _controller.selectedDate,
-    buildWeek: BangumiDataService.instance.buildWeek,
+    buildWeek: (_) => const {},
   );
-
-  /// Episode label cache: bgmId -> "date -> episode N · title".
-  final EpisodeLabelsStore _labels = EpisodeLabelsStore(
-    loader: EpisodeLabelService.instance.loadWithEpisodeIndex,
-  );
-
-  Map<int, Map<String, String>?> get _episodeLabels =>
-      _contentCommitted ? _publishedLabels : _labels.labels;
-
-  late final Future<void> _labelsReady;
 
   @override
   void initState() {
     super.initState();
     _week.start();
+    _observedDay = _week.today;
     _week.addListener(_onWeekChanged);
-    _labelsReady = EpisodeLabelService.instance.ensureLoaded();
+    WidgetsBinding.instance.addObserver(this);
+    _controller.snapshots.revision.addListener(_onSnapshotChanged);
     _showRating = GStorage.getSetting(SettingsKeys.showRating);
     unawaited(_prepareContent());
   }
 
-  List<int> _calendarIds() => [
-    for (final day in _controller.bangumiCalendar)
-      for (final item in day) item.id,
-  ];
-
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _controller.snapshots.revision.removeListener(_onSnapshotChanged);
     _week.dispose();
     super.dispose();
   }
 
-  /// Publish a complete timeline snapshot for the initial load or season change.
-  /// Wait for missing visible data, then freeze labels and airing information.
   Future<void> _prepareContent({
     DateTime? date,
     bool reloadCalendar = false,
   }) async {
     final generation = ++_loadGeneration;
     final selected = date ?? _controller.selectedDate;
+    final origin = _controller.snapshots.source;
     if (!mounted) return;
-    _contentCommitted = false;
-    _contentFailed = false;
-    _publishedDate = null;
-    _publishedLabels = const {};
-    _publishedFallbackLabels = const {};
-    _publishedWeek = const {};
-    _publishedCurrentSeason = false;
-    if (mounted && generation > 1) {
-      setState(() {
-        _contentLoading = true;
-        _airingSlots = const {};
-      });
-    } else {
-      _contentLoading = true;
-      _airingSlots = const {};
-    }
-
-    try {
-      final scheduleCacheFuture = AiringScheduleService.instance
-          .ensureCacheLoaded();
-      final platformFuture = _loadWeekSchedule().timeout(
-        _missingDataTimeout,
-        onTimeout: () => false,
-      );
-      final calendarFuture =
-          !reloadCalendar && _controller.canReuseSeason(selected)
-          ? Future<void>.value()
-          : _controller.loadSeason(selected);
-      await Future.wait([
-        calendarFuture,
-        platformFuture,
-        scheduleCacheFuture,
-        _labelsReady,
-      ]);
-      final hadPlatformCache = await platformFuture;
-      if (!mounted || generation != _loadGeneration) return;
-
-      _week.refresh();
-      final preparedDate = _week.today;
-      final currentSeason = _week.isCurrentSeason;
-      final snapshot = BangumiDataService.instance.snapshot;
-      final monday = DateTime(
-        preparedDate.year,
-        preparedDate.month,
-        preparedDate.day - preparedDate.weekday + 1,
-      );
-      final preparedWeek = currentSeason && snapshot != null
-          ? _buildPublishedWeek(monday, snapshot: snapshot)
-          : <int, Map<String, SiteSchedule>>{};
-      final ids = _calendarIds().toSet();
-      final labelIds = currentSeason ? ids : <int>{};
-      // Keep legacy date labels while upgrading caches that lack the episode index.
-      _labels.merge(EpisodeLabelService.instance.cachedLabels(labelIds));
-      final airingFuture = currentSeason
-          ? _loadAiringSlots(ids.toList())
-          : Future.value(const <int, AiringSlot>{});
-      final labelsFuture = _labels
-          .loadAll(
-            EpisodeLabelService.instance.episodeIndexesToRefresh(labelIds),
-          )
-          .timeout(_missingDataTimeout, onTimeout: () {});
-      final results = await Future.wait([airingFuture, labelsFuture]);
-      if (!mounted || generation != _loadGeneration) return;
-
-      final airing = results.first as Map<int, AiringSlot>;
-      final fallbackLabels = _buildFallbackLabels(
-        _controller.bangumiCalendar.expand((day) => day),
-        airing,
-        preparedDate,
-      );
-      setState(() {
-        _airingSlots = airing;
-        _publishedLabels = Map.unmodifiable({
-          for (final id in labelIds)
-            if (_labels.labels[id] case final labels?)
-              id: Map<String, String>.unmodifiable(labels),
-        });
-        _publishedFallbackLabels = fallbackLabels;
-        _publishedDate = preparedDate;
-        _publishedWeek = preparedWeek;
-        _publishedCurrentSeason = currentSeason;
-        _contentLoading = false;
-        _contentCommitted = true;
-      });
-      if (hadPlatformCache && currentSeason) {
-        unawaited(BangumiDataService.instance.refreshInBackground());
+    final cached = _controller.snapshots.cached(selected);
+    setState(() {
+      if (_published?.source != origin ||
+          (_published != null && !isSameSeason(_published!.season, selected))) {
+        _published = null;
       }
-      // Revalidate service caches without touching this page's published snapshot.
-      unawaited(Future.wait(labelIds.map(EpisodeLabelService.instance.load)));
-    } catch (error, stackTrace) {
-      debugPrint('Timeline: content preparation failed: $error\n$stackTrace');
-      if (mounted && generation == _loadGeneration) {
-        setState(() {
-          _contentFailed = true;
-          _contentLoading = false;
-          _contentCommitted = false;
-        });
-      }
+      _contentLoading = _published == null && cached == null;
+    });
+    final loading = _controller.loadSeason(selected, force: reloadCalendar);
+    if (cached != null) {
+      _controller.publish(cached);
+      setState(() => _published = cached);
     }
+    await loading;
+    if (!mounted || generation != _loadGeneration) return;
+    setState(() {
+      _published = _controller.snapshot;
+      _contentLoading = false;
+    });
   }
 
-  /// Load the local platform snapshot; stale network refresh starts after publish.
-  Future<bool> _loadWeekSchedule() async {
-    final snapshot = await BangumiDataService.instance.ensureLoaded();
-    if (snapshot == null) {
-      await BangumiDataService.instance.refreshInBackground().timeout(
-        _missingDataTimeout,
-        onTimeout: () {},
-      );
-      if (mounted) _week.refresh();
-      return false;
-    }
-    if (mounted) _week.refresh();
-    return true;
-  }
-
-  Map<int, Map<String, SiteSchedule>> _buildPublishedWeek(
-    DateTime monday, {
-    BangumiDataSnapshot? snapshot,
-  }) => snapshot == null
-      ? const {}
-      : {
-          for (final entry
-              in BangumiDataService.instance
-                  .buildWeek(monday, fromSnapshot: snapshot)
-                  .entries)
-            entry.key: Map<String, SiteSchedule>.unmodifiable({
-              for (final day in entry.value.entries)
-                day.key: SiteSchedule(
-                  airTime: day.value.airTime,
-                  platforms: List.unmodifiable(day.value.platforms),
-                ),
-            }),
-        };
-
-  Map<int, String> _buildFallbackLabels(
-    Iterable<BangumiItem> items,
-    Map<int, AiringSlot> airing,
-    DateTime now,
-  ) {
-    final labels = <int, String>{};
-    for (final item in items) {
-      final label = EpisodeLabelService.instance.fallbackLabelFor(
-        item.id,
-        episode: airing[item.id]?.episode,
-        now: now,
-      );
-      if (label != null) labels[item.id] = label;
-    }
-    return Map.unmodifiable(labels);
-  }
-
-  Future<Map<int, AiringSlot>> _loadAiringSlots(List<int> bgmIds) async {
-    if (bgmIds.isEmpty) return const {};
-    final cached = await AiringScheduleService.instance
-        .resolveCachedLatestAsync(bgmIds);
-    if (cached.length == bgmIds.toSet().length) return cached;
-    return AiringScheduleService.instance
-        .resolveLatest(bgmIds)
-        .timeout(_missingDataTimeout, onTimeout: () => cached);
+  void _onSnapshotChanged() {
+    if (!mounted || _contentLoading) return;
+    final snapshot = _controller.snapshots.cached(_controller.selectedDate);
+    if (snapshot == null || identical(snapshot, _published)) return;
+    _controller.publish(snapshot);
+    setState(() => _published = snapshot);
   }
 
   void _onWeekChanged() {
-    if (!mounted || _contentLoading) return;
-    if (_contentCommitted) {
-      final today = DateTime(
-        _week.today.year,
-        _week.today.month,
-        _week.today.day,
-      );
-      if (today == _publishedDate) return;
-      unawaited(_prepareContent(date: _controller.selectedDate));
-      return;
+    if (!mounted || _observedDay == _week.today) return;
+    _observedDay = _week.today;
+    unawaited(_prepareContent(date: _controller.selectedDate));
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && !_contentLoading && mounted) {
+      unawaited(_prepareContent());
     }
-    setState(() {});
   }
 
   String _seasonLabel(DateTime date) {
@@ -412,7 +251,7 @@ class _TimelinePageState extends State<TimelinePage> {
         return Observer(
           builder: (context) {
             final loading = _controller.isLoading || _contentLoading;
-            final failed = _controller.isTimeOut || _contentFailed;
+            final failed = _controller.isTimeOut;
             final watchingIds = _controller.loadWatchingBangumiIds();
             // Collected (any type) drives the card border highlight and is
             // unrelated to the "watching only" filter.
@@ -510,11 +349,14 @@ class _TimelinePageState extends State<TimelinePage> {
                                 padding: const EdgeInsets.all(24),
                                 sliver: SliverToBoxAdapter(
                                   child: BangumiMirrorErrorWidget(
-                                    onRetry: () {
-                                      _prepareContent(reloadCalendar: true);
-                                    },
+                                    onRetry: () =>
+                                        _prepareContent(reloadCalendar: true),
                                     onSettingsReturned: () {
-                                      if (mounted) setState(() {});
+                                      if (mounted) {
+                                        unawaited(
+                                          _prepareContent(reloadCalendar: true),
+                                        );
+                                      }
                                     },
                                   ),
                                 ),
@@ -669,10 +511,12 @@ class _TimelinePageState extends State<TimelinePage> {
     required double inset,
     required bool compact,
   }) {
-    final showSchedule = _contentCommitted
-        ? _publishedCurrentSeason
-        : _week.isCurrentSeason;
-    final publishedDate = _publishedDate;
+    final snapshot = _published;
+    final showSchedule =
+        snapshot != null &&
+        snapshot.isToday(_week.today) &&
+        isSameSeason(snapshot.season, _week.today);
+    final publishedDate = snapshot?.preparedAt;
     final monday = publishedDate == null
         ? null
         : DateTime(
@@ -681,23 +525,20 @@ class _TimelinePageState extends State<TimelinePage> {
             publishedDate.day - publishedDate.weekday + 1,
           );
     final entries = items.map((item) {
-      final schedule = !showSchedule
-          ? null
-          : _contentCommitted && monday != null
-          ? TimelineWeekSchedule.lookup(_publishedWeek, monday, item.id, day)
-          : _week.scheduleFor(item.id, day);
+      final schedule = showSchedule && monday != null
+          ? TimelineWeekSchedule.lookup(snapshot.week, monday, item.id, day)
+          : null;
       final episodeLabel = showSchedule
           ? EpisodeLabelService.resolveLabel(
-              _episodeLabels[item.id],
+              snapshot.labels[item.id],
               schedule?.airTime,
-              _contentCommitted ? _publishedFallbackLabels[item.id] : null,
+              snapshot.fallbackLabels[item.id],
             )
           : null;
       return AgendaEntry(
         item: item,
         schedule: schedule,
         episodeLabel: episodeLabel,
-        fallbackEpisode: showSchedule ? _airingSlots[item.id]?.episode : null,
       );
     }).toList();
     final groups = groupAgenda(entries);

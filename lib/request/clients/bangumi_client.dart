@@ -30,6 +30,7 @@ class BangumiClient {
     String? accessToken,
     CancelToken? cancelToken,
     Map<String, dynamic>? extra,
+    BangumiAcceleration? acceleration,
   }) => _request(
     'GET',
     url,
@@ -39,6 +40,7 @@ class BangumiClient {
     accessToken: accessToken,
     cancelToken: cancelToken,
     extra: extra,
+    acceleration: acceleration,
   );
 
   /// Optional auth is limited to official HTTPS routes; a 401 retry stays on the original route.
@@ -53,6 +55,7 @@ class BangumiClient {
     String? accessToken,
     CancelToken? cancelToken,
     Map<String, dynamic>? extra,
+    BangumiAcceleration? acceleration,
   }) => _request(
     'POST',
     url,
@@ -65,6 +68,7 @@ class BangumiClient {
     accessToken: accessToken,
     cancelToken: cancelToken,
     extra: extra,
+    acceleration: acceleration,
   );
 
   Future<dynamic> _request(
@@ -79,12 +83,13 @@ class BangumiClient {
     String? accessToken,
     CancelToken? cancelToken,
     Map<String, dynamic>? extra,
+    BangumiAcceleration? acceleration,
   }) async {
     final uri = Uri.parse(url);
     final forceOfficialEch = extra?[forceOfficialEchKey] == true;
     final route = forceOfficialEch
         ? BangumiAcceleration.ech
-        : _route(uri, requiresAuth);
+        : _route(uri, requiresAuth, acceleration);
     // Caller metadata must not override the resolved transport.
     final requestExtra = <String, dynamic>{...?extra}
       ..removeWhere((key, _) => echExtra.containsKey(key))
@@ -140,11 +145,17 @@ class BangumiClient {
   }
 
   /// User-scoped requests always reach the official API over ECH.
-  BangumiAcceleration _route(Uri uri, bool requiresAuth) {
+  BangumiAcceleration _route(
+    Uri uri,
+    bool requiresAuth,
+    BangumiAcceleration? acceleration,
+  ) {
     if (!ApiEndpoints.bangumiPublicApiHosts.contains(uri.host)) {
       return BangumiAcceleration.direct;
     }
-    return requiresAuth ? BangumiAcceleration.ech : BangumiAcceleration.current;
+    return requiresAuth
+        ? BangumiAcceleration.ech
+        : acceleration ?? BangumiAcceleration.current;
   }
 
   Map<String, dynamic> _headers({

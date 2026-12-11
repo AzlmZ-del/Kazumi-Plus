@@ -46,7 +46,7 @@ void main() {
         DateTime.utc(2026, 11, 1),
         DateTime.utc(2026, 11, 30),
       );
-      // 锚点 10-07，落进 11 月窗口的是 11-04 / 11-11 / 11-18 / 11-25。
+      // The October 7 anchor yields November 4, 11, 18 and 25 within this window.
       expect(result.length, 4);
       for (var i = 1; i < result.length; i++) {
         expect(result[i].difference(result[i - 1]).inDays, 7);
@@ -77,7 +77,7 @@ void main() {
   });
 
   group('pruneBangumiData', () {
-    // 2026-10-07 起每周三 22:00(JST)，仍在放送；另一个已完结条目应被丢弃。
+    // The weekly Wednesday slot starts on 2026-10-07 at 22:00 JST; the finished entry must be excluded.
     const raw = '''
     {
       "siteMeta": {
@@ -115,7 +115,7 @@ void main() {
       expect(slim, isNotNull);
       final snapshot = BangumiDataSnapshot.decode(slim!)!;
       expect(snapshot.items.map((item) => item.bgmId), [646154]);
-      // 资源站不进时间表，已被剥掉。
+      // Resource sites are excluded from the airing schedule.
       expect(snapshot.items.first.sites.map((site) => site.site), ['gamer']);
       expect(snapshot.items.first.titleZh, '在放送 中文');
     });
@@ -135,9 +135,9 @@ void main() {
 
   group('buildWeek', () {
     test('按本地日期串出当天平台，并带上多平台计数', () {
-      final service = BangumiDataService.instance;
+      final service = _service();
       service.debugLoadSnapshot(_realWorldSnapshot());
-      // 2026-11-16 是周一，本站按 UTC+8 落桶。
+      // November 16, 2026 is Monday; this site groups airings by UTC+8 dates.
       final week = service.buildWeek(DateTime(2026, 11, 16));
       final days = week[646154];
       expect(days, isNotNull);
@@ -146,7 +146,7 @@ void main() {
       expect(wednesday!.platforms.length, 3);
       expect(wednesday.platforms.first.name, 'dアニメストア');
       expect(wednesday.platforms.first.time, '21:00');
-      // 只有条目、没有时刻的平台不进档期。
+      // Platforms with an entry but no broadcast time are excluded from the schedule.
       expect(
         wednesday.platforms.map((platform) => platform.name),
         isNot(contains('Netflix')),
@@ -154,7 +154,7 @@ void main() {
     });
 
     test('平台时刻落在放送日之后一天时加「次日」前缀', () {
-      final service = BangumiDataService.instance;
+      final service = _service();
       service.debugLoadSnapshot(_nextDaySnapshot());
       final week = service.buildWeek(DateTime(2026, 11, 16));
       final monday = week[900001]![localDateKey(DateTime(2026, 11, 16))];
@@ -166,7 +166,7 @@ void main() {
       final monday = DateTime(2026, 11, 16);
       final anchor = monday.toUtc().subtract(const Duration(days: 7));
       final rule = 'R/${anchor.toIso8601String()}/P7D';
-      final service = BangumiDataService.instance;
+      final service = _service();
       service.debugLoadSnapshot(
         BangumiDataSnapshot(
           fetchedAt: monday,
@@ -191,9 +191,9 @@ void main() {
     });
 
     test('窗口外的日期不出现在结果里', () {
-      final service = BangumiDataService.instance;
+      final service = _service();
       service.debugLoadSnapshot(_realWorldSnapshot());
-      // 下一周同一部番仍然在放送，说明展开不是只算了一次。
+      // The same show airs the following week, proving recurrence expansion is not limited to one occurrence.
       final nextWeek = service.buildWeek(DateTime(2026, 11, 23));
       final wednesday = nextWeek[646154]![localDateKey(DateTime(2026, 11, 25))];
       expect(wednesday, isNotNull);
@@ -203,16 +203,23 @@ void main() {
 
   group('buildWeek 完结过滤', () {
     test('已完结的条目不再展开循环规则', () {
-      final service = BangumiDataService.instance;
+      final service = _service();
       service.debugLoadSnapshot(_endedSnapshot());
-      // 循环规则本身会算出 11-18，但条目 2026-06 就完结了。
+      // The rule generates November 18, but the show already ended in June 2026.
       final week = service.buildWeek(DateTime(2026, 11, 16));
       expect(week.containsKey(900002), isFalse);
     });
   });
 }
 
-/// 2026-10-07 起每周三 21:00(本地) 更新，5 个平台有精确时刻、1 个只有条目。
+BangumiDataService _service() => BangumiDataService.forTesting(
+  now: DateTime.now,
+  sourceUrl: () => 'https://source.test/data.json',
+  resolveCacheFile: () async => throw StateError('Unexpected cache access'),
+  fetch: (_, _) async => throw StateError('Unexpected network request'),
+);
+
+/// Five platforms have exact weekly slots; the sixth only identifies the show.
 BangumiDataSnapshot _realWorldSnapshot() {
   const rule = 'R/2026-10-07T13:00:00.000Z/P7D';
   return BangumiDataSnapshot(
@@ -241,7 +248,7 @@ BangumiDataSnapshot _realWorldSnapshot() {
           BangumiSiteEntry(site: 'danime', id: '29300', rule: rule),
           BangumiSiteEntry(site: 'gamer', id: '151278', rule: rule),
           BangumiSiteEntry(site: 'crunchyroll', id: 'GT00384009', rule: rule),
-          // 只有条目、没有时刻。
+          // An entry without a broadcast time.
           BangumiSiteEntry(site: 'netflix', id: '8170001'),
         ],
       ),
@@ -249,7 +256,7 @@ BangumiDataSnapshot _realWorldSnapshot() {
   );
 }
 
-/// 循环规则还在，但条目已经完结。
+/// A finished show whose recurrence rule is still present.
 BangumiDataSnapshot _endedSnapshot() {
   const rule = 'R/2026-04-08T13:00:00.000Z/P7D';
   return BangumiDataSnapshot(
@@ -273,7 +280,7 @@ BangumiDataSnapshot _endedSnapshot() {
   );
 }
 
-/// 正片 23:00 播出，平台档期落在次日 00:05。
+/// The episode airs at 23:00; the platform slot falls at 00:05 the next day.
 BangumiDataSnapshot _nextDaySnapshot() {
   return BangumiDataSnapshot(
     fetchedAt: DateTime.utc(2026, 11, 18, 12),

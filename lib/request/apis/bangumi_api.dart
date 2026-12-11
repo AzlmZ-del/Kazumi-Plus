@@ -46,8 +46,7 @@ class BangumiApi {
       AsyncRateLimiter(const Duration(milliseconds: 250));
 
   // Retry only transient connection failures; HTTP/certificate/cancel/parse errors won't recover on retry.
-  static Future<List<BangumiItem>> _fetchInitialList(
-      Future<List<BangumiItem>> Function() fetch) async {
+  static Future<T> _fetchWithTransientRetry<T>(Future<T> Function() fetch) async {
     try {
       return await fetch();
     } on NetworkException catch (e) {
@@ -62,25 +61,57 @@ class BangumiApi {
     }
   }
 
-  static Future<List<List<BangumiItem>>> getCalendar() async {
+  static BangumiItem _parseCalendarSubject(dynamic subject) {
+    if (subject is! Map<String, dynamic> ||
+        subject['id'] is! int ||
+        (subject['id'] as int) <= 0) {
+      throw const FormatException('Invalid Bangumi calendar subject');
+    }
+    return BangumiItem.fromJson(subject);
+  }
+
+  static void _validateCalendarResponse(dynamic jsonData) {
+    if (jsonData is! Map ||
+        List.generate(7, (i) => '${i + 1}').any((day) => jsonData[day] is! List)) {
+      throw const FormatException('Bangumi calendar must contain seven day lists');
+    }
+  }
+
+  static Future<List<List<BangumiItem>>> getCalendar({
+    bool throwOnError = false,
+    BangumiAcceleration? acceleration,
+  }) async {
+    final requestAcceleration = acceleration ?? BangumiAcceleration.current;
     List<List<BangumiItem>> bangumiCalendar = [];
     try {
-      final jsonData = await _client.get(
-        ApiEndpoints.bangumiAPINextDomain + ApiEndpoints.bangumiCalendar,
+      final jsonData = await _fetchWithTransientRetry(
+        () => _client.get(
+          ApiEndpoints.bangumiAPINextDomain + ApiEndpoints.bangumiCalendar,
+          acceleration: requestAcceleration,
+        ),
       );
+      if (throwOnError) _validateCalendarResponse(jsonData);
       for (int i = 1; i <= 7; i++) {
         List<BangumiItem> bangumiList = [];
         final jsonList = jsonData['$i'];
         for (dynamic jsonItem in jsonList) {
           try {
-            BangumiItem bangumiItem = BangumiItem.fromJson(jsonItem['subject']);
-            bangumiList.add(bangumiItem);
-          } catch (_) {}
+            bangumiList.add(
+              throwOnError
+                  ? _parseCalendarSubject(
+                      jsonItem is Map ? jsonItem['subject'] : null,
+                    )
+                  : BangumiItem.fromJson(jsonItem['subject']),
+            );
+          } catch (_) {
+            if (throwOnError) rethrow;
+          }
         }
         bangumiCalendar.add(bangumiList);
       }
     } catch (e) {
       KazumiLogger().e('Resolve calendar failed', error: e);
+      if (throwOnError) rethrow;
     }
     return bangumiCalendar;
   }
@@ -88,7 +119,13 @@ class BangumiApi {
   // Official fallback for season switching. Mirror mode uses the cached
   // /kazumi/v1/calendar/season endpoint instead of Bangumi search.
   static Future<List<List<BangumiItem>>> getCalendarBySearch(
-      List<String> dateRange, int limit, int offset) async {
+    List<String> dateRange,
+    int limit,
+    int offset, {
+    bool throwOnError = false,
+    BangumiAcceleration? acceleration,
+  }) async {
+    final requestAcceleration = acceleration ?? BangumiAcceleration.current;
     List<BangumiItem> bangumiList = [];
     List<List<BangumiItem>> bangumiCalendar = [];
     var params = <String, dynamic>{
@@ -106,18 +143,29 @@ class BangumiApi {
       final url = ApiEndpoints.formatUrl(
           ApiEndpoints.bangumiAPIDomain + ApiEndpoints.bangumiRankSearch,
           [limit, offset]);
-      final jsonData = await _client.post(
-        url,
-        data: params,
+      final jsonData = await _fetchWithTransientRetry(
+        () => _client.post(
+          url,
+          data: params,
+          acceleration: requestAcceleration,
+        ),
       );
+      if (throwOnError && (jsonData is! Map || jsonData['data'] is! List)) {
+        throw const FormatException(
+          'Bangumi calendar search must contain a data list',
+        );
+      }
       final jsonList = jsonData['data'];
       for (dynamic jsonItem in jsonList) {
-        if (jsonItem is Map<String, dynamic>) {
+        if (throwOnError) {
+          bangumiList.add(_parseCalendarSubject(jsonItem));
+        } else if (jsonItem is Map<String, dynamic>) {
           bangumiList.add(BangumiItem.fromJson(jsonItem));
         }
       }
     } catch (e) {
       KazumiLogger().e('Resolve bangumi list failed', error: e);
+      if (throwOnError) rethrow;
     }
     try {
       for (int weekday = 1; weekday <= 7; weekday++) {
@@ -132,6 +180,7 @@ class BangumiApi {
     } catch (e) {
       KazumiLogger()
           .e('Network: fetch bangumi item to calendar failed', error: e);
+      if (throwOnError) rethrow;
     }
     return bangumiCalendar;
   }
@@ -147,13 +196,21 @@ class BangumiApi {
   }
 
   static Future<List<List<BangumiItem>>> getBangumiMirrorSeasonCalendar(
-      List<String> dateRange) async {
+    List<String> dateRange, {
+    bool throwOnError = false,
+    BangumiAcceleration? acceleration,
+  }) async {
+    final requestAcceleration = acceleration ?? BangumiAcceleration.current;
     List<List<BangumiItem>> bangumiCalendar = [];
     try {
-      final jsonData = await _client.get(
-        ApiEndpoints.bangumiMirrorDomain +
-            buildBangumiMirrorSeasonCalendarPath(dateRange),
+      final jsonData = await _fetchWithTransientRetry(
+        () => _client.get(
+          ApiEndpoints.bangumiMirrorDomain +
+              buildBangumiMirrorSeasonCalendarPath(dateRange),
+          acceleration: requestAcceleration,
+        ),
       );
+      if (throwOnError) _validateCalendarResponse(jsonData);
       for (int i = 1; i <= 7; i++) {
         List<BangumiItem> bangumiList = [];
         final jsonList = jsonData['$i'] ?? [];
@@ -161,16 +218,21 @@ class BangumiApi {
           try {
             final subject =
                 jsonItem is Map<String, dynamic> ? jsonItem['subject'] : null;
-            if (subject is Map<String, dynamic>) {
+            if (throwOnError) {
+              bangumiList.add(_parseCalendarSubject(subject));
+            } else if (subject is Map<String, dynamic>) {
               bangumiList.add(BangumiItem.fromJson(subject));
             }
-          } catch (_) {}
+          } catch (_) {
+            if (throwOnError) rethrow;
+          }
         }
         bangumiCalendar.add(bangumiList);
       }
     } catch (e) {
       KazumiLogger().e('Network: resolve bangumi mirror season calendar failed',
           error: e);
+      if (throwOnError) rethrow;
     }
     return bangumiCalendar;
   }
@@ -245,7 +307,8 @@ class BangumiApi {
       return result;
     }
     try {
-      bangumiList = offset == 0 ? await _fetchInitialList(fetch) : await fetch();
+      bangumiList =
+          offset == 0 ? await _fetchWithTransientRetry(fetch) : await fetch();
     } catch (e) {
       KazumiLogger().e('Network: resolve bangumi trends list failed', error: e);
       return (items: bangumiList, failed: true);
@@ -294,7 +357,8 @@ class BangumiApi {
       return result;
     }
     try {
-      bangumiList = offset == 0 ? await _fetchInitialList(fetch) : await fetch();
+      bangumiList =
+          offset == 0 ? await _fetchWithTransientRetry(fetch) : await fetch();
     } catch (e) {
       KazumiLogger()
           .e('Network: resolve bangumi mirror popular list failed', error: e);
@@ -428,9 +492,11 @@ class BangumiApi {
 
   // Mirror authentication uses an app signature, so retrying without a user token cannot help.
   static Future<dynamic> _requestWithAuthFallback(
-    Future<dynamic> Function(bool anonymous) request,
-  ) async {
-    if (BangumiAcceleration.current == BangumiAcceleration.mirror) {
+    Future<dynamic> Function(bool anonymous) request, {
+    BangumiAcceleration? acceleration,
+  }) async {
+    if ((acceleration ?? BangumiAcceleration.current) ==
+        BangumiAcceleration.mirror) {
       return request(true);
     }
     try {
@@ -519,6 +585,7 @@ class BangumiApi {
   static Future<List<EpisodeInfo>> getBangumiEpisodesByID(
     int id, {
     bool throwOnError = false,
+    BangumiAcceleration? acceleration,
   }) async {
     final List<EpisodeInfo> episodeList = [];
     const int limit = 100;
@@ -538,7 +605,9 @@ class BangumiApi {
             queryParameters: params,
             anonymous: anonymous,
             requiresAuth: !anonymous,
+            acceleration: acceleration,
           ),
+          acceleration: acceleration,
         );
         total ??= jsonData['total'] as int?;
         final data = jsonData['data'] as List<dynamic>? ?? [];

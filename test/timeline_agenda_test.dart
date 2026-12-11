@@ -47,7 +47,7 @@ void main() {
       expect(groups[0].timeLabel, '20:25');
       expect(groups[1].timeLabel, '21:00');
       expect(groups[2].timeLabel, '22:30');
-      // 同刻两条合并，且保留原顺序。
+      // Entries at the same time merge without changing their original order.
       expect(groups[2].entries.map((e) => e.item.id), [1, 3]);
       expect(groups[2].isShared, isTrue);
       expect(groups[0].isShared, isFalse);
@@ -63,7 +63,7 @@ void main() {
     });
 
     test('同一时刻内沿用页面排序（按传入顺序）', () {
-      // 页面已按热度排好序，时间轴分组不能打乱同刻条目的相对顺序。
+      // Grouping must preserve the page's popularity order among simultaneous entries.
       final groups = groupAgenda([
         _entry(30, hour: 18),
         _entry(10, hour: 18),
@@ -86,12 +86,9 @@ void main() {
   });
 
   group('AgendaEntry 文案', () {
-    test('单集文案优先，其次集号兜底，最后占位', () {
+    test('单集文案优先，缺失时保留原有占位', () {
       final withLabel = _entry(1, hour: 20, label: '第 7 话 · 潜入黑暗斗技场');
       expect(withLabel.episodeLine, '第 7 话 · 潜入黑暗斗技场');
-
-      final withEpisode = AgendaEntry(item: _item(2), fallbackEpisode: 10);
-      expect(withEpisode.episodeLine, '第 10 集');
 
       expect(AgendaEntry(item: _item(3)).episodeLine, '本集信息待公布');
     });

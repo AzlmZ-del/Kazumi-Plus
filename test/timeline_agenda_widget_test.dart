@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kazumi/modules/bangumi/bangumi_item.dart';
 import 'package:kazumi/modules/bangumi/site_schedule.dart';
@@ -70,6 +72,109 @@ Widget _host(
 }
 
 void main() {
+  testWidgets('built-in font times shrink within the unchanged time column', (
+    tester,
+  ) async {
+    final font = FontLoader('MI_Sans_Regular')
+      ..addFont(rootBundle.load('assets/fonts/MiSans-Regular.ttf'));
+    await tester.runAsync(() async {
+      await font.load();
+      await Future<void>.delayed(Duration.zero);
+    });
+    await tester.pump();
+    tester.view.physicalSize = const Size(1000, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final groups = groupAgenda([
+      _entry(1, hour: 16, minute: 30),
+      _entry(2, hour: 21, minute: 0),
+      _entry(3),
+    ]);
+    Widget host(String? family, double scale) => MaterialApp(
+      theme: ThemeData(fontFamily: family),
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(
+          context,
+        ).copyWith(textScaler: TextScaler.linear(scale)),
+        child: child!,
+      ),
+      home: Scaffold(
+        body: CustomScrollView(
+          slivers: [
+            AgendaSliver(
+              groups: groups,
+              showRating: true,
+              collectedIds: const {},
+              onTap: (_) {},
+              onPlatforms: (_) {},
+              now: () => DateTime(2026, 11, 18, 18),
+            ),
+          ],
+        ),
+      ),
+    );
+    for (final scale in [1.0, 1.5]) {
+      await tester.pumpWidget(host(null, scale));
+      await tester.pumpAndSettle();
+      final columns = find.byKey(const ValueKey('agenda-axis-column'));
+      final originalWidth = tester.getSize(columns.first).width;
+      final originalDots = tester.getRect(
+        find.byKey(const ValueKey('agenda-axis-dot')).first,
+      );
+      for (final family in [null, 'MI_Sans_Regular']) {
+        await tester.pumpWidget(host(family, scale));
+        await tester.pumpAndSettle();
+        expect(tester.getSize(columns.first).width, originalWidth);
+        expect(
+          tester.getRect(find.byKey(const ValueKey('agenda-axis-dot')).first),
+          originalDots,
+        );
+        for (final label in ['16:30', '21:00', '待定']) {
+          final text = find.text(label);
+          final column = find.ancestor(of: text, matching: columns).first;
+          final dot = find.descendant(
+            of: column,
+            matching: find.byKey(const ValueKey('agenda-axis-dot')),
+          );
+          final paragraph = tester.renderObject<RenderParagraph>(text);
+          expect(paragraph.didExceedMaxLines, isFalse);
+          final visible = MatrixUtils.transformRect(
+            paragraph.getTransformTo(null),
+            Offset.zero & paragraph.size,
+          );
+          expect(visible.center.dy, closeTo(tester.getCenter(dot).dy, 0.01));
+          if (label != '待定') {
+            final fit = find
+                .ancestor(of: text, matching: find.byType(FittedBox))
+                .first;
+            final box = tester.renderObject<RenderFittedBox>(fit);
+            final bounds = MatrixUtils.transformRect(
+              paragraph.getTransformTo(box),
+              Offset.zero & paragraph.size,
+            );
+            expect(bounds.left, greaterThanOrEqualTo(-0.01));
+            expect(bounds.right, lessThanOrEqualTo(box.size.width + 0.01));
+          }
+        }
+        final colors = Theme.of(tester.element(find.text('待定'))).colorScheme;
+        expect(
+          tester.widget<Text>(find.text('待定')).style!.color,
+          colors.primary,
+        );
+        expect(
+          tester.widget<Text>(find.text('21:00')).style!.color,
+          colors.primary,
+        );
+        expect(
+          tester.widget<Text>(find.text('16:30')).style!.color,
+          colors.onSurfaceVariant,
+        );
+        expect(tester.takeException(), isNull);
+      }
+    }
+  });
+
   testWidgets('渲染时刻、单集文案与平台行', (tester) async {
     await tester.pumpWidget(
       _host(

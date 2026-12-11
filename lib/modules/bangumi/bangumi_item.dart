@@ -37,7 +37,7 @@ class BangumiItem {
   List<int> votesCount;
   @HiveField(14, defaultValue: '')
   String info;
-  // 放送日历自带的元信息，与用户标签分开统计，不落库。
+  // Calendar metadata is separate from counted user tags and is not persisted.
   final List<String> metaTags;
   BangumiInterest? interest;
 
@@ -87,7 +87,7 @@ class BangumiItem {
         final List<dynamic> infobox = jsonData['infobox'];
         for (var item in infobox) {
           if (item is Map && item['key'] == '别名') {
-            // api.bgm.tv /v0 用 `value`，next.bgm.tv /p1 用 `values`，两个接口不统一。
+            // api.bgm.tv /v0 uses `value`; next.bgm.tv /p1 uses `values`
             final dynamic raw = item['values'] ?? item['value'];
             if (raw == null) {
               return [];
@@ -172,7 +172,7 @@ class BangumiItem {
         airDateStr.isEmpty ? '2000-11-11' : airDateStr,
       ),
       rank: json['rating']['rank'] ?? 0,
-      images: Map<String, String>.from(
+      images: Map<String, String?>.from(
         json['images'] ??
             {
               "large": json['image'],
@@ -181,7 +181,7 @@ class BangumiItem {
               "small": "",
               "grid": "",
             },
-      ),
+      ).map((size, url) => MapEntry(size, url ?? '')),
       tags: tagList,
       alias: parseBangumiAliases(json),
       ratingScore: double.parse(

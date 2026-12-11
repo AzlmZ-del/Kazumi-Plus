@@ -1,9 +1,10 @@
 import 'package:kazumi/modules/bangumi/bangumi_item.dart';
-import 'package:kazumi/request/apis/bangumi_api.dart';
+import 'package:kazumi/modules/bangumi/timeline_snapshot.dart';
+import 'package:kazumi/services/anime_schedule/timeline_snapshot_service.dart';
 import 'package:kazumi/utils/anime_season.dart';
 import 'package:kazumi/repositories/collect_repository.dart';
 import 'package:kazumi/modules/collect/collect_type.dart';
-import 'package:kazumi/services/network/bangumi_acceleration.dart';
+
 import 'package:kazumi/services/logging/logger.dart';
 import 'package:mobx/mobx.dart';
 
@@ -14,9 +15,13 @@ enum TimelineSort { popularity, rating, defaultOrder }
 class TimelineController = _TimelineController with _$TimelineController;
 
 abstract class _TimelineController with Store {
-  _TimelineController(this._collectRepository);
+  _TimelineController(
+    this._collectRepository, {
+    TimelineSnapshotService? snapshots,
+  }) : snapshots = snapshots ?? TimelineSnapshotService.instance;
 
   final ICollectRepository _collectRepository;
+  final TimelineSnapshotService snapshots;
 
   @observable
   ObservableList<List<BangumiItem>> bangumiCalendar =
@@ -46,108 +51,61 @@ abstract class _TimelineController with Store {
   @readonly
   TimelineSort _sort = TimelineSort.popularity;
 
-  bool get _bangumiMirrorEnabled =>
-      BangumiAcceleration.current == BangumiAcceleration.mirror;
+  TimelineSnapshot? snapshot;
+  Object? loadError;
+  int _generation = 0;
 
-  Future<void>? _seasonLoadFuture;
-  DateTime? _loadingDate;
-  DateTime? _calendarLoadedAt;
-  String? _calendarSource;
-
-  bool canReuseSeason(DateTime date) {
-    final now = DateTime.now();
-    final loadedAt = _calendarLoadedAt;
-    return _seasonLoadFuture == null &&
-        !isLoading &&
-        !isTimeOut &&
-        bangumiCalendar.length == 7 &&
-        bangumiCalendar.any((day) => day.isNotEmpty) &&
-        isSameSeason(date, _selectedDate) &&
-        loadedAt != null &&
-        loadedAt.year == now.year &&
-        loadedAt.month == now.month &&
-        loadedAt.day == now.day &&
-        _calendarSource == BangumiAcceleration.current.toString();
-  }
+  bool canReuseSeason(DateTime date) =>
+      snapshot != null &&
+      isSameSeason(date, snapshot!.season) &&
+      snapshot!.source == snapshots.source &&
+      snapshot!.isFresh(DateTime.now());
 
   @action
-  Future<void> loadSeason(DateTime date) async {
-    final previous = _seasonLoadFuture;
-    if (previous != null && _loadingDate == date) {
-      await previous;
-      return;
-    }
-    final loading = (previous ?? Future<void>.value()).then(
-      (_) => _loadSeason(date),
-    );
-    _loadingDate = date;
-    _seasonLoadFuture = loading;
-    try {
-      await loading;
-    } finally {
-      if (identical(_seasonLoadFuture, loading)) {
-        _seasonLoadFuture = null;
-        _loadingDate = null;
-      }
-    }
-  }
-
-  Future<void> _loadSeason(DateTime date) async {
-    isLoading = true;
-    isTimeOut = false;
-    try {
-      _selectedDate = date;
+  Future<void> loadSeason(DateTime date, {bool force = false}) async {
+    final generation = ++_generation;
+    final origin = snapshots.source;
+    _selectedDate = date;
+    if (snapshot != null &&
+        (!isSameSeason(snapshot!.season, date) || snapshot!.source != origin)) {
+      snapshot = null;
       bangumiCalendar.clear();
-      if (isSameSeason(date, DateTime.now())) {
-        bangumiCalendar.addAll(await BangumiApi.getCalendar());
-        isTimeOut = bangumiCalendar.every((day) => day.isEmpty);
-      } else {
-        await _getSchedulesBySeason(date);
-        isTimeOut = bangumiCalendar.every((day) => day.isEmpty);
-      }
-      if (!isTimeOut) {
-        changeSort(_sort);
-        _calendarLoadedAt = DateTime.now();
-        _calendarSource = BangumiAcceleration.current.toString();
-      }
+    }
+    isLoading = snapshot == null;
+    isTimeOut = false;
+    loadError = null;
+    try {
+      final result = await snapshots.load(date, force: force);
+      if (generation != _generation || origin != snapshots.source) return;
+      publish(result);
     } catch (error, stackTrace) {
-      isTimeOut = true;
+      if (generation != _generation) return;
+      loadError = error;
+      isTimeOut = snapshot == null;
       KazumiLogger().e(
         'Timeline: loading season failed',
         error: error,
         stackTrace: stackTrace,
       );
     } finally {
-      isLoading = false;
+      if (generation == _generation) isLoading = false;
     }
   }
 
-  // MobX batches clear/addAll between awaits so observers never see a partial update.
-  @action
-  Future<void> _getSchedulesBySeason(DateTime date) async {
-    final dateRange = AnimeSeason(date).toSeasonStartAndEnd();
-    if (_bangumiMirrorEnabled) {
-      bangumiCalendar.addAll(
-        await BangumiApi.getBangumiMirrorSeasonCalendar(dateRange),
-      );
+  void publish(TimelineSnapshot value) {
+    if (!isSameSeason(value.season, _selectedDate) ||
+        value.source != snapshots.source) {
       return;
     }
-
-    const pageCount = 4;
-    const limit = 20;
-    final resBangumiCalendar = List.generate(7, (_) => <BangumiItem>[]);
-    for (var page = 0; page < pageCount; page++) {
-      final newList = await BangumiApi.getCalendarBySearch(
-        dateRange,
-        limit,
-        page * limit,
-      );
-      for (int i = 0; i < resBangumiCalendar.length; ++i) {
-        resBangumiCalendar[i].addAll(newList[i]);
-      }
-      bangumiCalendar.clear();
-      bangumiCalendar.addAll(resBangumiCalendar);
-    }
+    runInAction(() {
+      snapshot = value;
+      bangumiCalendar
+        ..clear()
+        ..addAll(value.calendar.map((day) => day.toList()));
+      changeSort(_sort);
+      isTimeOut = false;
+      loadError = null;
+    });
   }
 
   @action

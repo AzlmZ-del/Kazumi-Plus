@@ -33,12 +33,7 @@ class AgendaGroup {
 
 /// A single bangumi entry on the timeline.
 class AgendaEntry {
-  const AgendaEntry({
-    required this.item,
-    this.schedule,
-    this.episodeLabel,
-    this.fallbackEpisode,
-  });
+  const AgendaEntry({required this.item, this.schedule, this.episodeLabel});
 
   final BangumiItem item;
 
@@ -48,16 +43,9 @@ class AgendaEntry {
   /// Resolved episode label, e.g. "episode 7 · title".
   final String? episodeLabel;
 
-  /// Falls back to the AniList episode number when the label is missing,
-  /// showing only "episode N".
-  final int? fallbackEpisode;
-
-  /// Final label for the episode row; a placeholder when all three sources are absent.
   String get episodeLine {
     final label = episodeLabel;
     if (label != null && label.isNotEmpty) return label;
-    final episode = fallbackEpisode;
-    if (episode != null && episode > 0) return '第 $episode 集';
     return '本集信息待公布';
   }
 
@@ -327,6 +315,7 @@ class _AgendaGroupRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    final labelColor = reached ? colors.onSurfaceVariant : colors.primary;
     // The line must span the whole group, so the Row height must first be set by
     // the right side; hence IntrinsicHeight: using stretch directly in SliverList
     // would pass unbounded height constraints to the left SizedBox.
@@ -398,8 +387,12 @@ class _AgendaGroupRow extends StatelessWidget {
                   // get close.
                   child: SizedBox(
                     width: textWidth,
+                    height: _lineHeight(
+                      context,
+                      group.timeLabel.isEmpty ? pendingFontSize : timeFontSize,
+                    ),
                     child: Align(
-                      alignment: Alignment.topRight,
+                      alignment: Alignment.centerRight,
                       child: group.timeLabel.isEmpty
                           ? Text(
                               '待定',
@@ -409,28 +402,30 @@ class _AgendaGroupRow extends StatelessWidget {
                               style: TextStyle(
                                 fontSize: pendingFontSize,
                                 height: _timeRowHeightFactor,
-                                fontWeight: FontWeight.w500,
-                                color: colors.onSurfaceVariant,
+                                fontWeight: FontWeight.w600,
+                                color: labelColor,
                                 fontFeatures: const [
                                   FontFeature.tabularFigures(),
                                 ],
                               ),
                             )
-                          : Text(
-                              group.timeLabel,
-                              maxLines: 1,
-                              softWrap: false,
-                              style: TextStyle(
-                                fontSize: timeFontSize,
-                                height: _timeRowHeightFactor,
-                                fontWeight: FontWeight.w600,
-                                letterSpacing: -0.3,
-                                color: reached
-                                    ? colors.onSurfaceVariant
-                                    : colors.primary,
-                                fontFeatures: const [
-                                  FontFeature.tabularFigures(),
-                                ],
+                          : FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.centerRight,
+                              child: Text(
+                                group.timeLabel,
+                                maxLines: 1,
+                                softWrap: false,
+                                style: TextStyle(
+                                  fontSize: timeFontSize,
+                                  height: _timeRowHeightFactor,
+                                  fontWeight: FontWeight.w600,
+                                  letterSpacing: -0.3,
+                                  color: labelColor,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                ),
                               ),
                             ),
                     ),
@@ -778,7 +773,9 @@ class _AgendaEntryTile extends StatelessWidget {
                     ? Icons.help_outline_rounded
                     : Icons.play_circle_outline_rounded,
                 size: _labelFontSize + 1.5,
-                color: primary == null ? colors.onSurfaceVariant : colors.primary,
+                color: primary == null
+                    ? colors.onSurfaceVariant
+                    : colors.primary,
               ),
               const SizedBox(width: 5),
               Flexible(
@@ -816,18 +813,18 @@ class _AgendaEntryTile extends StatelessWidget {
               width: _coverWidth,
               height: _coverHeight,
               child: url.isEmpty
-              ? ColoredBox(
-                  color: colors.surfaceContainerHighest,
-                  child: Icon(
-                    Icons.movie_outlined,
-                    color: colors.onSurfaceVariant,
-                  ),
-                )
-              : NetworkImgLayer(
-                  src: url,
-                  width: _coverWidth,
-                  height: _coverHeight,
-                ),
+                  ? ColoredBox(
+                      color: colors.surfaceContainerHighest,
+                      child: Icon(
+                        Icons.movie_outlined,
+                        color: colors.onSurfaceVariant,
+                      ),
+                    )
+                  : NetworkImgLayer(
+                      src: url,
+                      width: _coverWidth,
+                      height: _coverHeight,
+                    ),
             ),
           ),
         ),

@@ -6,6 +6,101 @@ import 'package:kazumi/services/anime_schedule/episode_label_service.dart';
 
 void main() {
   group('EpisodeLabelsStore', () {
+    for (final missingOnly in [false, true]) {
+      final method = missingOnly ? 'loadMissing' : 'loadAll';
+      Future<void> load(EpisodeLabelsStore store, Iterable<int> ids) =>
+          missingOnly ? store.loadMissing(ids) : store.loadAll(ids);
+
+      testWidgets('$method supports timeout on an empty request', (
+        tester,
+      ) async {
+        final store = EpisodeLabelsStore(
+          loader: (_) async => throw StateError('must not load'),
+        );
+        var timedOut = false;
+
+        final pending = load(store, []).timeout(
+          const Duration(seconds: 8),
+          onTimeout: () {
+            timedOut = true;
+          },
+        );
+        await tester.pump();
+        await pending;
+
+        expect(timedOut, isFalse);
+        expect(store.labels, isEmpty);
+      });
+
+      testWidgets('$method completes before timeout with labels', (
+        tester,
+      ) async {
+        final response = Completer<Map<String, String>?>();
+        final store = EpisodeLabelsStore(loader: (_) => response.future);
+        var timedOut = false;
+        final pending = load(store, [1]).timeout(
+          const Duration(seconds: 8),
+          onTimeout: () {
+            timedOut = true;
+          },
+        );
+
+        response.complete({'2026-11-18': '第 1 话'});
+        await tester.pump();
+        await pending;
+
+        expect(timedOut, isFalse);
+        expect(store.labels[1], {'2026-11-18': '第 1 话'});
+      });
+
+      testWidgets('$method times out and still accepts late labels', (
+        tester,
+      ) async {
+        final response = Completer<Map<String, String>?>();
+        final store = EpisodeLabelsStore(loader: (_) => response.future);
+        var timedOut = false;
+        final pending = load(store, [1]).timeout(
+          const Duration(seconds: 8),
+          onTimeout: () {
+            timedOut = true;
+          },
+        );
+
+        await tester.pump(const Duration(seconds: 7));
+        expect(timedOut, isFalse);
+        await tester.pump(const Duration(seconds: 1));
+        await pending;
+        expect(timedOut, isTrue);
+        expect(store.labels, isEmpty);
+
+        response.complete({'2026-11-18': '第 1 话'});
+        await tester.pump();
+        expect(store.labels[1], {'2026-11-18': '第 1 话'});
+      });
+
+      testWidgets('$method propagates loader errors through timeout', (
+        tester,
+      ) async {
+        final response = Completer<Map<String, String>?>();
+        final store = EpisodeLabelsStore(loader: (_) => response.future);
+        final error = StateError('offline');
+        var timedOut = false;
+        final pending = load(store, [1]).timeout(
+          const Duration(seconds: 8),
+          onTimeout: () {
+            timedOut = true;
+          },
+        );
+        final assertion = expectLater(pending, throwsA(same(error)));
+
+        response.completeError(error);
+        await tester.pump();
+        await assertion;
+        expect(timedOut, isFalse);
+        expect(store.labels, isEmpty);
+      });
+    }
+
     test('加载完成后把返回值写进 labels（回归：只刷新不写值）', () async {
       var changes = 0;
       final store = EpisodeLabelsStore(
@@ -22,20 +117,19 @@ void main() {
     });
 
     test('并发加载多个条目，全部写入', () async {
+      final responses = <int, Completer<Map<String, String>?>>{};
       final store = EpisodeLabelsStore(
-        loader: (id) async {
-          await Future<void>.delayed(const Duration(milliseconds: 20));
-          return {'2026-11-18': '第 $id 话'};
-        },
+        loader: (id) => (responses[id] = Completer()).future,
       );
 
-      final stopwatch = Stopwatch()..start();
-      await store.loadAll([1, 2, 3, 4]);
-      stopwatch.stop();
+      final pending = store.loadAll([1, 2, 3, 4]);
+      expect(responses.keys, [1, 2, 3, 4]);
+      for (final entry in responses.entries) {
+        entry.value.complete({'2026-11-18': '第 ${entry.key} 话'});
+      }
+      await pending;
 
       expect(store.labels.keys, containsAll([1, 2, 3, 4]));
-      // Concurrent, not serial: the four 20 ms requests should finish within 60 ms.
-      expect(stopwatch.elapsedMilliseconds, lessThan(60));
     });
 
     test('失败（null）不写入，允许下次重试', () async {
@@ -222,15 +316,15 @@ void main() {
     });
   });
 
-  group('页面复查与服务层 TTL', () {
-    test('有效期内不联网，过期后换成新文案', () async {
+  group('页面复查与服务层自然日缓存', () {
+    test('同一本地自然日不联网，午夜后换成新文案', () async {
       final cache = _CacheFixture();
       cache.episodes = [_episode('旧标题')];
       await cache.store.loadAll([1]);
       expect(cache.store.labels[1], {'2026-11-18': '第 1 话 · 旧标题'});
 
       cache.episodes = [_episode('新标题')];
-      cache.advance(const Duration(minutes: 29));
+      cache.advance(const Duration(hours: 23, minutes: 59));
       await cache.store.loadAll([1]);
       expect(cache.requests, 1);
       expect(cache.changes, 1);
@@ -241,28 +335,31 @@ void main() {
       expect(cache.store.labels[1], {'2026-11-18': '第 1 话 · 新标题'});
     });
 
-    test('空结果也遵守有效期，过期后能显示补录的章节', () async {
+    test('空结果同日复用，次日能显示补录的章节', () async {
       final cache = _CacheFixture();
       await cache.store.loadAll([1]);
       expect(cache.store.labels[1], isEmpty);
       cache.episodes = [_episode('后来补录')];
+      cache.advance(const Duration(hours: 12));
       await cache.store.loadAll([1]);
       expect(cache.requests, 1);
+      expect(cache.store.labels[1], isEmpty);
 
-      cache.advance(const Duration(minutes: 30));
+      cache.advance(const Duration(hours: 12));
       await cache.store.loadAll([1]);
       expect(cache.requests, 2);
       expect(cache.store.labels[1], {'2026-11-18': '第 1 话 · 后来补录'});
     });
 
-    test('刷新失败保留旧文案，下次复查可以重试', () async {
+    test('次日刷新失败保留旧文案，同日可以重试', () async {
       final cache = _CacheFixture();
       cache.episodes = [_episode('旧标题')];
       await cache.store.loadAll([1]);
-      cache.advance(const Duration(minutes: 30));
+      cache.advance(const Duration(days: 1));
       cache.fail = true;
       await cache.store.loadAll([1]);
       expect(cache.store.labels[1], {'2026-11-18': '第 1 话 · 旧标题'});
+      expect(cache.requests, 2);
       expect(cache.changes, 1);
 
       cache.fail = false;
@@ -270,6 +367,21 @@ void main() {
       await cache.store.loadAll([1]);
       expect(cache.requests, 3);
       expect(cache.store.labels[1], {'2026-11-18': '第 1 话 · 重试成功'});
+    });
+
+    test('同日回拨时钟后未来时间缓存不算新鲜', () async {
+      final cache = _CacheFixture();
+      cache.advance(const Duration(hours: 12));
+      cache.episodes = [_episode('回拨前')];
+      await cache.store.loadAll([1]);
+      cache.advance(const Duration(hours: -1));
+      expect(cache._service.episodeIndexesToRefresh([1]), {1});
+      cache.episodes = [_episode('回拨后')];
+      await cache.store.loadAll([1]);
+
+      expect(cache.requests, 2);
+      expect(cache.store.labels[1], {'2026-11-18': '第 1 话 · 回拨后'});
+      expect(cache._service.episodeIndexesToRefresh([1]), isEmpty);
     });
   });
 
@@ -328,7 +440,7 @@ EpisodeInfo _episode(String title) => EpisodeInfo(
 );
 
 class _CacheFixture {
-  DateTime _now = DateTime.utc(2026, 11, 18);
+  DateTime _now = DateTime(2026, 11, 18);
   int requests = 0;
   int changes = 0;
   bool fail = false;

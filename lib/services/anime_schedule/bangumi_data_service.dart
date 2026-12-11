@@ -18,78 +18,180 @@ import 'package:path_provider/path_provider.dart';
 /// year, then persisted. Weekly recurrence rules are expanded locally
 /// afterwards, with no further network access.
 class BangumiDataService {
-  BangumiDataService._();
+  BangumiDataService._()
+    : _now = DateTime.now,
+      _sourceUrl = (() => _dataUrl),
+      _resolveCacheFile = _cacheFile,
+      _fetch = ((url, options) =>
+          DioFactory.pluginDio.get<String>(url, options: options));
+
+  @visibleForTesting
+  BangumiDataService.forTesting({
+    required DateTime Function() now,
+    required String Function() sourceUrl,
+    required Future<File> Function() resolveCacheFile,
+    required Future<Response<String>> Function(String, Options) fetch,
+  }) : _now = now,
+       _sourceUrl = sourceUrl,
+       _resolveCacheFile = resolveCacheFile,
+       _fetch = fetch;
+
+  final DateTime Function() _now;
+  final String Function() _sourceUrl;
+  final Future<File> Function() _resolveCacheFile;
+  final Future<Response<String>> Function(String, Options) _fetch;
 
   static final BangumiDataService instance = BangumiDataService._();
 
   static const String _dataPath = 'dist/data.json';
 
-  /// Slim window: keep one year back (past seasons stay viewable) and half a
-  /// year ahead (the next season already scheduled).
   static const int _keepPastDays = 400;
   static const int _keepFutureDays = 400;
-
-  /// Cache lifetime: bangumi-data is rebuilt by CI once a day, so half a day is
-  /// fresh enough.
-  static const Duration _cacheTtl = Duration(hours: 12);
 
   static String get _dataUrlDirect =>
       'https://raw.githubusercontent.com/bangumi-data/bangumi-data/master/'
       '$_dataPath';
 
-  /// Rewrites the data source URL according to the rules acceleration tier.
-  ///
-  /// [RulesMirror.map] only accepts built-in rule repositories; this uses its
-  /// prefix/path-style rewrite capability and falls back to GitHub raw when
-  /// unavailable.
-  static String get _dataUrl {
-    final mirror = RulesMirror.current;
-    final mapped = mirror.map(_dataUrlDirect);
-    if (mapped != null) return mapped;
-    final prefix = mirror.prefixOrNull;
-    if (prefix != null) return '$prefix$_dataUrlDirect';
-    return _dataUrlDirect;
-  }
+  static String get _dataUrl => dataUrlFor(RulesMirror.current);
+
+  @visibleForTesting
+  static String dataUrlFor(RulesMirror mirror) =>
+      mirror.mapGithubRaw(_dataUrlDirect) ?? _dataUrlDirect;
 
   BangumiDataSnapshot? _snapshot;
+  String? _rawData;
+  DateTime? _prunedAt;
+  Map<String, dynamic>? _diskPayload;
+  final Map<String, DateTime> _attemptedAt = {};
+  String? _activeSource;
+  String? _snapshotSource;
+  DateTime? _checkedAt;
+  String? _etag;
+  String? _lastModified;
+  int _generation = 0;
   Future<BangumiDataSnapshot?>? _loading;
   Future<void>? _refreshFuture;
 
-  /// Incremented on every snapshot update; the page rebuilds from it.
   final ValueNotifier<int> revision = ValueNotifier<int>(0);
 
-  DateTime? get fetchedAt => _snapshot?.fetchedAt;
+  DateTime? get fetchedAt => snapshot?.fetchedAt;
 
-  BangumiDataSnapshot? get snapshot => _snapshot;
+  bool get isFresh =>
+      _snapshotSource == _sourceUrl() &&
+      _rawData != null &&
+      _isToday(_checkedAt) &&
+      _isToday(_prunedAt);
 
-  /// Injects a snapshot directly, for tests and offline verification.
+  bool _isToday(DateTime? at) {
+    if (at == null) return false;
+    final now = _now();
+    final local = at.toLocal();
+    final today = now.toLocal();
+    return !at.isAfter(now) &&
+        local.year == today.year &&
+        local.month == today.month &&
+        local.day == today.day;
+  }
+
+  BangumiDataSnapshot? get snapshot {
+    _selectSource();
+    return _snapshot;
+  }
+
+  String _selectSource() {
+    final source = _sourceUrl();
+    if (_activeSource != source) {
+      _activeSource = source;
+      _generation++;
+      _snapshot = null;
+      _rawData = null;
+      _prunedAt = null;
+      _diskPayload = null;
+      _snapshotSource = null;
+      _checkedAt = null;
+      _etag = null;
+      _lastModified = null;
+      _loading = null;
+      _refreshFuture = null;
+    }
+    return source;
+  }
+
+  bool _isCurrent(String source, int generation) =>
+      _activeSource == source &&
+      _generation == generation &&
+      _sourceUrl() == source;
+
   @visibleForTesting
   void debugLoadSnapshot(BangumiDataSnapshot snapshot) {
+    _snapshotSource = _selectSource();
     _snapshot = snapshot;
+    _checkedAt = snapshot.fetchedAt;
     revision.value++;
   }
 
-  /// Reads the local cache only; returns null without going online when there
-  /// is no cache.
   Future<BangumiDataSnapshot?> ensureLoaded() {
-    final cached = _snapshot;
-    if (cached != null) return Future.value(cached);
-    return _loading ??= _loadFromDisk();
+    final source = _selectSource();
+    if (_snapshot != null) return Future.value(_snapshot);
+    return _loading ??= _loadFromDisk(source, _generation);
   }
 
-  Future<BangumiDataSnapshot?> _loadFromDisk() async {
+  Future<BangumiDataSnapshot?> _loadFromDisk(
+    String source,
+    int generation,
+  ) async {
     try {
-      final file = await _cacheFile();
+      final file = await _resolveCacheFile();
       if (!await file.exists()) return null;
       final raw = await file.readAsString();
       if (raw.trim().isEmpty) return null;
-      final snapshot = BangumiDataSnapshot.decode(raw);
-      if (snapshot == null) {
-        KazumiLogger().w('BangumiDataService: 缓存格式不兼容，忽略');
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return null;
+      if (!_isCurrent(source, generation)) return null;
+      final hasMetadata = decoded.containsKey('cacheVersion');
+      if (hasMetadata &&
+          decoded['cacheVersion'] != 1 &&
+          decoded['cacheVersion'] != 2) {
         return null;
       }
-      _snapshot = snapshot;
-      return snapshot;
+      _diskPayload = hasMetadata
+          ? Map<String, dynamic>.from(decoded)
+          : {'cacheVersion': 2, 'snapshot': decoded};
+      final attempts = decoded['attemptedAt'];
+      if (attempts is Map) {
+        for (final entry in attempts.entries) {
+          if (entry.key is String && entry.value is int) {
+            final at = DateTime.fromMillisecondsSinceEpoch(entry.value);
+            final existing = _attemptedAt[entry.key];
+            if (existing == null || at.isAfter(existing)) {
+              _attemptedAt[entry.key as String] = at;
+            }
+          }
+        }
+      }
+      if (hasMetadata && decoded['source'] != source) return null;
+      final loaded = BangumiDataSnapshot.decode(
+        hasMetadata ? jsonEncode(decoded['snapshot']) : raw,
+      );
+      if (loaded == null) return null;
+      _snapshot = loaded;
+      if (hasMetadata) {
+        _snapshotSource = source;
+        final checked = decoded['checkedAt'];
+        _checkedAt = checked is int
+            ? DateTime.fromMillisecondsSinceEpoch(checked)
+            : null;
+        final pruned = decoded['prunedAt'];
+        _prunedAt = pruned is int
+            ? DateTime.fromMillisecondsSinceEpoch(pruned)
+            : null;
+        _rawData = decoded['raw'] is String ? decoded['raw'] as String : null;
+        _etag = decoded['etag'] is String ? decoded['etag'] as String : null;
+        _lastModified = decoded['lastModified'] is String
+            ? decoded['lastModified'] as String
+            : null;
+      }
+      return loaded;
     } catch (error, stackTrace) {
       KazumiLogger().w(
         'BangumiDataService: 读取缓存失败',
@@ -97,70 +199,183 @@ class BangumiDataService {
         stackTrace: stackTrace,
       );
       return null;
-    } finally {
-      _loading = null;
     }
   }
 
-  bool get _stale {
-    final at = _snapshot?.fetchedAt;
-    if (at == null) return true;
-    return DateTime.now().difference(at) > _cacheTtl;
+  Future<BangumiDataSnapshot?> prepare({bool force = false}) async {
+    final source = _selectSource();
+    final generation = _generation;
+    await refreshInBackground(force: force);
+    return _isCurrent(source, generation) && _snapshotSource == source
+        ? _snapshot
+        : null;
   }
 
-  /// Background refresh: fetch upstream when the cache is stale or on first
-  /// launch.
-  ///
-  /// Reuse an ongoing refresh; await only when no local snapshot is available.
   Future<void> refreshInBackground({bool force = false}) {
+    final source = _selectSource();
     final existing = _refreshFuture;
     if (existing != null) return existing;
-    if (!force && !_stale) return Future.value();
-    return _refreshFuture = _refresh().whenComplete(() {
-      _refreshFuture = null;
+    late final Future<void> pending;
+    pending = _prepareRefresh(source, _generation, force).whenComplete(() {
+      if (identical(_refreshFuture, pending)) _refreshFuture = null;
     });
+    return _refreshFuture = pending;
   }
 
-  Future<void> _refresh() async {
+  Future<void> _prepareRefresh(
+    String source,
+    int generation,
+    bool force,
+  ) async {
+    await ensureLoaded();
+    if (!_isCurrent(source, generation)) return;
+    if (!force && (isFresh || _isToday(_attemptedAt[source]))) return;
+    final attemptedAt = _now();
+    _attemptedAt[source] = attemptedAt;
+    var updated = _snapshot;
+    var prunedAt = _prunedAt;
+    if (_snapshotSource == source && _rawData != null && !_isToday(prunedAt)) {
+      updated = await _prune(_rawData!, attemptedAt, _snapshot!.fetchedAt);
+      if (updated != null) prunedAt = attemptedAt;
+    }
+    if (!_isCurrent(source, generation)) return;
+    final payload = <String, dynamic>{
+      ...?_diskPayload,
+      'cacheVersion': 2,
+      'attemptedAt': {
+        for (final entry in _attemptedAt.entries)
+          entry.key: entry.value.millisecondsSinceEpoch,
+      },
+      if (updated != null && _snapshotSource == source) ...{
+        'snapshot': jsonDecode(updated.encode()),
+        'prunedAt': prunedAt?.millisecondsSinceEpoch,
+      },
+    };
+    if (await _writeCache(source, generation, payload) &&
+        _isCurrent(source, generation) &&
+        updated != null &&
+        !identical(updated, _snapshot)) {
+      _snapshot = updated;
+      _prunedAt = prunedAt;
+      revision.value++;
+    }
+    if (_isCurrent(source, generation)) await _refresh(source, generation);
+  }
+
+  Future<BangumiDataSnapshot?> _prune(
+    String raw,
+    DateTime prunedAt,
+    DateTime fetchedAt,
+  ) async {
+    final slim = await compute(_pruneBangumiDataAt, (raw, prunedAt));
+    final parsed = slim == null ? null : BangumiDataSnapshot.decode(slim);
+    return parsed == null
+        ? null
+        : BangumiDataSnapshot(
+            fetchedAt: fetchedAt,
+            items: parsed.items,
+            sites: parsed.sites,
+          );
+  }
+
+  Future<void> _refresh(String source, int generation) async {
     try {
-      final response = await DioFactory.pluginDio.get<String>(
-        _dataUrl,
-        options: Options(
+      final conditional = _snapshotSource == source && _rawData != null;
+      final headers = <String, dynamic>{
+        HttpHeaders.acceptEncodingHeader: 'gzip',
+        if (conditional && _etag != null && _etag!.isNotEmpty)
+          HttpHeaders.ifNoneMatchHeader: _etag!,
+        if (conditional && _lastModified != null && _lastModified!.isNotEmpty)
+          HttpHeaders.ifModifiedSinceHeader: _lastModified!,
+      };
+      final response = await _fetch(
+        source,
+        Options(
           responseType: ResponseType.plain,
           receiveTimeout: const Duration(seconds: 60),
-          // Upstream CI rebuilds daily, so a missing 304 does not matter;
-          // freshness is judged by time only.
-          headers: {HttpHeaders.acceptEncodingHeader: 'gzip'},
+          validateStatus: (status) => status == 200 || status == 304,
+          headers: headers,
         ),
       );
-      final raw = response.data;
-      if (raw == null || raw.length < 1024) {
-        KazumiLogger().w('BangumiDataService: 上游响应异常，保留旧数据');
-        return;
-      }
-      final slim = await compute(_pruneBangumiData, raw);
-      if (slim == null || slim.isEmpty) return;
-      final snapshot = BangumiDataSnapshot.decode(slim);
-      if (snapshot == null) {
-        KazumiLogger().w('BangumiDataService: 瘦身结果无法解析');
-        return;
-      }
-      final file = await _cacheFile();
-      // Atomic write: a killed process leaves no truncated cache.
-      final temp = File('${file.path}.tmp');
-      await temp.writeAsString(slim, flush: true);
-      await temp.rename(file.path);
-      _snapshot = snapshot;
-      revision.value++;
-      KazumiLogger().i(
-        'BangumiDataService: 刷新完成，${snapshot.items.length} 条在放送条目',
-      );
+      if (!_isCurrent(source, generation)) return;
+      final checkedAt = _now();
+      final unchanged = response.statusCode == 304;
+      if (unchanged && (!conditional || headers.length == 1)) return;
+      if (!unchanged && response.statusCode != 200) return;
+      final raw = unchanged ? _rawData : response.data;
+      if (raw == null || raw.trim().isEmpty) return;
+      final updated = unchanged && _isToday(_prunedAt)
+          ? _snapshot
+          : await _prune(
+              raw,
+              checkedAt,
+              unchanged ? _snapshot!.fetchedAt : checkedAt,
+            );
+      if (updated == null || !_isCurrent(source, generation)) return;
+      final etag =
+          response.headers.value(HttpHeaders.etagHeader) ??
+          (response.statusCode == 304 ? _etag : null);
+      final lastModified =
+          response.headers.value(HttpHeaders.lastModifiedHeader) ??
+          (response.statusCode == 304 ? _lastModified : null);
+      final written = await _writeCache(source, generation, {
+        'cacheVersion': 2,
+        'source': source,
+        'checkedAt': checkedAt.millisecondsSinceEpoch,
+        'prunedAt': checkedAt.millisecondsSinceEpoch,
+        'attemptedAt': {
+          for (final entry in _attemptedAt.entries)
+            entry.key: entry.value.millisecondsSinceEpoch,
+        },
+        'etag': etag,
+        'lastModified': lastModified,
+        'raw': raw,
+        'snapshot': jsonDecode(updated.encode()),
+      });
+      if (!written || !_isCurrent(source, generation)) return;
+      final changed = !identical(_snapshot, updated);
+      _snapshot = updated;
+      _snapshotSource = source;
+      _checkedAt = checkedAt;
+      _prunedAt = checkedAt;
+      _rawData = raw;
+      _etag = etag;
+      _lastModified = lastModified;
+      if (changed) revision.value++;
     } catch (error, stackTrace) {
       KazumiLogger().w(
         'BangumiDataService: 刷新失败，保留旧数据',
         error: error,
         stackTrace: stackTrace,
       );
+    }
+  }
+
+  Future<bool> _writeCache(
+    String source,
+    int generation,
+    Map<String, dynamic> payload,
+  ) async {
+    File? temp;
+    try {
+      final file = await _resolveCacheFile();
+      if (!_isCurrent(source, generation)) return false;
+      temp = File('${file.path}.$generation.tmp');
+      await temp.writeAsString(jsonEncode(payload), flush: true);
+      if (!_isCurrent(source, generation)) return false;
+      // Keep source validation and atomic replacement in the same event turn.
+      temp.renameSync(file.path);
+      _diskPayload = payload;
+      return true;
+    } catch (error, stackTrace) {
+      KazumiLogger().w(
+        'BangumiDataService: 写入缓存失败，保留旧数据',
+        error: error,
+        stackTrace: stackTrace,
+      );
+      return false;
+    } finally {
+      if (temp != null && temp.existsSync()) temp.deleteSync();
     }
   }
 
@@ -185,7 +400,7 @@ class BangumiDataService {
     DateTime monday, {
     BangumiDataSnapshot? fromSnapshot,
   }) {
-    final snapshot = fromSnapshot ?? _snapshot;
+    final snapshot = fromSnapshot ?? this.snapshot;
     if (snapshot == null) return const {};
     final start = DateTime(monday.year, monday.month, monday.day);
     // Expand one extra day: a platform slot late on Sunday may land in the
@@ -356,7 +571,11 @@ List<DateTime> expandRrule(String rule, DateTime from, DateTime to) {
 @visibleForTesting
 String? pruneBangumiData(String raw) => _pruneBangumiData(raw);
 
-String? _pruneBangumiData(String raw) {
+String? _pruneBangumiData(String raw) =>
+    _pruneBangumiDataAt((raw, DateTime.now()));
+
+String? _pruneBangumiDataAt((String, DateTime) input) {
+  final (raw, fetchedAt) = input;
   try {
     final decoded = jsonDecode(raw);
     if (decoded is! Map) return null;
@@ -383,7 +602,7 @@ String? _pruneBangumiData(String raw) {
       );
     });
 
-    final now = DateTime.now().toUtc();
+    final now = fetchedAt.toUtc();
     final keepFrom = now.subtract(
       const Duration(days: BangumiDataService._keepPastDays),
     );
@@ -399,7 +618,7 @@ String? _pruneBangumiData(String raw) {
     }
     if (items.isEmpty) return null;
     return BangumiDataSnapshot(
-      fetchedAt: DateTime.now(),
+      fetchedAt: fetchedAt,
       items: items,
       sites: sites,
     ).encode();

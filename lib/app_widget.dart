@@ -9,7 +9,7 @@ import 'package:fluttertoast/fluttertoast.dart';
 import 'package:kazumi/services/storage/storage.dart';
 import 'package:tray_manager/tray_manager.dart';
 import 'package:kazumi/services/logging/logger.dart';
-import 'package:kazumi/services/anime_schedule/airing_schedule_service.dart';
+import 'package:kazumi/services/anime_schedule/timeline_snapshot_service.dart';
 import 'package:kazumi/services/network/metered_network_service.dart';
 import 'package:kazumi/services/platform/app_exit.dart';
 import 'package:kazumi/services/platform/tray_service.dart';
@@ -19,7 +19,6 @@ import 'package:kazumi/bean/dialog/exit_confirmation_dialog.dart';
 import 'package:kazumi/bean/dialog/kazumi_toast_host.dart';
 import 'package:kazumi/bean/settings/theme_provider.dart';
 import 'package:kazumi/navigation.dart';
-import 'package:kazumi/services/anime_schedule/bgm_anilist_map.dart';
 import 'package:kazumi/services/sync/bangumi_web_session.dart';
 import 'package:kazumi/utils/constants.dart';
 import 'package:kazumi/utils/device.dart';
@@ -49,12 +48,7 @@ class _AppWidgetState extends State<AppWidget>
     _initializePlatformIntegrations();
     // Warm the web session without blocking the UI; reuse the validation cache.
     unawaited(BangumiWebSession().warmUpOnStartup());
-    // Warm the shared airing cache so schedule labels appear immediately.
-    // Ignore failures; pages can fetch the schedule on demand.
-    unawaited(AiringScheduleService.instance.warmUpOnStartup());
-    // Refresh the mapping cache after midnight or a repository-route change.
-    // Do not await it: startup does not depend on the mapping being ready.
-    unawaited(BgmAniListMap.refreshInBackground());
+    unawaited(TimelineSnapshotService.instance.warmUp());
   }
 
   Future<void> _initializePlatformIntegrations() async {

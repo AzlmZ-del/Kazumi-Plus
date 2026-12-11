@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart'
 import 'package:kazumi/modules/bangumi/episode_item.dart';
 import 'package:kazumi/request/apis/bangumi_api.dart';
 import 'package:kazumi/services/logging/logger.dart';
+import 'package:kazumi/services/network/bangumi_acceleration.dart';
 import 'package:path_provider/path_provider.dart';
 
 /// Per-episode label, e.g. "Episode 7 - Enter the Dark Colosseum".
@@ -23,7 +24,8 @@ import 'package:path_provider/path_provider.dart';
 class EpisodeLabelService {
   EpisodeLabelService._(
     this._now,
-    this._fetchEpisodes, [
+    this._fetchEpisodes,
+    this._source, [
     this._resolveCacheFile,
   ]);
 
@@ -31,24 +33,30 @@ class EpisodeLabelService {
   EpisodeLabelService.inMemory({
     required DateTime Function() now,
     required Future<List<EpisodeInfo>> Function(int) fetchEpisodes,
+    String Function()? source,
     Future<File> Function()? resolveCacheFile,
-  }) : this._(now, fetchEpisodes, resolveCacheFile);
+  }) : this._(
+         now,
+         (id, _) => fetchEpisodes(id),
+         source ?? (() => 'test'),
+         resolveCacheFile,
+       );
 
   static final EpisodeLabelService instance = EpisodeLabelService._(
     DateTime.now,
-    (id) => BangumiApi.getBangumiEpisodesByID(id, throwOnError: true),
+    (id, source) => BangumiApi.getBangumiEpisodesByID(
+      id,
+      throwOnError: true,
+      acceleration: BangumiAcceleration.values.byName(source),
+    ),
+    () => BangumiAcceleration.current.name,
     _cacheFile,
   );
 
   final DateTime Function() _now;
-  final Future<List<EpisodeInfo>> Function(int) _fetchEpisodes;
+  final Future<List<EpisodeInfo>> Function(int, String) _fetchEpisodes;
+  final String Function() _source;
   final Future<File> Function()? _resolveCacheFile;
-
-  /// In-memory lifetime: no need to re-query within the same run.
-  static const Duration _ttl = Duration(minutes: 30);
-
-  /// Disk lifetime: episode labels overnight rarely change; one day is enough.
-  static const Duration _diskTtl = Duration(hours: 24);
 
   /// At most 4 in-flight requests at a time. Previously 2 serial ones; 11
   /// shows a day waited over 5 seconds.
@@ -65,16 +73,42 @@ class EpisodeLabelService {
   Future<void>? _loading;
   Future<void>? _saving;
   bool _dirty = false;
+  String? _cacheSource;
+  int _generation = 0;
+
+  String _syncSource() {
+    final source = _source();
+    if (_cacheSource != source) {
+      _cacheSource = source;
+      _generation++;
+      _cache.clear();
+      _inFlight.clear();
+      _loading = null;
+      _dirty = false;
+    }
+    return source;
+  }
+
+  bool _isCurrent(String source, int generation) =>
+      _syncSource() == source && _generation == generation;
 
   /// Reads the local cache only, with no network; [cachedLabels] only has
   /// content after the first call returns.
   Future<void> ensureLoaded() {
-    return _loading ??= _loadFromDisk();
+    final source = _syncSource();
+    final existing = _loading;
+    if (existing != null) return existing;
+    late final Future<void> tracked;
+    tracked = _loadFromDisk(source, _generation).whenComplete(() {
+      if (identical(_loading, tracked)) _loading = null;
+    });
+    return _loading = tracked;
   }
 
   /// Labels of cached entries, for the page to render the first frame
   /// directly.
   Map<int, Map<String, String>?> cachedLabels(Iterable<int> ids) {
+    _syncSource();
     final result = <int, Map<String, String>?>{};
     for (final id in ids) {
       final entry = _cache[id];
@@ -83,15 +117,28 @@ class EpisodeLabelService {
     return result;
   }
 
-  Set<int> episodeIndexesToRefresh(Iterable<int> ids) => {
-    for (final id in ids)
-      if (_cache[id] == null ||
-          _cache[id]!.episodes == null ||
-          _now().difference(_cache[id]!.at) >= _ttl)
-        id,
-  };
+  bool _isFresh(DateTime fetchedAt) {
+    final now = _now().toLocal();
+    final local = fetchedAt.toLocal();
+    return !fetchedAt.isAfter(now) &&
+        local.year == now.year &&
+        local.month == now.month &&
+        local.day == now.day;
+  }
+
+  Set<int> episodeIndexesToRefresh(Iterable<int> ids) {
+    _syncSource();
+    return {
+      for (final id in ids)
+        if (_cache[id] == null ||
+            _cache[id]!.episodes == null ||
+            !_isFresh(_cache[id]!.at))
+          id,
+    };
+  }
 
   String? fallbackLabelFor(int bgmId, {num? episode, DateTime? now}) {
+    _syncSource();
     final episodes = _cache[bgmId]?.episodes;
     if (episodes == null) return null;
     if (episode != null) {
@@ -115,7 +162,7 @@ class EpisodeLabelService {
     return latest?.label;
   }
 
-  Future<void> _loadFromDisk() async {
+  Future<void> _loadFromDisk(String source, int generation) async {
     final resolveFile = _resolveCacheFile;
     if (resolveFile == null) return;
     try {
@@ -124,16 +171,21 @@ class EpisodeLabelService {
       final raw = await file.readAsString();
       if (raw.trim().isEmpty) return;
       final decoded = jsonDecode(raw);
-      if (decoded is! Map) return;
+      if (!_isCurrent(source, generation) ||
+          decoded is! Map ||
+          decoded['source'] != source ||
+          decoded['entries'] is! Map) {
+        return;
+      }
       final now = _now();
-      decoded.forEach((key, value) {
+      (decoded['entries'] as Map).forEach((key, value) {
         final id = int.tryParse('$key');
         if (id == null || value is! Map) return;
         final at = value['at'];
         final labels = value['labels'];
         if (at is! int || labels is! Map) return;
         final fetchedAt = DateTime.fromMillisecondsSinceEpoch(at);
-        if (now.difference(fetchedAt) > _diskTtl) return;
+        if (fetchedAt.isAfter(now)) return;
         final current = _cache[id];
         if (current != null && !fetchedAt.isAfter(current.at)) return;
         final rawEpisodes = value['episodes'];
@@ -157,8 +209,6 @@ class EpisodeLabelService {
         error: error,
         stackTrace: stackTrace,
       );
-    } finally {
-      _loading = null;
     }
   }
 
@@ -168,6 +218,7 @@ class EpisodeLabelService {
     DateTime fetchedAt,
     Map<String, String> labels,
   ) {
+    _syncSource();
     _cache[bgmId] = _LabelCache(fetchedAt, Map.unmodifiable(labels));
   }
 
@@ -186,21 +237,33 @@ class EpisodeLabelService {
     int bgmId, {
     bool requireEpisodeIndex = false,
   }) {
+    final source = _syncSource();
     final cached = _cache[bgmId];
     if (cached != null &&
         (!requireEpisodeIndex || cached.episodes != null) &&
-        _now().difference(cached.at) < _ttl) {
+        _isFresh(cached.at)) {
       return Future.value(cached.labels);
     }
-    return _inFlight[bgmId] ??= _fetch(bgmId).whenComplete(() {
-      _inFlight.remove(bgmId);
+    final existing = _inFlight[bgmId];
+    if (existing != null) return existing;
+    late final Future<Map<String, String>?> tracked;
+    tracked = _fetch(bgmId, source, _generation).whenComplete(() {
+      if (identical(_inFlight[bgmId], tracked)) _inFlight.remove(bgmId);
     });
+    _inFlight[bgmId] = tracked;
+    return tracked;
   }
 
-  Future<Map<String, String>?> _fetch(int bgmId) async {
+  Future<Map<String, String>?> _fetch(
+    int bgmId,
+    String source,
+    int generation,
+  ) async {
     await _acquire();
     try {
-      final episodes = await _fetchEpisodes(bgmId);
+      if (!_isCurrent(source, generation)) return null;
+      final episodes = await _fetchEpisodes(bgmId, source);
+      if (!_isCurrent(source, generation)) return null;
       final labels = <String, StringBuffer>{};
       final indexed = <_EpisodeLabel>[];
       for (final episode in episodes) {
@@ -300,21 +363,31 @@ class EpisodeLabelService {
   }
 
   Future<void> _write() async {
+    final source = _syncSource();
+    final generation = _generation;
     if (!_dirty) return;
     _dirty = false;
     try {
       final payload = {
-        for (final entry in _cache.entries)
-          '${entry.key}': {
-            'at': entry.value.at.millisecondsSinceEpoch,
-            'labels': entry.value.labels,
-            if (entry.value.episodes case final episodes?)
-              'episodes': [for (final episode in episodes) episode.toJson()],
-          },
+        'source': source,
+        'entries': {
+          for (final entry in _cache.entries)
+            '${entry.key}': {
+              'at': entry.value.at.millisecondsSinceEpoch,
+              'labels': entry.value.labels,
+              if (entry.value.episodes case final episodes?)
+                'episodes': [for (final episode in episodes) episode.toJson()],
+            },
+        },
       };
       final file = await _resolveCacheFile!();
+      if (!_isCurrent(source, generation)) return;
       final temp = File('${file.path}.tmp');
       await temp.writeAsString(jsonEncode(payload), flush: true);
+      if (!_isCurrent(source, generation)) {
+        await temp.delete();
+        return;
+      }
       await temp.rename(file.path);
     } catch (error, stackTrace) {
       KazumiLogger().w(
@@ -459,10 +532,8 @@ class EpisodeLabelsStore {
         .map(_loadOrJoin),
   );
 
-  Future<void> _load(Iterable<Future<void>> futures) {
-    final pending = futures.toList();
-    if (pending.isEmpty) return Future.value();
-    return Future.wait(pending);
+  Future<void> _load(Iterable<Future<void>> futures) async {
+    await Future.wait(futures);
   }
 
   Future<void> _loadOrJoin(int id) {
