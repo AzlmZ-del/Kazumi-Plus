@@ -130,6 +130,36 @@ void main() {
   BangumiInfoCardV card(WidgetTester tester) =>
       tester.widget<BangumiInfoCardV>(find.byType(BangumiInfoCardV));
 
+  for (final entry in {
+    '2026-10-03': '2026-10-03（周六）',
+    '2026-10-04': '2026-10-04（周日）',
+    '2026-10-05': '2026-10-05（周一）',
+    '2026-02-30': '2026-02-30',
+    '2026-10': '2026-10',
+    '': '2000-11-11',
+  }.entries) {
+    testWidgets(
+      'air date displays weekday only for a complete valid date: ${entry.key}',
+      (tester) async {
+        final item = _item()..airDate = entry.key;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: BangumiInfoCardV(
+                bangumiItem: item,
+                isLoading: false,
+                showRating: true,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(find.text(entry.value), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
   testWidgets('refreshes complete cache silently and renders the response', (
     tester,
   ) async {

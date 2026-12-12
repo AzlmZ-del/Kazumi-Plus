@@ -13,7 +13,7 @@ import 'package:kazumi/utils/device.dart';
 import 'package:fl_chart/fl_chart.dart';
 import 'package:skeletonizer/skeletonizer.dart';
 
-// 视频卡片 - 水平布局
+// Video card with a horizontal layout.
 class BangumiInfoCardV extends StatefulWidget {
   const BangumiInfoCardV({
     super.key,
@@ -34,7 +34,7 @@ class _BangumiInfoCardVState extends State<BangumiInfoCardV> {
   int touchedIndex = -1;
   bool _savingCover = false;
 
-  /// 窄屏下点击评分行，把整块卡片切换成评分透视。
+  /// Tapping the rating row on narrow screens switches the card to the rating breakdown.
   bool _showVotes = false;
 
   @override
@@ -43,6 +43,18 @@ class _BangumiInfoCardVState extends State<BangumiInfoCardV> {
     if (oldWidget.bangumiItem.id != widget.bangumiItem.id) {
       _showVotes = false;
     }
+  }
+
+  String get _airDateLabel {
+    final raw = widget.bangumiItem.airDate;
+    if (raw.isEmpty) return '2000-11-11';
+    final date = DateTime.tryParse(raw);
+    if (!RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(raw) ||
+        date == null ||
+        date.toIso8601String().split('T').first != raw) {
+      return raw;
+    }
+    return '$raw（周${'一二三四五六日'[date.weekday - 1]}）';
   }
 
   Future<void> _saveCover() async {
@@ -55,10 +67,7 @@ class _BangumiInfoCardVState extends State<BangumiInfoCardV> {
     }
   }
 
-  /// 点封面进全屏预览。
-  ///
-  /// 传原图链接（不是列表的显示档位），预览要的是最清晰的那张；
-  /// hero 复用卡片上的 tag，飞行衔接才连得上。
+  /// Preview the original cover at full resolution with the card's matching Hero tag.
   void _openCoverPreview() {
     final imageUrl = InfoQuickActions.coverImageUrl(widget.bangumiItem);
     if (imageUrl.isEmpty) return;
@@ -70,9 +79,7 @@ class _BangumiInfoCardVState extends State<BangumiInfoCardV> {
     );
   }
 
-  /// 长按封面弹保存卡片：原图 / JPG / PNG 三选一。
-  ///
-  /// 点击仍然是全屏预览——大图里也能长按保存，这里只是少走一步。
+  /// Long-press saves the original, JPG or PNG directly; tapping still opens the preview.
   Future<void> _showCoverSaveSheet() async {
     final imageUrl = InfoQuickActions.coverImageUrl(widget.bangumiItem);
     if (imageUrl.isEmpty) return;
@@ -103,10 +110,7 @@ class _BangumiInfoCardVState extends State<BangumiInfoCardV> {
         disabledForegroundColor: Colors.white70,
         disabledBackgroundColor: scheme.primary,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-        // 安卓默认 padded 会把每个按钮的占位撑到 48dp（compact 下 40dp），
-        // 于是 35dp 的方块之间只剩 8dp 的间距被触摸区吃成 14dp 左右，
-        // 整排还会整体内缩、与下方「在看」按钮左缘错开。
-        // 收成 shrinkWrap 后占位即方块本身，间距与左对齐都回到代码写的值。
+        // Shrink tap targets to preserve the 35dp buttons, 8dp gaps and alignment with the collect button.
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
       ),
     );
@@ -145,21 +149,18 @@ class _BangumiInfoCardVState extends State<BangumiInfoCardV> {
     );
   }
 
-  /// 评分分布柱状图。宽屏侧栏与窄屏全宽面板共用同一份配置，
-  /// 柱顶标人数、横轴两行写占比与分数，横竖屏信息保持一致。
+  /// Both layouts share vote counts above bars and percentages above scores on the horizontal axis.
   Widget _buildBarChart() {
     final List<int> counts = widget.bangumiItem.votesCount;
     final int total = widget.bangumiItem.votes;
     final int maxCount = counts.isEmpty
         ? 0
         : counts.reduce((a, b) => a > b ? a : b);
-    // Y 轴上限必须是真实上限——之前退化成 1，柱子全被顶成满格。
-    // 柱顶要写人数，再留 24% 余量，否则最高的那根数字会被裁掉。
+    // Use the actual maximum count with 24% headroom to avoid clipping the tallest bar's label.
     final double chartMaxY = maxCount <= 0 ? 1.0 : maxCount * 1.24;
     return LayoutBuilder(
       builder: (context, constraints) {
-        // 10 根柱子平摊可用宽度，柱宽与字号都按这一格的大小缩放，
-        // 横屏窄栏里就不会挤成一坨、也不会盖住柱顶数字。
+        // Scale ten equal slots, bars and labels to avoid overlap in narrow landscape sidebars.
         final double slot = constraints.maxWidth / 10;
         final double barWidth = (slot * 0.6).clamp(5.0, 20.0).toDouble();
         final double countFontSize = (slot * 0.42).clamp(6.5, 9.0).toDouble();
@@ -234,8 +235,7 @@ class _BangumiInfoCardVState extends State<BangumiInfoCardV> {
               bottomTitles: AxisTitles(
                 sideTitles: SideTitles(
                   showTitles: true,
-                  // 横轴两行：占比在上、分数在下。高度按两行字号一起缩放，
-                  // 窄栏里字号小了边框也不会留一条空带。
+                  // Scale the axis height with both percentage and score labels to avoid excess space.
                   reservedSize:
                       (countFontSize * 1.8 + percentFontSize * 1.5 + 8)
                           .clamp(30.0, 46.0)
@@ -293,11 +293,7 @@ class _BangumiInfoCardVState extends State<BangumiInfoCardV> {
     );
   }
 
-  /// 宽屏右侧常驻的评分透视。
-  ///
-  /// 用 Flexible 而不是固定比例：这里的高度由外层 Row 撑满，
-  /// 若再用 AspectRatio(2) 反推宽度，算出来的宽度会超过这一栏实际的
-  /// 宽度，柱子被画到卡片外、右侧两根直接看不见。
+  /// Use Flexible for the wide-screen rating sidebar; a fixed aspect ratio would overflow its width.
   Widget get voteBarChart {
     return Flexible(
       child: Column(
@@ -311,7 +307,7 @@ class _BangumiInfoCardVState extends State<BangumiInfoCardV> {
     );
   }
 
-  /// 窄屏全宽评分透视面板，顶部一键收起回到番剧信息。
+  /// Full-width rating panel for narrow screens with a top button returning to show details.
   Widget _votesPanel(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final String summary = widget.showRating
@@ -350,7 +346,7 @@ class _BangumiInfoCardVState extends State<BangumiInfoCardV> {
     );
   }
 
-  /// 卡片顶部大字标题，固定在翻转区之外，切换评分透视时不跟着翻。
+  /// Keep the title outside the flipping area so it stays fixed when switching panels.
   Widget _titleLine(BuildContext context) {
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
@@ -383,8 +379,7 @@ class _BangumiInfoCardVState extends State<BangumiInfoCardV> {
                       final double maxWidth = boxConstraints.maxWidth;
                       final double maxHeight = boxConstraints.maxHeight;
                       return GestureDetector(
-                        // 点封面进全屏预览，长按弹保存卡片（原图 / JPG / PNG）。
-                        // 桌面端再补右键：鼠标没有长按习惯，右键才是「另存为」的直觉。
+                        // Tap to preview; long-press or desktop right-click opens the original/JPG/PNG save sheet.
                         onTap: _openCoverPreview,
                         onLongPress: _showCoverSaveSheet,
                         onSecondaryTap: isDesktop() ? _showCoverSaveSheet : null,
@@ -414,7 +409,7 @@ class _BangumiInfoCardVState extends State<BangumiInfoCardV> {
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      // 系统字号放大时整体缩小，收藏按钮才不会被挤出固定高度的卡片。
+                      // Shrink under large system font so the collect button stays inside the fixed-height card.
                       Flexible(
                         child: Container(
                           width: double.infinity,
@@ -427,9 +422,7 @@ class _BangumiInfoCardVState extends State<BangumiInfoCardV> {
                               children: [
                                 Text('放送开始:'),
                                 Text(
-                                  widget.bangumiItem.airDate == ''
-                                      ? '2000-11-11' // Skeleton Loader 占位符
-                                      : widget.bangumiItem.airDate,
+                                  _airDateLabel,
                                   style: TextStyle(
                                     fontSize: 20,
                                     fontWeight: FontWeight.bold,
@@ -468,7 +461,7 @@ class _BangumiInfoCardVState extends State<BangumiInfoCardV> {
                                         ],
                                       ),
                                       if (widget.isLoading)
-                                        // Skeleton Loader 占位符
+                                        // Skeleton loader placeholder.
                                         Text(
                                           '10.0 ********',
                                           style: TextStyle(
@@ -537,8 +530,7 @@ class _BangumiInfoCardVState extends State<BangumiInfoCardV> {
                           ),
                         ),
                       ),
-                      // 视觉上移 5dp：只挪绘制位置，不占布局，
-                      // 因此 spaceBetween 分出的空隙不变，「在看」不会被挤动。
+                      // Shift painting up by 5dp without changing spaceBetween gaps or the collect button's position.
                       Transform.translate(
                         offset: const Offset(0, -5),
                         child: _quickActionsRow,
@@ -568,7 +560,7 @@ class _BangumiInfoCardVState extends State<BangumiInfoCardV> {
 
   @override
   Widget build(BuildContext context) {
-    // 宽屏时评分透视已常驻右侧栏，不再提供整块切换。
+    // Wide screens already show the rating sidebar, so panel switching is unnecessary.
     final bool canToggleVotes =
         !widget.isLoading &&
         widget.showRating &&
@@ -576,9 +568,7 @@ class _BangumiInfoCardVState extends State<BangumiInfoCardV> {
     final bool showingVotes = _showVotes && canToggleVotes;
     return LayoutBuilder(
       builder: (context, constraints) {
-        // 高度自适应：可用高度被压到 300 以下时（矮屏、横屏、系统大字号）
-        // 卡片跟着缩，不再硬顶 300 被下面的 TabBar 覆盖；200 以下属收起过程中
-        // 的过渡帧，保持 300 交给 AppBar 自己裁剪，避免高度跟着抖动。
+        // Shrink below 300dp, but retain 300dp below 200dp during collapse to let the AppBar clip without jitter.
         final double available = constraints.maxHeight;
         final double cardHeight = available.isFinite && available >= 200.0
             ? math.min(300.0, available)
@@ -589,17 +579,17 @@ class _BangumiInfoCardVState extends State<BangumiInfoCardV> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // 标题固定在翻转区之外，切换评分透视时它不跟着转。
+              // Keep the title fixed outside the flipping area.
               _titleLine(context),
               const SizedBox(height: 16),
               Expanded(
                 child: TweenAnimationBuilder<double>(
-                  // 0 = 番剧信息面，1 = 评分透视面。目标值变了会从当前进度接着转。
+                  // 0 shows details and 1 shows ratings; target changes continue from the current progress.
                   tween: Tween<double>(begin: 0, end: showingVotes ? 1 : 0),
                   duration: const Duration(milliseconds: 450),
                   curve: Curves.easeInOutCubic,
                   builder: (context, value, child) {
-                    // 转过 90° 时换面：每面都只在 ±90° 内，文字始终是正的。
+                    // Switch faces at 90 degrees and keep each within ±90 degrees so text is never mirrored.
                     final bool showVotesFace = value >= 0.5;
                     final double angle = showVotesFace
                         ? math.pi * (1 - value)
