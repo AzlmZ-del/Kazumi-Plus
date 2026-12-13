@@ -83,7 +83,7 @@ Android 会调用系统安装器，Windows MSIX 会打开安装包；ZIP 需退�
 
 ## 构建
 
-当前配置要求 **Flutter `>=3.50.2`**、Dart `>=3.10.0 <4.0.0`；可使用 Flutter 3.50.2
+当前配置要求 **Flutter `>=3.50.3`**、Dart `>=3.10.0 <4.0.0`；可使用 Flutter 3.50.3
 及其自带的 Dart。工具链准备见 [Flutter 官方文档](https://docs.flutter.dev/get-started/install)。
 依赖还包含 GitHub 与原生构建资源，构建时需要相应的网络访问能力。
 
