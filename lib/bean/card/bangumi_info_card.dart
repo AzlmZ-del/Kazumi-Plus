@@ -10,7 +10,7 @@ import 'package:kazumi/bean/card/network_img_layer.dart';
 import 'package:kazumi/bean/widget/image_preview.dart';
 import 'package:kazumi/pages/info/info_quick_actions.dart';
 import 'package:kazumi/utils/device.dart';
-import 'package:fl_chart/fl_chart.dart';
+import 'package:kazumi/bean/card/bangumi_rating_chart.dart';
 import 'package:skeletonizer/skeletonizer.dart';
 
 // Video card with a horizontal layout.
@@ -20,18 +20,19 @@ class BangumiInfoCardV extends StatefulWidget {
     required this.bangumiItem,
     required this.isLoading,
     required this.showRating,
+    this.personalRating,
   });
 
   final BangumiItem bangumiItem;
   final bool isLoading;
   final bool showRating;
+  final int? personalRating;
 
   @override
   State<BangumiInfoCardV> createState() => _BangumiInfoCardVState();
 }
 
 class _BangumiInfoCardVState extends State<BangumiInfoCardV> {
-  int touchedIndex = -1;
   bool _savingCover = false;
 
   /// Tapping the rating row on narrow screens switches the card to the rating breakdown.
@@ -149,149 +150,14 @@ class _BangumiInfoCardVState extends State<BangumiInfoCardV> {
     );
   }
 
-  /// Both layouts share vote counts above bars and percentages above scores on the horizontal axis.
-  Widget _buildBarChart() {
-    final List<int> counts = widget.bangumiItem.votesCount;
-    final int total = widget.bangumiItem.votes;
-    final int maxCount = counts.isEmpty
-        ? 0
-        : counts.reduce((a, b) => a > b ? a : b);
-    // Use the actual maximum count with 24% headroom to avoid clipping the tallest bar's label.
-    final double chartMaxY = maxCount <= 0 ? 1.0 : maxCount * 1.24;
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        // Scale ten equal slots, bars and labels to avoid overlap in narrow landscape sidebars.
-        final double slot = constraints.maxWidth / 10;
-        final double barWidth = (slot * 0.6).clamp(5.0, 20.0).toDouble();
-        final double countFontSize = (slot * 0.42).clamp(6.5, 9.0).toDouble();
-        final double percentFontSize = (slot * 0.34).clamp(5.5, 7.5).toDouble();
-        final TextStyle axisStyle = TextStyle(
-          fontSize: countFontSize,
-          color: Theme.of(context).colorScheme.onSurfaceVariant,
-        );
-        return BarChart(
-          duration: const Duration(milliseconds: 80),
-          BarChartData(
-            maxY: maxCount > 0 ? chartMaxY : 1,
-            borderData: FlBorderData(show: false),
-            gridData: FlGridData(show: false),
-            barTouchData: BarTouchData(
-              touchCallback: (FlTouchEvent event, barTouchResponse) {
-                setState(() {
-                  if (!event.isInterestedForInteractions ||
-                      barTouchResponse == null ||
-                      barTouchResponse.spot == null) {
-                    touchedIndex = -1;
-                    return;
-                  }
-                  touchedIndex = barTouchResponse.spot!.touchedBarGroupIndex;
-                });
-              },
-              touchTooltipData: BarTouchTooltipData(
-                getTooltipColor: (_) =>
-                    Theme.of(context).colorScheme.inverseSurface,
-                getTooltipItem: (group, groupIndex, rod, rodIndex) {
-                  final int count = counts[groupIndex];
-                  final double percentage = total == 0
-                      ? 0
-                      : count / total * 100;
-                  return BarTooltipItem(
-                    '${percentage.toStringAsFixed(1)}% ($count人)',
-                    TextStyle(
-                      color: Theme.of(context).colorScheme.onInverseSurface,
-                    ),
-                  );
-                },
-              ),
-            ),
-            barGroups: List<BarChartGroupData>.generate(
-              10,
-              (i) => BarChartGroupData(
-                x: i + 1,
-                barRods: [
-                  BarChartRodData(
-                    toY: counts[i].toDouble(),
-                    color: touchedIndex == i
-                        ? Theme.of(context).colorScheme.primary
-                        : Theme.of(context).disabledColor,
-                    width: barWidth,
-                    borderRadius: const BorderRadius.vertical(
-                      top: Radius.circular(3),
-                    ),
-                    label: BarChartRodLabel(
-                      show: counts[i] > 0,
-                      text: '${counts[i]}',
-                      offset: const Offset(0, 4),
-                      style: axisStyle.copyWith(
-                        fontWeight: FontWeight.w600,
-                        color: Theme.of(context).colorScheme.onSurface,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            titlesData: FlTitlesData(
-              bottomTitles: AxisTitles(
-                sideTitles: SideTitles(
-                  showTitles: true,
-                  // Scale the axis height with both percentage and score labels to avoid excess space.
-                  reservedSize:
-                      (countFontSize * 1.8 + percentFontSize * 1.5 + 8)
-                          .clamp(30.0, 46.0)
-                          .toDouble(),
-                  getTitlesWidget: (value, meta) {
-                    final int score = value.toInt();
-                    final Widget scoreText = Text(
-                      score.toString(),
-                      style: axisStyle,
-                    );
-                    if (score < 1 || score > counts.length) {
-                      return SideTitleWidget(
-                        meta: meta,
-                        space: 10,
-                        child: scoreText,
-                      );
-                    }
-                    final double percentage = total == 0
-                        ? 0
-                        : counts[score - 1] / total * 100;
-                    return SideTitleWidget(
-                      meta: meta,
-                      space: 6,
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            '${percentage.toStringAsFixed(1)}%',
-                            maxLines: 1,
-                            softWrap: false,
-                            overflow: TextOverflow.visible,
-                            style: TextStyle(
-                              fontSize: percentFontSize,
-                              height: 1.1,
-                              color: Theme.of(
-                                context,
-                              ).colorScheme.onSurfaceVariant,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          scoreText,
-                        ],
-                      ),
-                    );
-                  },
-                ),
-              ),
-              topTitles: const AxisTitles(),
-              leftTitles: const AxisTitles(),
-              rightTitles: const AxisTitles(),
-            ),
-          ),
-        );
-      },
-    );
-  }
+  Widget _buildBarChart() => BangumiRatingChart(
+        bangumiItem: widget.bangumiItem,
+        personalRating: widget.personalRating,
+      );
+
+  String get _ratingChartTitle => widget.personalRating == null
+      ? '评分透视'
+      : '评分透视 · 我的评分 ${widget.personalRating} 分';
 
   /// Use Flexible for the wide-screen rating sidebar; a fixed aspect ratio would overflow its width.
   Widget get voteBarChart {
@@ -299,7 +165,9 @@ class _BangumiInfoCardVState extends State<BangumiInfoCardV> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('  评分透视:'),
+          Text(
+            '  $_ratingChartTitle${widget.personalRating == null ? ':' : ''}',
+          ),
           SizedBox(height: 16),
           Expanded(child: _buildBarChart()),
         ],
@@ -318,7 +186,10 @@ class _BangumiInfoCardVState extends State<BangumiInfoCardV> {
       children: [
         Row(
           children: [
-            Text('评分透视', style: Theme.of(context).textTheme.titleMedium),
+            Text(
+              _ratingChartTitle,
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
             const SizedBox(width: 12),
             Expanded(
               child: Text(

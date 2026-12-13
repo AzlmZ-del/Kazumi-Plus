@@ -700,7 +700,7 @@ class LocalBackupService {
     // - WebDav.initialized（服务器卡片那个绿点就靠它）
     // 不重置的话页面要继续显示恢复前的账号、灰点也要等重启才变绿。
     final bangumi = BangumiSyncService();
-    bangumi.reloadAfterRestore();
+    await bangumi.reloadAfterRestore();
     BangumiWebSession().reloadAfterRestore();
     final webDav = WebDav();
     webDav.markDisconnected();

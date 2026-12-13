@@ -508,19 +508,29 @@ class BangumiApi {
     }
   }
 
-  static Future<BangumiItem?> getBangumiInfoByID(int id) async {
+  static Future<BangumiItem?> getBangumiInfoByID(int id,
+      {bool personal = false}) async {
     try {
-      final jsonData = await _requestWithAuthFallback(
-        (anonymous) => _client.get(
-          ApiEndpoints.formatUrl(
-              ApiEndpoints.bangumiAPINextDomain +
-                  ApiEndpoints.bangumiInfoByIDNext,
-              [id]),
-          anonymous: anonymous,
-          // R18 item details require auth, so always attach the stored token on the first attempt.
-          requiresAuth: !anonymous,
-        ),
-      );
+      if (personal &&
+          GStorage.getSetting<String>(SettingsKeys.bangumiAccessToken)
+              .trim()
+              .isEmpty) {
+        throw StateError('Personal review requires an access token');
+      }
+      final url = ApiEndpoints.formatUrl(
+          ApiEndpoints.bangumiAPINextDomain +
+              ApiEndpoints.bangumiInfoByIDNext,
+          [id]);
+      final jsonData = personal
+          ? await _client.get(url, requiresAuth: true)
+          : await _requestWithAuthFallback(
+              (anonymous) => _client.get(
+                url,
+                anonymous: anonymous,
+                // R18 item details require auth on the first attempt.
+                requiresAuth: !anonymous,
+              ),
+            );
       return BangumiItem.fromJson(jsonData);
     } catch (e) {
       KazumiLogger().e('Network: resolve bangumi item failed', error: e);

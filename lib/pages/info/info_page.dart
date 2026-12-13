@@ -10,7 +10,6 @@ import 'package:kazumi/bean/appbar/drag_to_move_bar.dart' as dtb;
 import 'package:kazumi/bean/card/bangumi_info_card.dart';
 import 'package:kazumi/bean/card/network_img_layer.dart';
 import 'package:kazumi/bean/dialog/adaptive_bottom_sheet.dart';
-import 'package:kazumi/bean/dialog/dialog.dart';
 import 'package:kazumi/bean/dialog/dialog_helper.dart';
 import 'package:kazumi/bean/widget/collect_button.dart';
 import 'package:kazumi/bean/widget/embedded_native_control_area.dart';
@@ -44,7 +43,7 @@ class InfoPage extends StatefulWidget {
 }
 
 class _InfoPageState extends State<InfoPage>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, KazumiDialogOwner {
   static const List<String> _infoTabs = <String>[
     '概览',
     '剧集',
@@ -201,6 +200,7 @@ class _InfoPageState extends State<InfoPage>
   }
 
   Future<void> _openReviewEditor() async {
+    if (dialogs.isRunning) return;
     final token =
         GStorage.getSetting(SettingsKeys.bangumiAccessToken).toString().trim();
     if (token.isEmpty) {
@@ -213,21 +213,30 @@ class _InfoPageState extends State<InfoPage>
       KazumiDialog.showToast(message: '请先追番');
       return;
     }
-    final editing =
-        infoController.bangumiItem.interest?.hasReviewContent ?? false;
-    final submitted = await showRatingReviewDialog(
-      context,
-      bangumiItem: infoController.bangumiItem,
-      onSubmit: (review) =>
-          infoController.rateBangumi(review, localType: localType),
-    );
-    if (submitted == true && mounted) {
-      setState(() {});
-      KazumiDialog.showToast(
-        context: context,
-        message: editing ? '吐槽已更新' : '吐槽已发表',
+    await dialogs.run((task) async {
+      final submit = infoController.reviewSubmitter(localType);
+      final draft = await task.loading(
+        action: infoController.loadReview,
+        message: '正在加载最新评价…',
+        barrierDismissible: isDesktop(),
       );
-    }
+      if (!mounted) return;
+      final editing = draft?.hasReviewContent ?? false;
+      final submitted = await task.wait(
+        showRatingReviewDialog(
+          context,
+          bangumiItem: infoController.bangumiItem,
+          interest: draft,
+          onSubmit: submit,
+        ),
+      );
+      if (submitted == true && mounted) {
+        KazumiDialog.showToast(
+          context: context,
+          message: editing ? '吐槽已更新' : '吐槽已发表',
+        );
+      }
+    }, errorMessage: '无法获取最新评价，请稍后重试');
   }
 
   @override
@@ -280,7 +289,7 @@ class _InfoPageState extends State<InfoPage>
   }
 
   Future<void> onCommentsTabSelected() async {
-    final interest = infoController.bangumiItem.interest;
+    final interest = infoController.interest;
     final token =
         GStorage.getSetting(SettingsKeys.bangumiAccessToken).toString().trim();
     if (interest != null && token.isNotEmpty) {
@@ -452,6 +461,8 @@ class _InfoPageState extends State<InfoPage>
                                 padding: const EdgeInsets.fromLTRB(
                                     16, kToolbarHeight, 16, 0),
                                 child: BangumiInfoCardV(
+                                  personalRating:
+                                      infoController.interest?.personalRating,
                                   bangumiItem: infoController.bangumiItem,
                                   isLoading: showBangumiInfoSkeleton,
                                   showRating: showRating,
@@ -481,6 +492,7 @@ class _InfoPageState extends State<InfoPage>
           return InfoTabView(
             tabController: infoTabController,
             bangumiItem: infoController.bangumiItem,
+            interest: infoController.interest,
             commentsQueryTimeout: commentsQueryTimeout,
             commentsHasLoaded: commentsHasLoaded,
             charactersQueryTimeout: charactersQueryTimeout,

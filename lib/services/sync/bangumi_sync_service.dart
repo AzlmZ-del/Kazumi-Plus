@@ -2,7 +2,10 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
+import 'package:kazumi/modules/bangumi/bangumi_interest.dart';
 import 'package:kazumi/modules/collect/collect_sync_merger.dart';
+import 'package:kazumi/services/storage/bangumi_interest_store.dart';
+import 'package:kazumi/utils/async_rate_limiter.dart';
 import 'package:kazumi/modules/collect/collect_type.dart';
 import 'package:kazumi/modules/collect/collect_type_mapper.dart';
 import 'package:kazumi/services/storage/storage.dart';
@@ -154,10 +157,11 @@ class BangumiSyncService extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Discards cached validation so the UI uses the restored credentials.
-  ///
-  /// Leaves restored storage untouched; the caller decides whether to [ping].
-  void reloadAfterRestore() => resetForTesting();
+  Future<void> reloadAfterRestore() async {
+    final cleared = BangumiInterestStore.instance.clear();
+    resetForTesting();
+    await cleared;
+  }
 
   Future<void> ping() => _operations.run(_connectConfiguredToken);
 
@@ -167,6 +171,7 @@ class BangumiSyncService extends ChangeNotifier {
         await _connectForSync(_configuredToken);
       }
       await GStorage.putSetting(SettingsKeys.bangumiSyncEnable, enabled);
+      if (!enabled) await BangumiInterestStore.instance.clear();
       notifyListeners();
     });
   }
@@ -206,6 +211,7 @@ class BangumiSyncService extends ChangeNotifier {
       if (uid <= 0) throw StateError('无法确认网页账号，请检查网页登录状态');
       final bound = _verifiedUidFor(token);
       if (bound != null && uid != bound) throw StateError('网页账号与 Token 账号不一致');
+      await BangumiInterestStore.instance.setAccount('$uid');
       _checkedCookie = cookie;
       _checkedForToken = token;
       _lastError = null;
@@ -302,6 +308,7 @@ class BangumiSyncService extends ChangeNotifier {
       if (token != _configuredToken) {
         throw StateError('Bangumi Token 已更改，请重试');
       }
+      await BangumiInterestStore.instance.setAccount('${account.uid}');
       await _rememberTokenAccount(token, account.uid);
       _verifiedToken = token;
       _username = account.name;
@@ -328,7 +335,9 @@ class BangumiSyncService extends ChangeNotifier {
       notifyListeners();
       try {
         final account = await _validateToken(token);
-        await GStorage.putSetting(SettingsKeys.bangumiAccessToken, token);
+        await BangumiInterestStore.instance.setAccount('${account.uid}',
+            commit: () =>
+                GStorage.putSetting(SettingsKeys.bangumiAccessToken, token));
         await _rememberTokenAccount(token, account.uid);
         _checkedCookie = null;
         _verifiedToken = token;
@@ -503,6 +512,14 @@ class BangumiSyncService extends ChangeNotifier {
         GStorage.getSetting(SettingsKeys.bangumiSyncPriority),
       );
 
+      final interests = BangumiInterestStore.instance;
+      final write = interests.begin();
+      final session = interests.session;
+      final cachedIds = GStorage.collectibles.values
+          .where((entry) => entry.bangumiItem.type == 2 &&
+              interests.get(entry.bangumiItem.id) != null)
+          .map((entry) => entry.bangumiItem.id)
+          .toSet();
       final remoteCollection = uid == null
           ? await BangumiApi.getBangumiCollectibles(
               username: username,
@@ -537,11 +554,6 @@ class BangumiSyncService extends ChangeNotifier {
         webCalendarDays: uid != null,
       );
       final totalOperations = mergePlan.totalOperations;
-
-      if (totalOperations == 0) {
-        report('未发现状态差异，无需同步', 1, 1);
-        return;
-      }
 
       for (final upload in [
         ...mergePlan.localOnlyUploads,
@@ -581,7 +593,26 @@ class BangumiSyncService extends ChangeNotifier {
         report('已更新本机状态', ++confirmed, totalOperations);
       }
       checkAccount();
-      report('同步完成', totalOperations, totalOperations);
+      if (uid == null) {
+        final updates = <int, BangumiInterest?>{
+          for (final remote in remoteCollection)
+            remote.bangumiId: remote.interest,
+        };
+        final missing = cachedIds.difference(updates.keys.toSet()).toList();
+        final limiter = AsyncRateLimiter(const Duration(milliseconds: 200));
+        for (var i = 0; i < missing.length; i++) {
+          checkAccount();
+          if (!session.isActive) break;
+          report('正在核对个人评价', i, missing.length);
+          await limiter.acquire();
+          final item = await BangumiApi.getBangumiInfoByID(missing[i],
+              personal: true);
+          if (item != null) updates[missing[i]] = item.interest;
+        }
+        checkAccount();
+        await write.commit(updates);
+      }
+      report(uid == null ? '状态与个人评价同步完成' : '同步完成', 1, 1);
     } catch (e) {
       if (uid == null && e is NetworkException) {
         _recordTokenFailure(token, e);

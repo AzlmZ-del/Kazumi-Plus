@@ -1,4 +1,5 @@
 import 'package:kazumi/modules/bangumi/bangumi_item.dart';
+import 'package:kazumi/modules/bangumi/bangumi_interest.dart';
 
 import 'bangumi_collection_type.dart';
 
@@ -28,6 +29,8 @@ class BangumiCollection {
   /// 标签列表，每个标签包含 name 和 count 字段
   List<Map<String, dynamic>> tags;
 
+  final BangumiInterest? interest;
+
   BangumiCollection(
       this.bangumiId,
       this.date,
@@ -39,7 +42,8 @@ class BangumiCollection {
       this.score,
       this.rank,
       this.images,
-      this.tags);
+      this.tags,
+      {this.interest});
 
   BangumiItem toBangumiItem() {
     return BangumiItem.fromJson({
@@ -104,6 +108,16 @@ class BangumiCollection {
       subject['rank'] as int? ?? 0,
       subjectImages,
       subjectTags,
+      interest: BangumiInterest.fromJson({
+        'id': bangumiId,
+        'rate': json['rate'],
+        'type': json['type'],
+        'comment': json['comment'],
+        'tags': json['tags'],
+        'epStatus': json['ep_status'],
+        'volStatus': json['vol_status'],
+        'updatedAt': updatedAt.millisecondsSinceEpoch ~/ 1000,
+      }),
     );
   }
 }

@@ -10,6 +10,7 @@ import 'package:kazumi/bean/card/staff_card.dart';
 import 'package:kazumi/bean/card/network_img_layer.dart';
 import 'package:skeletonizer/skeletonizer.dart';
 import 'package:kazumi/modules/bangumi/bangumi_item.dart';
+import 'package:kazumi/modules/bangumi/bangumi_interest.dart';
 import 'package:kazumi/modules/bangumi/bangumi_relation.dart';
 import 'package:kazumi/modules/bangumi/episode_item.dart';
 import 'package:kazumi/modules/comments/comment_item.dart';
@@ -42,6 +43,7 @@ class InfoTabView extends StatefulWidget {
     required this.loadStaff,
     required this.loadRelations,
     required this.bangumiItem,
+    this.interest,
     required this.commentsList,
     required this.commentsIsLoading,
     required this.onWriteReview,
@@ -74,6 +76,7 @@ class InfoTabView extends StatefulWidget {
   final Future<void> Function() loadStaff;
   final Future<void> Function() loadRelations;
   final BangumiItem bangumiItem;
+  final BangumiInterest? interest;
   final List<CommentItem> commentsList;
   final List<CharacterItem> characterList;
   final List<StaffFullItem> staffList;
@@ -522,7 +525,7 @@ class _InfoTabViewState extends State<InfoTabView> {
           onRetry: widget.loadEpisodes,
         ),
         InfoCommentsView(
-          interest: widget.bangumiItem.interest,
+          interest: widget.interest,
           comments: widget.commentsList,
           isLoading: widget.commentsIsLoading,
           hasLoaded: widget.commentsHasLoaded,

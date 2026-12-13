@@ -136,16 +136,23 @@ class _CollectPageState extends State<CollectPage> with KazumiDialogOwner {
         top: false,
         bottom: false,
         child: Observer(
-          builder: (context) => CollectLibraryView(
-            entries: collectController.collectibles.toList(),
-            showRating: GStorage.getSetting(SettingsKeys.showRating),
-            layout: _layout,
-            onLayoutChanged: _changeLayout,
-            canEdit: (item) =>
-                !_syncDialogOpen && !_pendingIds.contains(item.id),
-            onOpen: (item) => context.pushNamed('/info/', arguments: item),
-            onChangeType: (item, type) => unawaited(_changeType(item, type)),
-          ),
+          builder: (context) {
+            final showRating = GStorage.getSetting(SettingsKeys.showRating);
+            final ratings = showRating
+                ? collectController.ratingLabels
+                : const <int, String?>{};
+            return CollectLibraryView(
+              entries: collectController.collectibles.toList(),
+              ratingLabelOf: (item) => ratings[item.id],
+              showRating: showRating,
+              layout: _layout,
+              onLayoutChanged: _changeLayout,
+              canEdit: (item) =>
+                  !_syncDialogOpen && !_pendingIds.contains(item.id),
+              onOpen: (item) => context.pushNamed('/info/', arguments: item),
+              onChangeType: (item, type) => unawaited(_changeType(item, type)),
+            );
+          },
         ),
       ),
     );

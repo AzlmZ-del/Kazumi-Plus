@@ -12,12 +12,16 @@ import 'package:kazumi/modules/bangumi/bangumi_item.dart';
 import 'package:kazumi/modules/collect/collect_module.dart';
 import 'package:kazumi/modules/collect/collect_type.dart';
 import 'package:kazumi/pages/collect/collect_controller.dart';
+import 'package:kazumi/pages/info/info_controller.dart';
 import 'package:kazumi/repositories/collect_crud_repository.dart';
 import 'package:kazumi/request/clients/bangumi_client.dart';
 import 'package:kazumi/request/core/dio_factory.dart';
 import 'package:kazumi/request/core/ech_adapter.dart';
 import 'package:kazumi/request/core/network_exception.dart';
 import 'package:kazumi/services/storage/storage.dart';
+import 'package:kazumi/services/storage/bangumi_interest_store.dart';
+import 'package:kazumi/modules/bangumi/bangumi_interest.dart';
+import 'package:kazumi/request/apis/bangumi_api.dart';
 import 'package:kazumi/services/sync/bangumi_sync_service.dart';
 import 'package:kazumi/services/sync/bangumi_web_session.dart';
 import 'package:logger/logger.dart';
@@ -46,6 +50,7 @@ void main() {
     await GStorage.putSetting(SettingsKeys.bangumiSyncEnable, true);
     await GStorage.putSetting(SettingsKeys.enableBangumiProxy, false);
     await GStorage.collectibles.clear();
+    await BangumiInterestStore.instance.clear();
     DioFactory.reset();
     adapter = _BangumiAdapter();
     DioFactory.bangumiDio.httpClientAdapter.close();
@@ -64,6 +69,93 @@ void main() {
       startsWith('kazumi_bangumi_test_'),
     );
     await directory.delete(recursive: true);
+  });
+
+  test('unchanged collection states still refresh personal ratings', () async {
+    await GStorage.putCollectible(CollectedBangumi(
+      _subject(), DateTime.utc(2026, 1, 1), CollectType.watched.value,
+    ));
+    adapter.respond = (request) async {
+      if (request.uri.path == '/v0/me') return _user();
+      return _json({
+        'data': [{
+          'subject_id': 456,
+          'type': 2,
+          'rate': 9,
+          'comment': 'Updated review',
+          'updated_at': '2026-01-01T00:00:00Z',
+          'subject': {'id': 456, 'score': 8.2},
+        }],
+        'total': 1,
+        'limit': 50,
+      });
+    };
+    await bangumi.syncCollectibles();
+    expect(BangumiInterestStore.instance.get(456)?.personalRating, 9);
+    expect(BangumiInterestStore.instance.get(456)?.comment, 'Updated review');
+    expect(adapter.requests.every((request) => request.method == 'GET'), isTrue);
+  });
+
+  for (final status in [200, 401]) {
+  test('missing collection review uses authenticated detail status $status', () async {
+    await bangumi.ping();
+    final store = BangumiInterestStore.instance;
+    await store.begin(456).commit({456: BangumiInterest.mergeLocalSubmission(
+      rate: 8, comment: 'Old review', tags: [],
+    )});
+    await GStorage.putCollectible(CollectedBangumi(
+      _subject(), DateTime.utc(2026, 1, 1), CollectType.watched.value,
+    ));
+    adapter.respond = (request) async {
+      if (request.uri.path == '/p1/subjects/456') {
+        return _json({'id': 456, 'name': 'Test subject', 'images': <String, String>{}, 'rating': {}}, status: status);
+      }
+      return _json({'data': [], 'total': 0, 'limit': 50});
+    };
+    await bangumi.syncCollectibles();
+    expect(store.get(456)?.rate, status == 200 ? isNull : 8);
+    final detail = adapter.requests.last;
+    expect(detail.uri.path, '/p1/subjects/456');
+    expect(detail.uri.host, 'next.bgm.tv');
+    expect(detail.headers['Authorization'], 'Bearer saved-token');
+  });
+  }
+
+  for (final token in ['', 'expired-token']) {
+    test('public detail still refreshes when personal access fails: $token', () async {
+      final store = BangumiInterestStore.instance;
+      await store.begin(456).commit({456: BangumiInterest.mergeLocalSubmission(
+        rate: 8, comment: 'Cached review', tags: [],
+      )});
+      await GStorage.putSetting(SettingsKeys.bangumiAccessToken, token);
+      adapter.respond = (request) async {
+        if (request.headers['Authorization'] != null) {
+          return _json({}, status: 401);
+        }
+        return _json({
+          'id': 456, 'name': 'Test subject', 'summary': 'Fresh public details',
+          'images': <String, String>{}, 'rating': {'score': 8.2},
+        });
+      };
+      final controller = InfoController(CollectController(CollectCrudRepository()))
+        ..bangumiItem = _subject();
+      await controller.refreshBangumiInfoByID(456);
+      expect(controller.bangumiItem.summary, 'Fresh public details');
+      expect(store.get(456)?.rate, 8);
+    });
+  }
+
+  test('personal detail auth rejection does not retry anonymously', () async {
+    adapter.respond = (_) async => _json({}, status: 401);
+    expect(await BangumiApi.getBangumiInfoByID(456, personal: true), isNull);
+    expect(adapter.requests, hasLength(1));
+    expect(adapter.requests.single.headers['Authorization'], 'Bearer saved-token');
+  });
+
+  test('personal detail without a token makes no anonymous request', () async {
+    await GStorage.putSetting(SettingsKeys.bangumiAccessToken, '');
+    expect(await BangumiApi.getBangumiInfoByID(456, personal: true), isNull);
+    expect(adapter.requests, isEmpty);
   });
 
   test(
