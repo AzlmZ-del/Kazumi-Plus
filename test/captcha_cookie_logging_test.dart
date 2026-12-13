@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:desktop_webview_window/desktop_webview_window.dart';
+import 'package:webkit_webview/webkit_webview.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kazumi/services/network/source_proxy_lease.dart';
 import 'package:kazumi/services/plugin/captcha_verification_service.dart';
@@ -53,11 +53,11 @@ class _Captcha extends CaptchaWebviewController<Object> {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-class _Webview implements Webview {
+class _Webview implements WebkitWebview {
   _Webview(this.cookies);
-  final List<WebviewCookie> cookies;
+  final List<WebkitCookie> cookies;
   @override
-  Future<List<WebviewCookie>> getAllCookies() async => cookies;
+  Future<List<WebkitCookie>> getAllCookies() async => cookies;
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
@@ -135,13 +135,13 @@ void main() {
         view.webviewController = _Webview(
           populated
               ? [
-                  WebviewCookie.fromJson({
+                  WebkitCookie.fromJson({
                     'name': 'session',
                     'value': 'r10-session-sentinel',
                     'domain': 'captcha.example',
                     'path': '/',
                   }),
-                  WebviewCookie.fromJson({
+                  WebkitCookie.fromJson({
                     'name': 'cf_clearance',
                     'value': 'r10-clearance-sentinel',
                     'domain': 'captcha.example',

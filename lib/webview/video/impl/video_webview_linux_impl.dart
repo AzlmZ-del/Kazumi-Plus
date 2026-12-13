@@ -3,10 +3,10 @@ import 'dart:convert';
 import 'package:kazumi/webview/video/video_webview_controller.dart';
 import 'package:kazumi/services/network/proxy_utils.dart';
 import 'package:kazumi/services/logging/logger.dart';
-import 'package:desktop_webview_window/desktop_webview_window.dart';
 import 'package:kazumi/utils/media.dart';
+import 'package:webkit_webview/webkit_webview.dart';
 
-class VideoWebviewLinuxImpl extends VideoWebviewController<Webview> {
+class VideoWebviewLinuxImpl extends VideoWebviewController<WebkitWebview> {
   bool bridgeInited = false;
 
   @override
@@ -14,31 +14,26 @@ class VideoWebviewLinuxImpl extends VideoWebviewController<Webview> {
     String userAgent = '',
     SourceNetworkRoute route = const SourceNetworkRoute.system(),
   }) async {
-    // desktop_webview_window only exposes setApplicationNameForUserAgent
-    // (appending to the default UA) and cannot replace it. Overriding
-    // navigator.userAgent via userScript only fools page JS; HTTP request
-    // headers stay WebKit defaults, which WAFs that check headers reject and
-    // which creates a false "aligned" impression. Linux therefore keeps the
-    // default UA.
+    // Keep WebKit's native UA consistent across HTTP requests and page scripts.
     final proxyConfig = _getProxyConfiguration(route.proxyUrl);
-    webviewController ??= await WebviewWindow.create(
-      configuration: CreateConfiguration(
+    webviewController ??= await WebkitWindow.create(
+      configuration: WebkitConfiguration(
         headless: true,
         proxy: proxyConfig,
         userScripts: const [
-          UserScript(
+          WebkitUserScript(
             source: blobScript,
-            injectionTime: UserScriptInjectionTime.documentStart,
+            injectionTime: WebkitUserScriptInjectionTime.documentStart,
             forAllFrames: true,
           ),
-          UserScript(
+          WebkitUserScript(
             source: iframeScript,
-            injectionTime: UserScriptInjectionTime.documentEnd,
+            injectionTime: WebkitUserScriptInjectionTime.documentEnd,
             forAllFrames: true,
           ),
-          UserScript(
+          WebkitUserScript(
             source: videoScript,
-            injectionTime: UserScriptInjectionTime.documentEnd,
+            injectionTime: WebkitUserScriptInjectionTime.documentEnd,
             forAllFrames: true,
           ),
         ],
@@ -48,7 +43,7 @@ class VideoWebviewLinuxImpl extends VideoWebviewController<Webview> {
     initEventController.add(true);
   }
 
-  ProxyConfiguration? _getProxyConfiguration(String? proxyUrl) {
+  WebkitProxy? _getProxyConfiguration(String? proxyUrl) {
     if (proxyUrl == null) {
       return null;
     }
@@ -59,7 +54,7 @@ class VideoWebviewLinuxImpl extends VideoWebviewController<Webview> {
 
     final (host, port) = parsed;
     KazumiLogger().i('WebView: 代理设置成功 $host:$port');
-    return ProxyConfiguration(host: host, port: port);
+    return WebkitProxy(host: host, port: port);
   }
 
   Future<void> initBridge(bool useLegacyParser) async {

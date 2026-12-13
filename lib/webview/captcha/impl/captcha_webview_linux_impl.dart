@@ -2,12 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
-import 'package:desktop_webview_window/desktop_webview_window.dart';
+import 'package:webkit_webview/webkit_webview.dart';
 import 'package:kazumi/services/logging/logger.dart';
 import 'package:kazumi/services/network/proxy_utils.dart';
 import 'package:kazumi/webview/captcha/captcha_webview_controller.dart';
 
-class CaptchaWebviewLinuxImpl extends CaptchaWebviewController<Webview> {
+class CaptchaWebviewLinuxImpl extends CaptchaWebviewController<WebkitWebview> {
   VoidCallback? _navigationListener;
   String _currentCaptchaImageXpath = '';
   String _buttonXpath = '';
@@ -18,28 +18,24 @@ class CaptchaWebviewLinuxImpl extends CaptchaWebviewController<Webview> {
     String userAgent = '',
     SourceNetworkRoute route = const SourceNetworkRoute.system(),
   }) async {
-    // desktop_webview_window only exposes setApplicationNameForUserAgent, which
-    // appends to the default UA; it cannot replace the UA or inject request headers.
-    // Overriding navigator.userAgent with a userScript only affects page JS; HTTP
-    // headers retain the WebKit default, so header-based WAFs such as Cloudflare
-    // still reject the mismatch. Linux keeps the browser UA; other platforms align it.
+    // Keep WebKit's native UA consistent across HTTP requests and page scripts.
     final proxyConfig = _getProxyConfiguration(route.proxyUrl);
-    webviewController ??= await WebviewWindow.create(
-      configuration: CreateConfiguration(headless: true, proxy: proxyConfig),
+    webviewController ??= await WebkitWindow.create(
+      configuration: WebkitConfiguration(headless: true, proxy: proxyConfig),
     );
     _initMessageBridge();
     _initNavigationListener();
     initEventController.add(true);
   }
 
-  ProxyConfiguration? _getProxyConfiguration(String? proxyUrl) {
+  WebkitProxy? _getProxyConfiguration(String? proxyUrl) {
     if (proxyUrl == null) return null;
     final parsed = ProxyUtils.parseProxyUrl(proxyUrl);
     if (parsed == null) return null;
 
     final (host, port) = parsed;
     KazumiLogger().i('[Captcha WebView] 代理设置成功 $host:$port');
-    return ProxyConfiguration(host: host, port: port);
+    return WebkitProxy(host: host, port: port);
   }
 
   void _initMessageBridge() {

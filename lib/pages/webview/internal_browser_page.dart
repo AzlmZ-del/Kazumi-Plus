@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:desktop_webview_window/desktop_webview_window.dart';
+import 'package:webkit_webview/webkit_webview.dart';
 import 'package:flutter_inappwebview_platform_interface/flutter_inappwebview_platform_interface.dart';
 import 'package:kazumi/bean/appbar/sys_app_bar.dart';
 import 'package:kazumi/bean/dialog/dialog.dart';
@@ -34,11 +34,7 @@ class InternalBrowserArgs {
   final bool directConnection;
 }
 
-/// 内置浏览器页面：在应用内直接浏览网页（如 bangumi.tv 条目页）。
-///
-/// Windows 使用 webview_windows 的可见 WebView，Android/iOS/macOS 使用
-/// flutter_inappwebview 的可见 WebView。Linux 的 desktop_webview_window
-/// 不提供可嵌入的 widget，退回到打开独立原生窗口。
+/// Linux uses a standalone WebKit window without the optional Wayland embedder.
 class InternalBrowserPage extends StatefulWidget {
   const InternalBrowserPage({
     super.key,
@@ -124,8 +120,8 @@ class _InternalBrowserPageState extends State<InternalBrowserPage> {
         directConnection: widget.directConnection,
       );
       final route = SourceWebviewNetwork.adaptRoute(requested);
-      final controller = await WebviewWindow.create(
-        configuration: CreateConfiguration(proxy: _proxyOf(route)),
+      final controller = await WebkitWindow.create(
+        configuration: WebkitConfiguration(proxy: _proxyOf(route)),
       );
       controller.launch(widget.url);
     } catch (error) {
@@ -137,13 +133,12 @@ class _InternalBrowserPageState extends State<InternalBrowserPage> {
     }
   }
 
-  /// Linux 的 WebView 只接受 http 代理地址，没有强制 DIRECT 的通道。
-  ProxyConfiguration? _proxyOf(SourceNetworkRoute route) {
+  WebkitProxy? _proxyOf(SourceNetworkRoute route) {
     final url = route.proxyUrl;
     if (url == null) return null;
     final parsed = ProxyUtils.parseProxyUrl(url);
     if (parsed == null) return null;
-    return ProxyConfiguration(host: parsed.$1, port: parsed.$2);
+    return WebkitProxy(host: parsed.$1, port: parsed.$2);
   }
 
   @override
