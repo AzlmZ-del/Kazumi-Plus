@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:kazumi/bean/dialog/dialog_helper.dart';
 import 'package:kazumi/modules/bangumi/bangumi_interest.dart';
 import 'package:kazumi/modules/bangumi/bangumi_item.dart';
@@ -9,6 +11,7 @@ import 'package:kazumi/modules/search/plugin_search_module.dart';
 import 'package:kazumi/request/apis/bangumi_api.dart';
 import 'package:mobx/mobx.dart';
 import 'package:kazumi/utils/async_session.dart';
+import 'package:kazumi/services/network/bangumi_acceleration.dart';
 import 'package:kazumi/services/storage/bangumi_interest_store.dart';
 import 'package:kazumi/services/logging/logger.dart';
 import 'package:kazumi/modules/comments/comment_item.dart';
@@ -164,15 +167,34 @@ abstract class _InfoController with Store {
     return value.interest;
   }
 
+  Future<BangumiItem?> _refreshReview(int id, BangumiAcceleration route) async {
+    final write = BangumiInterestStore.instance.begin(id);
+    final value = await BangumiApi.getBangumiInfoByID(
+      id,
+      personal: true,
+      acceleration: route,
+    );
+    if (value != null) await write.commit({id: value.interest});
+    return value;
+  }
+
   Future<void> _updateBangumiInfoByID(int id, {required String type}) async {
-    final interests = BangumiInterestStore.instance;
-    final write = interests.begin(id);
-    final personal = interests.enabled;
-    final personalValue = personal
-        ? await BangumiApi.getBangumiInfoByID(id, personal: true)
-        : null;
+    final route = BangumiAcceleration.current;
+    final personal = reviewsEnabled && route != BangumiAcceleration.mirror;
+    if (reviewsEnabled && route == BangumiAcceleration.mirror) {
+      // A slow account request must not delay the mirror's public details.
+      unawaited(_refreshReview(id, route).catchError((Object error) {
+        KazumiLogger().w('InfoController: review refresh failed', error: error);
+        return null;
+      }));
+    }
+    final personalValue = personal ? await _refreshReview(id, route) : null;
     final value = personalValue ??
-        await BangumiApi.getBangumiInfoByID(id, personal: false);
+        await BangumiApi.getBangumiInfoByID(
+          id,
+          acceleration: route,
+          anonymous: personal,
+        );
     if (value == null) return;
     if (type == "init") {
       bangumiItem = value;
@@ -187,7 +209,6 @@ abstract class _InfoController with Store {
       bangumiItem.votes = value.votes;
       bangumiItem.votesCount = value.votesCount;
     }
-    if (personalValue != null) await write.commit({id: personalValue.interest});
     await collectController.updateLocalCollect(bangumiItem);
   }
 

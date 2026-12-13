@@ -393,12 +393,18 @@ void main() {
             );
           }
         }
-        for (final request in adapter.requests) {
+        expect(adapter.requests, hasLength(BangumiAcceleration.values.length));
+        for (final (index, request) in adapter.requests.indexed) {
           expect(
             request.uri.host,
             Uri.parse(ApiEndpoints.bangumiAPIDomain).host,
           );
-          expect(request.extra[echExtra.keys.single], isTrue);
+          expect(
+            request.extra[echExtra.keys.single],
+            BangumiAcceleration.values[index] == BangumiAcceleration.direct
+                ? isNull
+                : isTrue,
+          );
           expect(request.headers['Authorization'], 'Bearer test-token');
         }
       },
@@ -460,6 +466,27 @@ void main() {
     },
   );
 
+  for (final mode in ['direct', 'ech']) {
+    test('$mode detail retry ignores a mid-request settings change', () async {
+      await GStorage.putSetting(SettingsKeys.bangumiAcceleration, mode);
+      adapter.respond = (_, index) async {
+        if (index == 0) {
+          await GStorage.putSetting(SettingsKeys.bangumiAcceleration, 'mirror');
+          return _json({}, status: 401);
+        }
+        return _json(_subject(456));
+      };
+      expect((await BangumiApi.getBangumiInfoByID(456))?.id, 456);
+      expect(adapter.requests, hasLength(2));
+      expect(adapter.requests.first.headers['Authorization'], 'Bearer test-token');
+      expect(adapter.requests.last.headers['Authorization'], isNull);
+      for (final request in adapter.requests) {
+        expect(request.uri.host, 'next.bgm.tv');
+        expect(request.extra[echExtra.keys.single], mode == 'ech' ? isTrue : isNull);
+      }
+    });
+  }
+
   test(
     'episode anonymous retry keeps the explicit source after settings change',
     () async {
@@ -484,7 +511,7 @@ void main() {
       for (final request in adapter.requests) {
         expect(request.uri.host, Uri.parse(ApiEndpoints.bangumiAPIDomain).host);
       }
-      expect(adapter.requests.first.extra[echExtra.keys.single], isTrue);
+      expect(adapter.requests.first.extra[echExtra.keys.single], isNull);
       expect(adapter.requests.last.extra[echExtra.keys.single], isNull);
     },
   );

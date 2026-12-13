@@ -16,16 +16,12 @@ class BangumiClient {
 
   static final BangumiClient instance = BangumiClient._();
 
-  /// Forces a request onto the official host over ECH, bypassing mirror routing.
-  /// Mirrors forward without credentials, so R18-scoped data (comments among
-  /// them) answers with an upstream error there while the official API serves
-  /// it to authorized callers.
-  static const forceOfficialEchKey = 'bangumiForceOfficialEch';
-
   Future<dynamic> get(
     String url, {
     Map<String, dynamic>? queryParameters,
     bool requiresAuth = false,
+    bool optionalAuth = false,
+    bool retryAnonymouslyOnUnauthorized = false,
     bool anonymous = false,
     String? accessToken,
     CancelToken? cancelToken,
@@ -36,6 +32,8 @@ class BangumiClient {
     url,
     queryParameters: queryParameters,
     requiresAuth: requiresAuth,
+    optionalAuth: optionalAuth,
+    retryAnonymouslyOnUnauthorized: retryAnonymouslyOnUnauthorized,
     anonymous: anonymous,
     accessToken: accessToken,
     cancelToken: cancelToken,
@@ -43,7 +41,6 @@ class BangumiClient {
     acceleration: acceleration,
   );
 
-  /// Optional auth is limited to official HTTPS routes; a 401 retry stays on the original route.
   Future<dynamic> post(
     String url, {
     Object? data,
@@ -86,14 +83,18 @@ class BangumiClient {
     BangumiAcceleration? acceleration,
   }) async {
     final uri = Uri.parse(url);
-    final forceOfficialEch = extra?[forceOfficialEchKey] == true;
-    final route = forceOfficialEch
-        ? BangumiAcceleration.ech
-        : _route(uri, requiresAuth, acceleration);
+    final route = _route(uri, requiresAuth, acceleration);
+    final canAuthenticate =
+        (requiresAuth || optionalAuth) &&
+        !anonymous &&
+        route != BangumiAcceleration.mirror &&
+        uri.scheme == 'https' &&
+        uri.port == 443 &&
+        uri.userInfo.isEmpty &&
+        ApiEndpoints.bangumiPublicApiHosts.contains(uri.host);
     // Caller metadata must not override the resolved transport.
     final requestExtra = <String, dynamic>{...?extra}
-      ..removeWhere((key, _) => echExtra.containsKey(key))
-      ..remove(forceOfficialEchKey);
+      ..removeWhere((key, _) => echExtra.containsKey(key));
     if (route == BangumiAcceleration.ech) requestExtra.addAll(echExtra);
     try {
       final dio = DioFactory.bangumiDio;
@@ -104,13 +105,7 @@ class BangumiClient {
           : url;
       final headers = _headers(
         route: route,
-        requiresAuth:
-            (requiresAuth || optionalAuth) &&
-            route != BangumiAcceleration.mirror &&
-            uri.scheme == 'https' &&
-            uri.port == 443 &&
-            ApiEndpoints.bangumiPublicApiHosts.contains(uri.host),
-        anonymous: anonymous,
+        canAuthenticate: canAuthenticate,
         accessToken: accessToken,
         method: method,
         path: uri.path,
@@ -124,6 +119,7 @@ class BangumiClient {
             options: Options(
               method: method,
               headers: requestHeaders,
+              followRedirects: !requestHeaders.containsKey('Authorization'),
               extra: requestExtra,
             ),
             cancelToken: cancelToken,
@@ -144,7 +140,6 @@ class BangumiClient {
     }
   }
 
-  /// User-scoped requests always reach the official API over ECH.
   BangumiAcceleration _route(
     Uri uri,
     bool requiresAuth,
@@ -153,22 +148,23 @@ class BangumiClient {
     if (!ApiEndpoints.bangumiPublicApiHosts.contains(uri.host)) {
       return BangumiAcceleration.direct;
     }
-    return requiresAuth
-        ? BangumiAcceleration.ech
-        : acceleration ?? BangumiAcceleration.current;
+    final selected = acceleration ?? BangumiAcceleration.current;
+    if (requiresAuth && selected == BangumiAcceleration.mirror) {
+      return BangumiAcceleration.ech;
+    }
+    return selected;
   }
 
   Map<String, dynamic> _headers({
     required BangumiAcceleration route,
-    required bool requiresAuth,
-    bool anonymous = false,
+    required bool canAuthenticate,
     String? accessToken,
     required String method,
     required String path,
     Object? data,
   }) {
     final headers = <String, dynamic>{...bangumiHTTPHeader};
-    if (requiresAuth && !anonymous) {
+    if (canAuthenticate) {
       final token =
           (accessToken ??
                   GStorage.getSetting<String>(SettingsKeys.bangumiAccessToken))

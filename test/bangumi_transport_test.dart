@@ -88,12 +88,15 @@ void main() {
               if (method == 'POST') expect(request.data, {'test': 'body'});
               expect(
                 request.extra[echExtra.keys.single],
-                authenticated || mode == 'ech' ? true : isNull,
+                mode == 'ech' || (authenticated && mode == 'mirror')
+                    ? isTrue
+                    : isNull,
               );
               expect(
                 request.headers['Authorization'],
                 authenticated ? 'Bearer test-token' : isNull,
               );
+              expect(request.followRedirects, !authenticated);
               expect(request.headers['X-Signature'], isNull);
               expect(
                 GStorage.getSetting(SettingsKeys.bangumiAcceleration),
@@ -105,6 +108,7 @@ void main() {
       }
     }
 
+    final expectedEch = mode == 'direct' ? isNull : isTrue;
     test(
       '$mode caller metadata cannot redirect authenticated requests',
       () async {
@@ -120,13 +124,13 @@ void main() {
         final request = adapter.requests.single;
         expect(request.uri.host, 'api.bgm.tv');
         expect(request.extra['caller'], 'test');
-        expect(request.extra[echExtra.keys.single], isTrue);
+        expect(request.extra[echExtra.keys.single], expectedEch);
       },
     );
 
     for (final status in [401, 403, 502]) {
       test(
-        '$mode HTTP $status keeps authenticated requests on official ECH',
+        '$mode HTTP $status keeps the selected official transport',
         () async {
           await GStorage.putSetting(SettingsKeys.bangumiAcceleration, mode);
           adapter.status = status;
@@ -142,13 +146,13 @@ void main() {
           );
           final request = adapter.requests.single;
           expect(request.uri.host, 'next.bgm.tv');
-          expect(request.extra[echExtra.keys.single], isTrue);
+          expect(request.extra[echExtra.keys.single], expectedEch);
           expect(GStorage.getSetting(SettingsKeys.bangumiAcceleration), mode);
         },
       );
     }
 
-    test('$mode connection failure never switches from official ECH', () async {
+    test('$mode connection failure keeps the selected transport', () async {
       await GStorage.putSetting(SettingsKeys.bangumiAcceleration, mode);
       adapter.connectionFailure = true;
       await expectLater(
@@ -157,7 +161,7 @@ void main() {
       );
       final request = adapter.requests.single;
       expect(request.uri.host, 'api.bgm.tv');
-      expect(request.extra[echExtra.keys.single], isTrue);
+      expect(request.extra[echExtra.keys.single], expectedEch);
     });
 
     for (final url in [
@@ -178,6 +182,18 @@ void main() {
       });
     }
   }
+
+  test('anonymous optional auth keeps direct routing without a token', () async {
+    await client.post(
+      'https://api.bgm.tv/v0/search/subjects',
+      optionalAuth: true,
+      anonymous: true,
+      accessToken: 'pinned-token',
+    );
+    final request = adapter.requests.single;
+    expect(request.headers['Authorization'], isNull);
+    expect(request.extra[echExtra.keys.single], isNull);
+  });
 
   test(
     'a later request uses the new selection without changing prior requests',

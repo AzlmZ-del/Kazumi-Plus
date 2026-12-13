@@ -490,26 +490,12 @@ class BangumiApi {
     }
   }
 
-  // Mirror authentication uses an app signature, so retrying without a user token cannot help.
-  static Future<dynamic> _requestWithAuthFallback(
-    Future<dynamic> Function(bool anonymous) request, {
+  static Future<BangumiItem?> getBangumiInfoByID(
+    int id, {
+    bool personal = false,
+    bool anonymous = false,
     BangumiAcceleration? acceleration,
   }) async {
-    if ((acceleration ?? BangumiAcceleration.current) ==
-        BangumiAcceleration.mirror) {
-      return request(true);
-    }
-    try {
-      return await request(false);
-    } on NetworkException catch (e) {
-      if (e.statusCode != 401) rethrow;
-      KazumiLogger().w('Network: auth rejected, retrying anonymously');
-      return request(true);
-    }
-  }
-
-  static Future<BangumiItem?> getBangumiInfoByID(int id,
-      {bool personal = false}) async {
     try {
       if (personal &&
           GStorage.getSetting<String>(SettingsKeys.bangumiAccessToken)
@@ -521,16 +507,14 @@ class BangumiApi {
           ApiEndpoints.bangumiAPINextDomain +
               ApiEndpoints.bangumiInfoByIDNext,
           [id]);
-      final jsonData = personal
-          ? await _client.get(url, requiresAuth: true)
-          : await _requestWithAuthFallback(
-              (anonymous) => _client.get(
-                url,
-                anonymous: anonymous,
-                // R18 item details require auth on the first attempt.
-                requiresAuth: !anonymous,
-              ),
-            );
+      final jsonData = await _client.get(
+        url,
+        requiresAuth: personal,
+        optionalAuth: !personal,
+        retryAnonymouslyOnUnauthorized: !personal,
+        anonymous: anonymous,
+        acceleration: acceleration,
+      );
       return BangumiItem.fromJson(jsonData);
     } catch (e) {
       KazumiLogger().e('Network: resolve bangumi item failed', error: e);
@@ -608,15 +592,9 @@ class BangumiApi {
           'offset': offset,
           'limit': limit,
         };
-        // A rejected token can retry anonymously without changing the selected route.
-        final jsonData = await _requestWithAuthFallback(
-          (anonymous) => _client.get(
-            ApiEndpoints.bangumiAPIDomain + ApiEndpoints.bangumiEpisodeByID,
-            queryParameters: params,
-            anonymous: anonymous,
-            requiresAuth: !anonymous,
-            acceleration: acceleration,
-          ),
+        final jsonData = await _getSubjectScoped(
+          ApiEndpoints.bangumiAPIDomain + ApiEndpoints.bangumiEpisodeByID,
+          queryParameters: params,
           acceleration: acceleration,
         );
         total ??= jsonData['total'] as int?;
@@ -670,48 +648,20 @@ class BangumiApi {
     return CharacterCommentResponse.fromJson(jsonData);
   }
 
-  /// Fetches a comment page, falling back to the official host over ECH when
-  /// the mirror cannot serve it.
-  ///
-  /// The mirror forwards `/p1/.../comments` without credentials, so subjects
-  /// that require authentication (R18 among them) come back as an upstream
-  /// error there. Retrying the same path on the official host with the saved
-  /// token recovers them; an anonymous retry covers the rest, so a rejected
-  /// token still degrades instead of failing the page.
+  // The mirror cannot serve comments that require a user token.
   static Future<dynamic> _getComments(String url) async {
-    if (BangumiAcceleration.current != BangumiAcceleration.mirror) {
-      return _requestWithAuthFallback(
-        (anonymous) => _client.get(
-          url,
-          anonymous: anonymous,
-          requiresAuth: !anonymous,
-        ),
-      );
-    }
+    final route = BangumiAcceleration.current;
     try {
-      return await _client.get(url);
+      return await _getSubjectScoped(url, acceleration: route);
     } on NetworkException catch (e) {
-      if (!_isRetryableOnOfficialHost(e)) rethrow;
+      if (route != BangumiAcceleration.mirror || !_isRetryableOnOfficialHost(e)) {
+        rethrow;
+      }
       KazumiLogger().w(
         'Network: comments failed on the mirror '
         '(${e.statusCode ?? e.type.name}), retrying on the official host',
       );
-    }
-    // `_requestWithAuthFallback` short-circuits to anonymous on the mirror, so
-    // the official retry has to attach the token itself: NSFW comments answer
-    // 404 anonymously and only 200 to an authorized caller.
-    Future<dynamic> request(bool anonymous) => _client.get(
-      url,
-      anonymous: anonymous,
-      requiresAuth: !anonymous,
-      extra: const {BangumiClient.forceOfficialEchKey: true},
-    );
-    try {
-      return await request(false);
-    } on NetworkException catch (e) {
-      if (e.statusCode != 401) rethrow;
-      KazumiLogger().w('Network: auth rejected, retrying anonymously');
-      return request(true);
+      return _getSubjectScoped(url, acceleration: BangumiAcceleration.ech);
     }
   }
 
@@ -732,18 +682,18 @@ class BangumiApi {
     };
   }
 
-  /// Subject-scoped reads that R18 entries serve only to authorized callers.
-  ///
-  /// The official API answers them anonymously with 404 while a rejected token
-  /// gets 401, so attach the saved token first and fall back to anonymous so a
-  /// stale token cannot blank the page.
-  static Future<dynamic> _getSubjectScoped(String url) =>
-      _requestWithAuthFallback(
-        (anonymous) => _client.get(
-          url,
-          anonymous: anonymous,
-          requiresAuth: !anonymous,
-        ),
+  // Restricted subjects may return 404 on anonymous official requests.
+  static Future<dynamic> _getSubjectScoped(
+    String url, {
+    Map<String, dynamic>? queryParameters,
+    BangumiAcceleration? acceleration,
+  }) =>
+      _client.get(
+        url,
+        queryParameters: queryParameters,
+        optionalAuth: true,
+        retryAnonymouslyOnUnauthorized: true,
+        acceleration: acceleration,
       );
 
   static Future<StaffResponse> getBangumiStaffByID(int id) async {

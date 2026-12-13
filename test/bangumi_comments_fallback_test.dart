@@ -118,7 +118,7 @@ void main() {
           );
           expect(
             adapter.extras.single[echExtra.keys.single],
-            mode != 'mirror' ? true : isNull,
+            mode == 'ech' ? isTrue : isNull,
           );
         },
       );
@@ -169,7 +169,7 @@ void main() {
                 );
                 expect(
                   adapter.extras[index][echExtra.keys.single],
-                  authenticated || mode == 'ech' ? true : isNull,
+                  mode == 'ech' ? isTrue : isNull,
                 );
                 expect(
                   adapter.headers[index]['Authorization'],
@@ -197,7 +197,7 @@ void main() {
             expect(Uri.parse(adapter.urls[index]).host, 'next.bgm.tv');
             expect(
               adapter.extras[index][echExtra.keys.single],
-              index == 0 || mode == 'ech' ? true : isNull,
+              mode == 'ech' ? isTrue : isNull,
             );
           }
         },
@@ -228,7 +228,7 @@ void main() {
           );
           expect(
             adapter.extras.single[echExtra.keys.single],
-            mode == 'mirror' ? isNull : isTrue,
+            mode == 'ech' ? isTrue : isNull,
           );
         },
       );

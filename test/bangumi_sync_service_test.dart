@@ -141,6 +141,8 @@ void main() {
         ..bangumiItem = _subject();
       await controller.refreshBangumiInfoByID(456);
       expect(controller.bangumiItem.summary, 'Fresh public details');
+      expect(adapter.requests, hasLength(token.isEmpty ? 1 : 2));
+      expect(adapter.requests.last.headers['Authorization'], isNull);
       expect(store.get(456)?.rate, 8);
     });
   }
@@ -301,7 +303,8 @@ void main() {
     }
 
     for (final mode in ['direct', 'ech', 'mirror']) {
-      test('token validation uses official ECH in $mode mode', () async {
+      final expectedEch = mode == 'direct' ? isNull : isTrue;
+      test('token validation uses the official API in $mode mode', () async {
         await GStorage.putSetting(SettingsKeys.bangumiAcceleration, mode);
         adapter.respond = (request) async =>
             request.uri.host == 'api.bgm.tv' ? _user() : _json({}, status: 404);
@@ -310,7 +313,7 @@ void main() {
 
         final request = adapter.requests.single;
         expect(request.uri, Uri.parse('https://api.bgm.tv/v0/me'));
-        expect(request.extra[echExtra.keys.single], isTrue);
+        expect(request.extra[echExtra.keys.single], expectedEch);
         expect(request.headers['Authorization'], 'Bearer draft-token');
         expect(request.headers['X-Signature'], isNull);
         expect(bangumi.initialized, isTrue);
@@ -322,7 +325,52 @@ void main() {
         expect(GStorage.getSetting(SettingsKeys.bangumiAcceleration), mode);
       });
 
-      test('authenticated GET uses official ECH in $mode mode', () async {
+      test('details and reviews use their respective routes in $mode mode', () async {
+        await GStorage.putSetting(SettingsKeys.bangumiAcceleration, mode);
+        final review = Completer<ResponseBody>();
+        final saved = Hive.box<Map>('bangumiInterests').watch(key: 456).first;
+        final details = {
+          'id': 456,
+          'name': 'Subject',
+          'rating': <String, dynamic>{},
+          'images': <String, String>{},
+        };
+        adapter.respond = (request) async {
+          if (request.uri.host == 'api.kazumi.fyi') {
+            return _json({...details, 'summary': 'Mirror'});
+          }
+          return review.future;
+        };
+        final controller = InfoController(CollectController(CollectCrudRepository()))
+          ..bangumiItem = _subject();
+        final refresh = controller.refreshBangumiInfoByID(456);
+        if (mode == 'mirror') {
+          await refresh.timeout(const Duration(seconds: 3));
+          expect(controller.bangumiItem.summary, 'Mirror');
+          final mirror = adapter.requests.singleWhere(
+            (request) => request.uri.host == 'api.kazumi.fyi',
+          );
+          expect(mirror.headers['Authorization'], isNull);
+          expect(mirror.extra[echExtra.keys.single], isNull);
+        }
+        review.complete(_json({
+          ...details,
+          'summary': 'Official',
+          'interest': {'rate': 9},
+        }));
+        await refresh;
+        await saved.timeout(const Duration(seconds: 3));
+        expect(controller.interest?.rate, 9);
+        expect(controller.bangumiItem.summary, mode == 'mirror' ? 'Mirror' : 'Official');
+        expect(adapter.requests, hasLength(mode == 'mirror' ? 2 : 1));
+        final official = adapter.requests.singleWhere(
+          (request) => request.uri.host == 'next.bgm.tv',
+        );
+        expect(official.headers['Authorization'], 'Bearer saved-token');
+        expect(official.extra[echExtra.keys.single], expectedEch);
+      });
+
+      test('authenticated GET uses the official API in $mode mode', () async {
         await GStorage.putSetting(SettingsKeys.bangumiAcceleration, mode);
         await BangumiClient.instance.get(
           'https://next.bgm.tv/p1/subjects/1/comments',
@@ -333,7 +381,7 @@ void main() {
         final request = adapter.requests.single;
         expect(request.uri.host, 'next.bgm.tv');
         expect(request.extra, containsPair('caller', 'test'));
-        expect(request.extra[echExtra.keys.single], isTrue);
+        expect(request.extra[echExtra.keys.single], expectedEch);
         expect(request.headers['Authorization'], 'Bearer pinned-token');
         expect(request.headers['X-Signature'], isNull);
       });
@@ -389,6 +437,11 @@ void main() {
   );
 
   test('draft validation is isolated and only commits after success', () async {
+    final before = GStorage.getSetting(SettingsKeys.bangumiAcceleration);
+    addTearDown(
+      () => GStorage.putSetting(SettingsKeys.bangumiAcceleration, before),
+    );
+    await GStorage.putSetting(SettingsKeys.bangumiAcceleration, 'direct');
     final response = Completer<ResponseBody>();
     final started = Completer<void>();
     adapter.respond = (request) async {
@@ -402,9 +455,13 @@ void main() {
     await started.future;
     expect(GStorage.getSetting(SettingsKeys.bangumiAccessToken), 'saved-token');
     await BangumiClient.instance.get('https://api.bgm.tv/v0/subjects/1');
-    // Public endpoints no longer carry the token, so a stale draft cannot leak
-    // into them; the saved credential is asserted straight from storage above.
     expect(adapter.requests.last.headers['Authorization'], isNull);
+    await BangumiClient.instance.get(
+      'https://api.bgm.tv/v0/subjects/1',
+      requiresAuth: true,
+    );
+    expect(adapter.requests.last.headers['Authorization'], 'Bearer saved-token');
+    expect(adapter.requests.last.extra[echExtra.keys.single], isNull);
     response.complete(_user('replacement-user'));
     await saving;
     expect(
