@@ -1,13 +1,10 @@
 ---
     name: "release (apk + windows zip + msix)"
 
-    # 一次运行出 Android APK、Windows ZIP、MSIX 三个包，全部在 Actions 里构建，
-    # 三包齐了再由 publish 一次性挂到该 tag 的 Release 上（不再本地补传）。
+    # 推 tag 自动发版：推一个裸版本号 tag（如 2.6.7）即触发，三包齐了自动挂到
+    # 该 tag 的 Release 上。也保留手动触发，用于补发或重跑同一版本。
     # App 内的「检查更新」读 /releases/latest，所以 tag 必须是裸版本号
     # （2.4.0 这种），不能带 v 前缀 —— needUpdate() 按 '.' 分段 int.parse。
-    #
-    # 只手动触发：推 tag 不会自动发版，需要先在 Actions 页面点 Run workflow
-    # 并填版本号。这样可以先建 tag 核对说明，想发时再决定什么时候出包。
     #
     # Windows 沿用未签名 MSIX（与 2.6.5 及更早版本一致）：本 fork 没有
     # SIGNPATH_API_TOKEN，不要在这里引入需要签名令牌的步骤。
@@ -17,18 +14,21 @@
     #   2. 缓存 Gradle 发行包 + 依赖 —— 冷启动那 119 秒的空档全在这里
     #   3. 缓存 PUB_CACHE —— build 步骤内隐式 pub get 不再重新下载
     #   4. 缓存 Flutter SDK
-    #   5. concurrency 会取消同一版本号的重复触发
+    #   5. concurrency 会取消同一 tag 的重复触发
     #   6. Android 与 Windows 并行，总耗时取两者的较大值
     on:
+      push:
+        tags:
+          - "[0-9]*"
       workflow_dispatch:
         inputs:
           tag:
             description: '要发布的版本号，必须与 pubspec.yaml 的 version 一致，且已存在同名 tag，如 2.4.0'
             required: true
 
-    # 同一个版本号重复触发时，取消旧的那次，避免排队
+    # 同一个 tag 重复触发时，取消旧的那次，避免排队
     concurrency:
-      group: release-${{ inputs.tag }}
+      group: release-${{ github.event.inputs.tag || github.ref_name }}
       cancel-in-progress: true
 
     env:
@@ -55,7 +55,11 @@
             env:
               INPUT_TAG: ${{ inputs.tag }}
             run: |
-              tag="$INPUT_TAG"
+              if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+                tag="$INPUT_TAG"
+              else
+                tag="${GITHUB_REF#refs/tags/}"
+              fi
               if [[ ! "$tag" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]?)\.[0-9]$ ]]; then
                 echo "::error::Invalid release tag"
                 exit 1
@@ -195,7 +199,7 @@
               INPUT_TAG: ${{ inputs.tag }}
             shell: pwsh
             run: |
-              $tag = "$env:INPUT_TAG"
+              $tag = if ("$env:GITHUB_EVENT_NAME" -eq 'workflow_dispatch') { "$env:INPUT_TAG" } else { "${{ github.ref_name }}" }
               if ($tag -notmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]?)\.[0-9]$') { throw 'Invalid release tag' }
               "tag=$tag" >> $env:GITHUB_OUTPUT
 
@@ -318,7 +322,11 @@
             env:
               INPUT_TAG: ${{ inputs.tag }}
             run: |
-              tag="$INPUT_TAG"
+              if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+                tag="$INPUT_TAG"
+              else
+                tag="${GITHUB_REF#refs/tags/}"
+              fi
               if [[ ! "$tag" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]?)\.[0-9]$ ]]; then
                 echo "::error::Invalid release tag"
                 exit 1
