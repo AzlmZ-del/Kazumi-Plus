@@ -79,7 +79,7 @@ abstract final class _RuleEditorText {
   static const authTokenPathHelper = '从登录响应中读取令牌的位置，如 \$.data.token。';
   static const authTokenHeader = '令牌请求头名称';
   static const authTokenPrefix = '令牌前缀';
-  static const authTokenPrefixHelper = '如 Bearer；站点返回的令牌已自带前缀时留空。';
+  static const authTokenPrefixHelper = '例如「Bearer 」（末尾有一个空格）。令牌已自带前缀时留空。';
   static const advancedOptions = '高级选项';
   static const groupBehavior = '行为设置';
   static const groupNetwork = '网络设置';
@@ -1007,7 +1007,7 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
       headerName: authTokenHeaderController.text.trim().isEmpty
           ? ApiAuthConfig.defaultHeaderName
           : authTokenHeaderController.text.trim(),
-      tokenPrefix: authTokenPrefixController.text.trim(),
+      tokenPrefix: authTokenPrefixController.text,
     );
   }
 

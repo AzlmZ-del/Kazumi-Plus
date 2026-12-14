@@ -83,6 +83,7 @@ Future<void> _pump(
   String section = '搜索',
   ApiPlayConfig? play,
   ApiEpisodePageConfig? episodePage,
+  ApiAuthConfig? auth,
   PluginsController? controller,
 }) async {
   tester.view.physicalSize = const Size(420, 2400);
@@ -92,7 +93,7 @@ Future<void> _pump(
   await tester.pumpWidget(
     MaterialApp(
       home: PluginEditorPage(
-        plugin: _plugin(play: play, episodePage: episodePage),
+        plugin: _plugin(play: play, episodePage: episodePage)..auth = auth,
         controller: controller ?? PluginsController(),
       ),
     ),
@@ -108,10 +109,20 @@ Future<void> _enableSwitch(WidgetTester tester) async {
   await tester.pumpAndSettle();
 }
 
-Future<Plugin> _savePlayRule(WidgetTester tester, {ApiPlayConfig? play}) async {
+Future<Plugin> _saveRule(
+  WidgetTester tester, {
+  ApiPlayConfig? play,
+  ApiAuthConfig? auth,
+}) async {
   final controller = PluginsController();
   await tester.runAsync(() => controller.init());
-  await _pump(tester, section: '选集', play: play, controller: controller);
+  await _pump(
+    tester,
+    section: '选集',
+    play: play,
+    auth: auth,
+    controller: controller,
+  );
 
   // Real file writes need to finish outside the widget test's fake clock.
   await tester.runAsync(() async {
@@ -398,13 +409,24 @@ void main() {
     expect(_textOf(tester, '媒体地址路径（JSONPath）'), ApiPlayConfig.defaultUrlPath);
   });
 
+  testWidgets('saving preserves the separator after Bearer', (tester) async {
+    final saved = await _saveRule(
+      tester,
+      auth: ApiAuthConfig(
+        login: ApiRequestConfig(method: 'POST', url: 'https://example.com/login'),
+        tokenPrefix: 'Bearer ',
+      ),
+    );
+    expect(saved.auth?.tokenPrefix, 'Bearer ');
+  });
+
   testWidgets('saving without a play block keeps it absent', (tester) async {
-    final saved = await _savePlayRule(tester);
+    final saved = await _saveRule(tester);
     expect(saved.chapterApiConfig.play, isNull);
   });
 
   testWidgets('saving keeps the play block the editor loaded', (tester) async {
-    final saved = await _savePlayRule(tester, play: _playConfig());
+    final saved = await _saveRule(tester, play: _playConfig());
     final play = saved.chapterApiConfig.play;
     expect(play, isNotNull);
     expect(play!.request.method, 'POST');
