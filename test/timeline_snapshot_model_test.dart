@@ -308,6 +308,7 @@ void main() {
     'offset double': (data) =>
         data['offset'] = _preparedAt.timeZoneOffset.inMinutes.toDouble(),
     'offset type': (data) => data['offset'] = '480',
+    'zero days': (data) => data['calendar'] = [],
     'six days': (data) => (data['calendar'] as List).removeLast(),
     'eight days': (data) => (data['calendar'] as List).add([]),
     'non-list day': (data) => data['calendar'][0] = {},

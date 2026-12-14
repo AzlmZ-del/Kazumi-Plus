@@ -47,6 +47,7 @@ void main() {
     final service = EpisodeLabelService.inMemory(
       now: () => now,
       fetchEpisodes: (_) async => [
+        _chapter(8, '08', ''),
         _chapter(11, '同集特别篇', '2026-12-05', type: 1),
         _chapter(11, '对应正片', ''),
         _chapter(12, '另一集', '2026-12-05'),
@@ -56,6 +57,7 @@ void main() {
     final dateLabels = await service.loadWithEpisodeIndex(1);
 
     expect(dateLabels!['2026-12-05'], contains('同集特别篇'));
+    expect(service.fallbackLabelFor(1, episode: 8), '第 8 话');
     expect(service.fallbackLabelFor(1, episode: 11), '第 11 话 · 对应正片');
     expect(service.fallbackLabelFor(1, episode: 99), isNull);
   });

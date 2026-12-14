@@ -5,6 +5,7 @@ import 'package:hive_ce/hive.dart';
 import 'package:kazumi/modules/plugin/rule_repository.dart';
 import 'package:kazumi/request/config/api_endpoints.dart';
 import 'package:kazumi/request/config/rules_repository_config.dart';
+import 'package:kazumi/services/network/rules_mirror.dart';
 import 'package:kazumi/services/storage/storage.dart';
 import 'package:logger/logger.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
@@ -34,6 +35,33 @@ void main() {
       isTrue,
     );
     await directory.delete(recursive: true);
+  });
+
+  group('RulesMirror.current', () {
+    setUp(() async {
+      await GStorage.resetSettings([
+        SettingsKeys.rulesMirror,
+        SettingsKeys.enableGitProxy,
+      ]);
+    });
+
+    test('fresh install defaults to GitHub direct', () {
+      expect(RulesMirror.current, RulesMirror.direct);
+      expect(RulesMirror.current.label, 'GitHub');
+    });
+
+    test('the legacy proxy flag does not override the default', () async {
+      await GStorage.putSetting(SettingsKeys.enableGitProxy, true);
+      expect(RulesMirror.current, RulesMirror.direct);
+    });
+
+    test('an explicitly saved mirror still wins', () async {
+      await GStorage.putSetting(
+        SettingsKeys.rulesMirror,
+        RulesMirror.jsDelivr.name,
+      );
+      expect(RulesMirror.current, RulesMirror.jsDelivr);
+    });
   });
 
   group('RulesRepositoryConfig.repositories', () {

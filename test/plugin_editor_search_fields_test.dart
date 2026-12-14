@@ -23,7 +23,7 @@ class _Paths extends PathProviderPlatform {
   Future<String?> getApplicationDocumentsPath() async => root;
 }
 
-Plugin _plugin() {
+Plugin _plugin({ApiPlayConfig? play, ApiEpisodePageConfig? episodePage}) {
   return Plugin(
     api: '9',
     type: 'anime',
@@ -61,24 +61,66 @@ Plugin _plugin() {
       episodesPath: r'$.episodes[*]',
       episodeNamePath: r'$.name',
       episodeUrlPath: r'$.url',
+      episodePage: episodePage,
+      play: play,
     ),
     antiCrawlerConfig: AntiCrawlerConfig.empty(),
   );
 }
 
-Future<void> _pump(WidgetTester tester, {String section = '搜索'}) async {
+ApiPlayConfig _playConfig() => ApiPlayConfig(
+      request: ApiRequestConfig(
+        method: 'POST',
+        url: 'https://www.huazidm.com/api/play/resolve',
+        bodyType: ApiBodyType.json,
+        body: <String, dynamic>{'url': '@episodeUrl'},
+      ),
+      urlPath: r'$.playUrl',
+    );
+
+Future<void> _pump(
+  WidgetTester tester, {
+  String section = '搜索',
+  ApiPlayConfig? play,
+  ApiEpisodePageConfig? episodePage,
+  PluginsController? controller,
+}) async {
   tester.view.physicalSize = const Size(420, 2400);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
   await tester.pumpWidget(
     MaterialApp(
-      home: PluginEditorPage(plugin: _plugin(), controller: PluginsController()),
+      home: PluginEditorPage(
+        plugin: _plugin(play: play, episodePage: episodePage),
+        controller: controller ?? PluginsController(),
+      ),
     ),
   );
   await tester.pump();
   await tester.tap(find.text(section));
   await tester.pumpAndSettle();
+}
+
+Future<void> _enableSwitch(WidgetTester tester) async {
+  await tester.ensureVisible(find.byType(SwitchListTile));
+  await tester.tap(find.byType(SwitchListTile));
+  await tester.pumpAndSettle();
+}
+
+Future<Plugin> _savePlayRule(WidgetTester tester, {ApiPlayConfig? play}) async {
+  final controller = PluginsController();
+  await tester.runAsync(() => controller.init());
+  await _pump(tester, section: '选集', play: play, controller: controller);
+
+  // Real file writes need to finish outside the widget test's fake clock.
+  await tester.runAsync(() async {
+    await tester.tap(find.text('保存'));
+    await tester.pump();
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+  });
+  await tester.pump();
+  return controller.pluginList.single;
 }
 
 Finder _field(String label) => find.byWidgetPredicate(
@@ -87,6 +129,9 @@ Finder _field(String label) => find.byWidgetPredicate(
 
 EditorTextField _editorField(WidgetTester tester, String label) =>
     tester.widget<EditorTextField>(_field(label));
+
+String _textOf(WidgetTester tester, String label) =>
+    _editorField(tester, label).controller.text;
 
 Finder _textFieldOf(String label) =>
     find.descendant(of: _field(label), matching: find.byType(TextField));
@@ -270,33 +315,21 @@ void main() {
     });
   }
 
-  testWidgets('the play API JSON boxes do not soft-wrap', (tester) async {
-    await _pump(tester, section: '选集');
+  for (final (name, section, labels) in const [
+    ('play API', '选集', ['播放请求头（JSON）', '播放查询参数（JSON）']),
+    ('login', '登录', ['登录请求头（JSON）', '登录查询参数（JSON）', '登录请求体（JSON）']),
+  ]) {
+    testWidgets('the $name JSON boxes do not soft-wrap', (tester) async {
+      await _pump(tester, section: section);
+      await _enableSwitch(tester);
 
-    await tester.ensureVisible(find.byType(SwitchListTile));
-    await tester.tap(find.byType(SwitchListTile));
-    await tester.pumpAndSettle();
-
-    for (final label in ['播放请求头（JSON）', '播放查询参数（JSON）']) {
-      await _type(tester, label, wideLine);
-      expect(_visualRows(tester, label), 1);
-      expect(_styleOf(tester, label), isNull);
-    }
-  });
-
-  testWidgets('the login JSON boxes do not soft-wrap', (tester) async {
-    await _pump(tester, section: '登录');
-
-    await tester.ensureVisible(find.byType(SwitchListTile));
-    await tester.tap(find.byType(SwitchListTile));
-    await tester.pumpAndSettle();
-
-    for (final label in ['登录请求头（JSON）', '登录查询参数（JSON）', '登录请求体（JSON）']) {
-      await _type(tester, label, wideLine);
-      expect(_visualRows(tester, label), 1);
-      expect(_styleOf(tester, label), isNull);
-    }
-  });
+      for (final label in labels) {
+        await _type(tester, label, wideLine);
+        expect(_visualRows(tester, label), 1);
+        expect(_styleOf(tester, label), isNull);
+      }
+    });
+  }
 
   testWidgets('a stored pretty-printed value shows every line', (tester) async {
     await _pump(tester);
@@ -305,6 +338,78 @@ void main() {
     await _type(tester, '搜索请求头（JSON）', stored);
 
     expect(_visualRows(tester, '搜索请求头（JSON）'), 4);
-    expect(_editorField(tester, '搜索请求头（JSON）').controller.text, stored);
+    expect(_textOf(tester, '搜索请求头（JSON）'), stored);
+  });
+
+  testWidgets('play page query box starts as an empty JSON object', (
+    tester,
+  ) async {
+    await _pump(tester, section: '选集');
+
+    expect(tester.takeException(), isNull);
+    expect(_textOf(tester, '播放页查询参数（JSON）'), '{}');
+  });
+
+  testWidgets('play page query keeps the stored parameters', (tester) async {
+    await _pump(
+      tester,
+      section: '选集',
+      episodePage: ApiEpisodePageConfig(
+        url: 'https://www.huazidm.com/#/anime/@source?from=@roadIndex',
+        query: <String, dynamic>{'ep': '@episodeNumber'},
+      ),
+    );
+
+    expect(
+      _textOf(tester, '播放页查询参数（JSON）'),
+      contains('"ep": "@episodeNumber"'),
+    );
+  });
+
+  testWidgets('rules without a play block start with the switch off', (
+    tester,
+  ) async {
+    await _pump(tester, section: '选集');
+
+    expect(tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
+        isFalse);
+    expect(_field('媒体地址路径（JSONPath）'), findsNothing);
+  });
+
+  testWidgets('an existing play block fills the new fields', (tester) async {
+    await _pump(tester, section: '选集', play: _playConfig());
+
+    expect(tester.takeException(), isNull);
+    expect(tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
+        isTrue);
+    expect(
+      _textOf(tester, '播放接口地址（URL，可选）'),
+      'https://www.huazidm.com/api/play/resolve',
+    );
+    expect(_textOf(tester, '媒体地址路径（JSONPath）'), r'$.playUrl');
+    expect(_textOf(tester, '播放请求体（JSON）'), contains('@episodeUrl'));
+  });
+
+  testWidgets('enabling the switch exposes the play fields', (tester) async {
+    await _pump(tester, section: '选集');
+    await _enableSwitch(tester);
+
+    expect(_field('播放接口地址（URL，可选）'), findsOneWidget);
+    expect(_textOf(tester, '媒体地址路径（JSONPath）'), ApiPlayConfig.defaultUrlPath);
+  });
+
+  testWidgets('saving without a play block keeps it absent', (tester) async {
+    final saved = await _savePlayRule(tester);
+    expect(saved.chapterApiConfig.play, isNull);
+  });
+
+  testWidgets('saving keeps the play block the editor loaded', (tester) async {
+    final saved = await _savePlayRule(tester, play: _playConfig());
+    final play = saved.chapterApiConfig.play;
+    expect(play, isNotNull);
+    expect(play!.request.method, 'POST');
+    expect(play.request.url, 'https://www.huazidm.com/api/play/resolve');
+    expect(play.request.body, <String, dynamic>{'url': '@episodeUrl'});
+    expect(play.urlPath, r'$.playUrl');
   });
 }

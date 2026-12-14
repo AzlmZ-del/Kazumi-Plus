@@ -3,22 +3,33 @@ import 'package:kazumi/services/network/rules_mirror.dart';
 import 'package:kazumi/services/network/rules_mirror_probe.dart';
 
 void main() {
+  test('slow mirrors have a longer probe timeout', () {
+    for (final mode in RulesMirror.values) {
+      final expected = switch (mode) {
+        RulesMirror.ghProxyCn => const Duration(seconds: 15),
+        RulesMirror.ghProxyNet => const Duration(seconds: 8),
+        _ => RulesMirrorProbe.timeout,
+      };
+      expect(mode.probeTimeout, expected, reason: mode.name);
+    }
+  });
+
   group('RulesMirrorProbeResult json', () {
-    test('round-trips a reachable result', () {
-      const original = RulesMirrorProbeResult(
-        mode: RulesMirror.ghProxy,
-        latency: Duration(milliseconds: 321),
-        reachable: true,
-      );
-
-      final restored = RulesMirrorProbeResult.fromJson(original.toJson());
-
-      expect(restored, isNotNull);
-      expect(restored!.mode, RulesMirror.ghProxy);
-      expect(restored.latency, const Duration(milliseconds: 321));
-      expect(restored.reachable, isTrue);
-      expect(restored.notApplicable, isFalse);
-    });
+    for (final ms in [396, 9533]) {
+      test('preserves the measured latency of $ms ms', () {
+        final original = RulesMirrorProbeResult(
+          mode: RulesMirror.ghProxy,
+          latency: Duration(milliseconds: ms),
+          reachable: true,
+        );
+        final restored = RulesMirrorProbeResult.fromJson(original.toJson());
+        expect(restored!.mode, original.mode);
+        expect(restored.latency, original.latency);
+        expect(restored.label, '$ms ms');
+        expect(restored.reachable, isTrue);
+        expect(restored.notApplicable, isFalse);
+      });
+    }
 
     test('round-trips the not-applicable flag', () {
       const original = RulesMirrorProbeResult(

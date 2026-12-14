@@ -8,6 +8,7 @@ import 'package:kazumi/services/storage/bangumi_interest_store.dart';
 import 'package:kazumi/modules/bangumi/bangumi_interest.dart';
 import 'package:kazumi/services/sync/bangumi_sync_service.dart';
 import 'package:kazumi/services/sync/bangumi_web_session.dart';
+import 'package:kazumi/services/sync/webdav.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 
 class _TestPaths extends PathProviderPlatform {
@@ -91,6 +92,18 @@ void main() {
         'restored-token',
       );
     });
+
+    for (final connected in [true, false]) {
+      test('WebDAV resets connection state from connected=$connected', () {
+        final webDav = WebDav()..initialized = connected;
+        webDav.markDisconnected();
+        expect(webDav.initialized, isFalse);
+        expect(webDav.isPinging, isFalse);
+        expect(webDav.lastPingError, isNull);
+        webDav.markDisconnected();
+        expect(webDav.initialized, isFalse);
+      });
+    }
 
     test('web session reload clears process-local login state only', () {
       final session = BangumiWebSession();

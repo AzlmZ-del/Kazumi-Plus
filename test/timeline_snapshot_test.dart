@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -578,21 +577,6 @@ void main() {
       expect(service.cached(fixture.now)!.preparedAt, fixture.now);
     },
   );
-
-  test('invalid snapshot metadata is rejected', () async {
-    final fixture = _Fixture();
-    final snapshot = await fixture.create().load(fixture.now);
-    final data = jsonDecode(snapshot.encode()) as Map<String, dynamic>;
-    expect(TimelineSnapshot.decode('not json'), isNull);
-    for (final patch in [
-      {'version': 999},
-      {'complete': false},
-      {'offset': 9999},
-      {'calendar': []},
-    ]) {
-      expect(TimelineSnapshot.decode(jsonEncode({...data, ...patch})), isNull);
-    }
-  });
 
   test(
     'source change rejects a late response without replacing the new cache',

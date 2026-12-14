@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kazumi/services/backup/local_backup_items.dart';
+import 'package:kazumi/services/backup/local_backup_service.dart';
 import 'package:kazumi/services/storage/settings_keys.dart';
 
 /// 声明表一旦与设置注册表脱节，「界面藏了、服务层照做」的错位就会复现。
@@ -11,7 +12,8 @@ void main() {
       expect(
         registeredNames,
         contains(item.localKey.name),
-        reason: '${item.title} 的本地开关 ${item.localKey.name} 未注册到 SettingsKeys.all',
+        reason:
+            '${item.title} 的本地开关 ${item.localKey.name} 未注册到 SettingsKeys.all',
       );
     }
   });
@@ -35,9 +37,7 @@ void main() {
   });
 
   test('file names are unique across items', () {
-    final names = [
-      for (final item in localBackupItems) ...item.fileNames,
-    ];
+    final names = [for (final item in localBackupItems) ...item.fileNames];
     expect(names.toSet().length, names.length, reason: '两项写了同一个文件名');
     for (final name in names) {
       expect(
@@ -53,6 +53,22 @@ void main() {
     expect(titles.toSet().length, titles.length);
     expect(titles, everyElement(isNotEmpty));
   });
+
+  test(
+    'restore details distinguish missing files and immediately applied settings',
+    () {
+      const result = LocalBackupRestoreResult(
+        done: ['应用设置'],
+        missing: ['收藏列表'],
+        requiresRestart: true,
+      );
+      expect(result.detail, contains('未找到：收藏列表'));
+      expect(result.detail, contains('立即生效'));
+      expect(result.detail, isNot(contains('重启')));
+      const history = LocalBackupRestoreResult(done: ['观看记录'], missing: []);
+      expect(history.detail, '观看记录');
+    },
+  );
 
   test('settings item stays local-only and out of auto backup', () {
     final settings = localBackupItems.firstWhere(

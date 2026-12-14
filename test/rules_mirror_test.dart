@@ -5,7 +5,7 @@ import 'package:kazumi/services/anime_schedule/bangumi_data_service.dart';
 
 void main() {
   const official = '${ApiEndpoints.pluginShop}index.json';
-  const personal = '${ApiEndpoints.personalPluginShop}Hanime1.json';
+  const personal = '${ApiEndpoints.personalPluginShop}index.json';
   const third = 'https://example.com/my/index.json';
 
   const data =
@@ -50,19 +50,65 @@ void main() {
     );
   });
 
-  test('ghProxy prefixes the whole url', () {
+  const prefixes = {
+    RulesMirror.ghProxy: 'https://cdn.gh-proxy.org/',
+    RulesMirror.ghfast: 'https://ghfast.top/',
+    RulesMirror.ghProxyCom: 'https://gh-proxy.com/',
+    RulesMirror.ghProxyImciel: 'https://ghproxy.imciel.com/',
+    RulesMirror.ghProxyNet: 'https://ghproxy.net/',
+    RulesMirror.ghProxyCn: 'https://ghproxy.cn/',
+  };
+  const cdns = {
+    RulesMirror.jsDelivr: 'https://cdn.jsdelivr.net/gh/',
+    RulesMirror.jsDelivrGcore: 'https://gcore.jsdelivr.net/gh/',
+  };
+
+  test('picker keeps its order and distinct labels', () {
+    expect(RulesMirror.values, [
+      RulesMirror.direct,
+      RulesMirror.gitcode,
+      ...prefixes.keys,
+      ...cdns.keys,
+    ]);
+    expect(RulesMirror.direct.label, 'GitHub');
     expect(
-      RulesMirror.ghProxy.map(official),
-      'https://cdn.gh-proxy.org/$official',
-    );
-    expect(
-      RulesMirror.ghProxy.map(personal),
-      'https://cdn.gh-proxy.org/$personal',
+      RulesMirror.values.map((mode) => mode.label).toSet(),
+      hasLength(RulesMirror.values.length),
     );
   });
 
-  test('ghfast prefixes the whole url', () {
-    expect(RulesMirror.ghfast.map(official), 'https://ghfast.top/$official');
+  for (final mode in RulesMirror.values) {
+    test('${mode.name} reports only routes it actually serves', () {
+      expect(mode.mirrorsOnlyOfficial, mode == RulesMirror.gitcode);
+      expect(mode.appliesTo(official), mode != RulesMirror.direct);
+      expect(
+        mode.appliesTo(personal),
+        prefixes.containsKey(mode) || cdns.containsKey(mode),
+      );
+      expect(mode.map(third), isNull);
+      expect(mode.appliesTo(third), isFalse);
+    });
+  }
+
+  prefixes.forEach((mode, prefix) {
+    test('${mode.name} prefixes both built-in repository URLs', () {
+      expect(mode.description, '备用镜像');
+      expect(mode.map(official), '$prefix$official');
+      expect(mode.map(personal), '$prefix$personal');
+    });
+  });
+
+  cdns.forEach((mode, prefix) {
+    test('${mode.name} rewrites built-in GitHub URLs', () {
+      expect(
+        mode.map(official),
+        '${prefix}Predidit/KazumiRules@main/index.json',
+      );
+      expect(
+        mode.map(personal),
+        '${prefix}AzlmZ-del/Kazumi-Plus-Rules@main/index.json',
+      );
+    });
   });
 
   test('gitcode only rewrites the official repo', () {
@@ -79,11 +125,5 @@ void main() {
   test('direct leaves built-ins alone', () {
     expect(RulesMirror.direct.map(official), isNull);
     expect(RulesMirror.direct.map(personal), isNull);
-  });
-
-  test('third party repositories are never rewritten', () {
-    for (final mode in RulesMirror.values) {
-      expect(mode.map(third), isNull, reason: mode.name);
-    }
   });
 }

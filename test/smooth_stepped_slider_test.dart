@@ -59,6 +59,20 @@ Widget _host(Widget child, {SliderTickMarkShape? ticks, bool modern = true}) =>
       ),
     );
 
+Widget _interactiveSlider(List<double> saved) {
+  var value = 1.0;
+  return StatefulBuilder(
+    builder: (context, setState) => SmoothSteppedSlider(
+      value: value,
+      min: .25,
+      max: 3,
+      divisions: 11,
+      onChanged: (next) => setState(() => value = next),
+      onChangeEnd: saved.add,
+    ),
+  );
+}
+
 void main() {
   for (final modern in [true, false]) {
     testWidgets('idle appearance matches native slider (modern=$modern)', (
@@ -108,23 +122,14 @@ void main() {
     testWidgets(
       'continuous drag retains ticks and snaps on release $direction',
       (tester) async {
-        var value = 1.0;
         final saved = <double>[];
+        Slider slider() => tester.widget<Slider>(find.byType(Slider));
         final ticks = _RecordingTicks();
         await tester.pumpWidget(
           _host(
             Directionality(
               textDirection: direction,
-              child: StatefulBuilder(
-                builder: (context, setState) => SmoothSteppedSlider(
-                  value: value,
-                  min: .25,
-                  max: 3,
-                  divisions: 11,
-                  onChanged: (next) => setState(() => value = next),
-                  onChangeEnd: saved.add,
-                ),
-              ),
+              child: _interactiveSlider(saved),
             ),
             ticks: ticks,
           ),
@@ -141,16 +146,18 @@ void main() {
         ticks.centers.clear();
         await gesture.moveTo(Offset(rect.left + 213, rect.center.dy));
         await tester.pump();
-        expect(tester.widget<Slider>(find.byType(Slider)).divisions, isNull);
-        expect((value * 4 - (value * 4).round()).abs(), greaterThan(.01));
+        expect(slider().divisions, isNull);
+        final dragged = slider().value * 4;
+        expect((dragged - dragged.round()).abs(), greaterThan(.01));
         expect(ticks.centers, containsAll(nativeTicks));
         expect(ticks.lastThumbCenter!.dx, closeTo(213, .01));
         expect(saved, isEmpty);
         await gesture.up();
         await tester.pumpAndSettle();
-        expect(saved, hasLength(1));
-        expect(value * 4, closeTo((value * 4).round(), .000001));
-        expect(tester.widget<Slider>(find.byType(Slider)).divisions, 11);
+        final snapped = slider().value;
+        expect(saved, [snapped]);
+        expect(snapped * 4, closeTo((snapped * 4).round(), .000001));
+        expect(slider().divisions, 11);
         expect(tester.takeException(), isNull);
       },
     );
@@ -159,26 +166,12 @@ void main() {
   testWidgets('keyboard keeps native one-step changes and saves them', (
     tester,
   ) async {
-    var value = 1.0;
     final saved = <double>[];
-    await tester.pumpWidget(
-      _host(
-        StatefulBuilder(
-          builder: (context, setState) => SmoothSteppedSlider(
-            value: value,
-            min: .25,
-            max: 3,
-            divisions: 11,
-            onChanged: (next) => setState(() => value = next),
-            onChangeEnd: saved.add,
-          ),
-        ),
-      ),
-    );
+    await tester.pumpWidget(_host(_interactiveSlider(saved)));
     await tester.sendKeyEvent(LogicalKeyboardKey.tab);
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
     await tester.pumpAndSettle();
-    expect(value, 1.25);
+    expect(tester.widget<Slider>(find.byType(Slider)).value, 1.25);
     expect(saved, [1.25]);
   });
 
@@ -186,22 +179,8 @@ void main() {
     tester,
   ) async {
     final semantics = tester.ensureSemantics();
-    var value = 1.0;
     final saved = <double>[];
-    await tester.pumpWidget(
-      _host(
-        StatefulBuilder(
-          builder: (context, setState) => SmoothSteppedSlider(
-            value: value,
-            min: .25,
-            max: 3,
-            divisions: 11,
-            onChanged: (next) => setState(() => value = next),
-            onChangeEnd: saved.add,
-          ),
-        ),
-      ),
-    );
+    await tester.pumpWidget(_host(_interactiveSlider(saved)));
     await tester.pumpAndSettle();
     SemanticsNode? adjustable;
     void visit(SemanticsNode node) {
@@ -222,7 +201,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     semantics.dispose();
-    expect(value, 1.25);
+    expect(tester.widget<Slider>(find.byType(Slider)).value, 1.25);
     expect(saved, [1.25]);
   });
 }

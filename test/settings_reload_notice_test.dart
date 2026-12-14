@@ -36,39 +36,83 @@ void main() {
     await dir.delete(recursive: true);
   });
 
+  late Box<dynamic> setting;
+  setUp(() async {
+    setting = Hive.box<dynamic>('setting');
+    await setting.clear();
+  });
+
+  const excluded = GStorage.settingBackupExcludedKeys;
+  const ordinary = {
+    'themeMode': 2,
+    'danmakuOpacity': 0.75,
+    'searchEnhanceEnable': true,
+    'defaultStartupPage': '/timeline',
+  };
+
   Future<String> legacyBackup() async {
-    final legacyDir = await Directory('${dir.path}/legacy').create();
-    final box = await Hive.openBox('legacySettings', path: legacyDir.path);
+    final box = await Hive.openBox('legacySettings', path: dir.path);
     await box.putAll({
+      'bangumiAccessToken': 'foreign-token',
+      'webDavPasswd': 'foreign-password',
       'historySyncDeviceId': 'foreign-device',
       'historySyncSequence': 12,
       'historySyncSnapshotInitialized': true,
       'useDynamicColor': false,
     });
-    await box.flush();
     await box.close();
-    return '${legacyDir.path}/legacysettings.hive';
+    return '${dir.path}/legacysettings.hive';
   }
 
-  test('production export omits installation-local history sync state', () async {
-    await GStorage.putSetting(SettingsKeys.historySyncDeviceId, 'local-device');
-    await GStorage.putSetting(SettingsKeys.historySyncSequence, 900);
-    await GStorage.putSetting(SettingsKeys.historySyncSnapshotInitialized, true);
-    await GStorage.putSetting(SettingsKeys.useDynamicColor, false);
+  final local = <String, Object>{
+    for (final key in excluded) key: 'local-$key',
+  };
+  local['historySyncSequence'] = 900;
+  local['historySyncSnapshotInitialized'] = true;
+
+  test('backup protects credentials and local sync state', () {
+    expect(
+      excluded,
+      containsAll([
+        'bangumiAccessToken',
+        'bangumiWebCookie',
+        'bangumiWebEmail',
+        'bangumiWebPassword',
+        'webDavURL',
+        'webDavUsername',
+        'webDavPasswd',
+        'historySyncDeviceId',
+        'historySyncSequence',
+        'historySyncSnapshotInitialized',
+      ]),
+    );
+    for (final key in ordinary.keys) {
+      expect(excluded, isNot(contains(key)));
+    }
+  });
+
+  test('only ordinary settings round-trip through the exported file', () async {
+    await setting.putAll({...ordinary, ...local});
     final file = '${dir.path}/filtered.hive';
     await GStorage.exportSettingsBox(file);
-    final readDir = await Directory('${dir.path}/read-export').create();
-    await File(file).copy('${readDir.path}/readexport.hive');
-    final backup = await Hive.openBox('readExport', path: readDir.path);
+    final backup = await Hive.openBox('filtered', path: dir.path);
     try {
-      for (final key in ['historySyncDeviceId', 'historySyncSequence',
-        'historySyncSnapshotInitialized']) {
-        expect(backup.containsKey(key), isFalse);
-      }
-      expect(backup.get('useDynamicColor'), isFalse);
+      expect(backup.toMap(), ordinary);
     } finally {
       await backup.close();
     }
+    await setting.clear();
+    await setting.putAll({'themeMode': 1, 'staleKey': true});
+    expect(await GStorage.restoreSettingsBox(file), ordinary.length);
+    expect(setting.toMap(), ordinary);
+  });
+
+  test('empty backup clears ordinary settings and preserves local keys', () async {
+    final file = '${dir.path}/empty.hive';
+    await GStorage.exportSettingsBox(file);
+    await setting.putAll({...ordinary, ...local});
+    expect(await GStorage.restoreSettingsBox(file), 0);
+    expect(setting.toMap(), local);
   });
 
   test('old backup preserves local state during concurrent history appends', () async {
@@ -77,9 +121,12 @@ void main() {
     await GStorage.putSetting(SettingsKeys.historySyncSequence, 900);
     await GStorage.putSetting(SettingsKeys.historySyncSnapshotInitialized, false);
     await GStorage.putSetting(SettingsKeys.useDynamicColor, true);
-    await Hive.box<dynamic>('setting').put('obsolete-fixture-key', 2);
+    await setting.putAll({
+      'bangumiAccessToken': 'local-token',
+      'webDavPasswd': 'local-password',
+      'obsolete-fixture-key': 2,
+    });
     final service = HistorySyncService.forTesting(dir);
-    final setting = Hive.box<dynamic>('setting');
     final protected = {'historySyncDeviceId', 'historySyncSequence',
       'historySyncSnapshotInitialized'};
     final events = <BoxEvent>[];
@@ -94,6 +141,8 @@ void main() {
       expect(GStorage.getSetting(SettingsKeys.historySyncSequence), 920);
       expect(GStorage.getSetting(SettingsKeys.historySyncSnapshotInitialized), isFalse);
       expect(GStorage.getSetting(SettingsKeys.useDynamicColor), isFalse);
+      expect(setting.get('bangumiAccessToken'), 'local-token');
+      expect(setting.get('webDavPasswd'), 'local-password');
       expect(setting.containsKey('obsolete-fixture-key'), isFalse);
       expect(events.where((e) => protected.contains(e.key) && e.deleted), isEmpty);
       expect(events.where((e) => e.key == 'historySyncDeviceId'), isEmpty);
@@ -113,10 +162,8 @@ void main() {
 
   test('fresh install ignores old device identity and generates its own', () async {
     final file = await legacyBackup();
-    final setting = Hive.box<dynamic>('setting');
-    await setting.deleteAll(['historySyncDeviceId', 'historySyncSequence',
-      'historySyncSnapshotInitialized']);
     await GStorage.restoreSettingsBox(file);
+    expect(setting.toMap(), {'useDynamicColor': false});
     expect(GStorage.getSetting(SettingsKeys.historySyncDeviceId), isEmpty);
     expect(GStorage.getSetting(SettingsKeys.historySyncSequence), 0);
     expect(GStorage.getSetting(SettingsKeys.historySyncSnapshotInitialized), isFalse);

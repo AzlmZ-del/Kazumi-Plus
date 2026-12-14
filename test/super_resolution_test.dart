@@ -1,12 +1,26 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kazumi/pages/player/controller/player_super_resolution.dart';
 import 'package:kazumi/pages/player/super_resolution_dialog.dart';
+import 'package:kazumi/services/shaders/shader_asset_service.dart';
 import 'package:kazumi/utils/constants.dart';
+import 'package:logger/logger.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+
+class _TestPaths extends PathProviderPlatform {
+  _TestPaths(this.directory);
+  final String directory;
+
+  @override
+  Future<String?> getApplicationSupportPath() async => directory;
+}
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   test('stored shader values preserve compatibility and reject unknown values', () {
     expect(SuperResolutionMode.fromStorageValue(-1), SuperResolutionMode.off);
     for (final mode in SuperResolutionMode.values) {
@@ -44,6 +58,41 @@ void main() {
     expect(mpvAnime4KShadersLiteCompute, containsAll([
       'Anime4K_Restore_CNN_M_Compute.glsl', 'Anime4K_Restore_CNN_S_Compute.glsl',
     ]));
+  });
+
+  test('refreshes stale shader assets and leaves current files untouched', () async {
+    final root = await Directory.systemTemp.createTemp('kazumi-shader-assets-');
+    final previousLevel = Logger.level;
+    final original = PathProviderPlatform.instance;
+    addTearDown(() async {
+      PathProviderPlatform.instance = original;
+      Logger.level = previousLevel;
+      await root.delete(recursive: true);
+    });
+    Logger.level = Level.off;
+    PathProviderPlatform.instance = _TestPaths(root.path);
+    final output = await Directory(p.join(root.path, 'anime_shaders')).create();
+    File shader(String name) => File(p.join(output.path, name));
+    final stale = shader('Anime4K_Restore_CNN_M_Compute.glsl');
+    final custom = shader('user-custom.glsl');
+    await stale.writeAsString('obsolete shader');
+    await custom.writeAsString('keep custom');
+    final service = ShaderAssetService();
+    await service.copyShadersToExternalDirectory();
+    expect(await custom.readAsString(), 'keep custom');
+    for (final size in ['S', 'M', 'VL']) {
+      for (final suffix in ['', '_Mobile']) {
+        final name = 'Anime4K_Restore_CNN_${size}_Compute$suffix.glsl';
+        final bundled = await rootBundle.load('assets/shaders/$name');
+        expect(await shader(name).readAsBytes(),
+            bundled.buffer.asUint8List(bundled.offsetInBytes, bundled.lengthInBytes),
+            reason: name);
+      }
+    }
+    await stale.setLastModified(DateTime(2020));
+    final modified = await stale.lastModified();
+    await service.copyShadersToExternalDirectory();
+    expect(await stale.lastModified(), modified);
   });
 
   Future<void> openDialog(WidgetTester tester,

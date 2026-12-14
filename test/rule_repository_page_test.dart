@@ -104,55 +104,45 @@ void main() {
     await directory.delete(recursive: true);
   });
 
-  testWidgets('lists the official repository with its address and rule count',
-      (tester) async {
-    await pumpPage(tester, buildController());
+  Finder inTile(String url, Finder matching) => find.descendant(
+        of: find.byKey(ValueKey(url)),
+        matching: matching,
+      );
 
-    expect(find.text('官方规则仓库'), findsOneWidget);
-    expect(find.text('个人规则仓库'), findsOneWidget);
-    // The scheme is stripped so long addresses stay readable in one line. Both
-    // built-ins live on the same raw host.
-    expect(find.textContaining('raw.githubusercontent.com'), findsNWidgets(2));
-    expect(find.text('1 条规则'), findsOneWidget);
-  });
+  for (final (url, title, status) in [
+    (RuleRepositoryList.officialUrl, '官方规则仓库', '已关闭'),
+    (RuleRepositoryList.personalUrl, '个人规则仓库', '1 条规则'),
+  ]) {
+    testWidgets('$title shows its default status and stays pinned',
+        (tester) async {
+      await pumpPage(tester, buildController());
 
-  testWidgets('the official repository cannot be dragged or deleted',
-      (tester) async {
-    await pumpPage(tester, buildController());
+      expect(inTile(url, find.text(title)), findsOneWidget);
+      expect(inTile(url, find.text(url)), findsOneWidget);
+      expect(inTile(url, find.text(status)), findsOneWidget);
+      expect(inTile(url, find.byIcon(Icons.drag_handle_rounded)), findsNothing);
 
-    // Both built-ins are pinned to the front, so neither renders a drag handle.
-    expect(find.byIcon(Icons.drag_handle_rounded), findsNothing);
+      await tester.tap(inTile(url, find.byIcon(Icons.more_vert_rounded)));
+      await tester.pumpAndSettle();
+      expect(find.text('编辑'), findsOneWidget);
+      expect(find.text('删除'), findsNothing);
+    });
+  }
 
-    await tester.tap(find.byIcon(Icons.more_vert_rounded).first);
-    await tester.pumpAndSettle();
-    expect(find.text('编辑'), findsOneWidget);
-    expect(find.text('删除'), findsNothing);
-  });
-
-  testWidgets('the personal repository cannot be dragged or deleted',
-      (tester) async {
-    await pumpPage(tester, buildController());
-
-    await tester.tap(find.byIcon(Icons.more_vert_rounded).last);
-    await tester.pumpAndSettle();
-    expect(find.text('编辑'), findsOneWidget);
-    expect(find.text('删除'), findsNothing);
-  });
+  const custom = RuleRepository(url: 'https://rules.example.com/');
 
   testWidgets('a third-party repository offers delete and a drag handle',
       (tester) async {
-    await store(
-      tester,
-      () => RulesRepositoryConfig.add(
-        const RuleRepository(url: 'https://rules.example.com/'),
-      ),
-    );
+    await store(tester, () => RulesRepositoryConfig.add(custom));
     await pumpPage(tester, buildController());
 
-    expect(find.text('rules.example.com'), findsOneWidget);
-    expect(find.byIcon(Icons.drag_handle_rounded), findsOneWidget);
+    expect(inTile(custom.url, find.text('rules.example.com')), findsOneWidget);
+    expect(
+      inTile(custom.url, find.byIcon(Icons.drag_handle_rounded)),
+      findsOneWidget,
+    );
 
-    await tester.tap(find.byIcon(Icons.more_vert_rounded).last);
+    await tester.tap(inTile(custom.url, find.byIcon(Icons.more_vert_rounded)));
     await tester.pumpAndSettle();
     expect(find.text('删除'), findsOneWidget);
   });
@@ -161,39 +151,32 @@ void main() {
       (tester) async {
     await store(
       tester,
-      () => RulesRepositoryConfig.add(
-        const RuleRepository(
-          url: 'https://rules.example.com/',
-          enabled: false,
-        ),
-      ),
+      () => RulesRepositoryConfig.add(custom.copyWith(enabled: false)),
     );
     await pumpPage(tester, buildController());
 
-    expect(find.text('已关闭'), findsOneWidget);
-    expect(find.text('1 条规则'), findsOneWidget); // official still counts
+    expect(inTile(custom.url, find.text('已关闭')), findsOneWidget);
+    expect(inTile(custom.url, find.textContaining('条规则')), findsNothing);
+    expect(
+      inTile(RuleRepositoryList.personalUrl, find.text('1 条规则')),
+      findsOneWidget,
+    );
   });
 
   testWidgets('an unreachable repository reads as unavailable', (tester) async {
-    await store(
-      tester,
-      () => RulesRepositoryConfig.add(
-        const RuleRepository(url: 'https://rules.example.com/'),
-      ),
-    );
+    await store(tester, () => RulesRepositoryConfig.add(custom));
     await pumpPage(tester, buildController(failing: {'rules.example.com'}));
 
-    expect(find.text('无法访问'), findsOneWidget);
+    expect(inTile(custom.url, find.text('无法访问')), findsOneWidget);
   });
 
-  testWidgets('an empty stored list falls back to the official repository',
+  testWidgets('an empty stored list restores both built-in repositories',
       (tester) async {
-    // `[]` and '' both mean "never configured", so the page always has at least
-    // the official repository to show and never renders an empty state.
     await store(tester, () => RulesRepositoryConfig.save(const []));
     await pumpPage(tester, buildController());
 
     expect(find.text('官方规则仓库'), findsOneWidget);
+    expect(find.text('个人规则仓库'), findsOneWidget);
     expect(find.text('添加规则仓库'), findsNothing);
   });
 }

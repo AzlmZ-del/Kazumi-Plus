@@ -43,7 +43,7 @@ void main() {
   });
 
   group('catalog aggregation', () {
-    test('loads the built-in repositories by default', () async {
+    test('loads only the personal repository by default', () async {
       final requested = <String>[];
       final controller = _controller(
         catalogLoader: (url) async {
@@ -54,40 +54,47 @@ void main() {
 
       final catalog = await controller.refreshPluginCatalog();
 
-      expect(requested, [
-        ApiEndpoints.pluginShop,
-        ApiEndpoints.personalPluginShop,
-      ]);
-      // Both list "alpha", so the earlier built-in keeps it.
-      expect(catalog.map((item) => item.name), ['alpha']);
-      expect(catalog.single.repositoryUrl, ApiEndpoints.pluginShop);
+      expect(requested, [ApiEndpoints.personalPluginShop]);
+      expect(catalog.single.name, 'alpha');
+      expect(catalog.single.repositoryUrl, ApiEndpoints.personalPluginShop);
     });
 
-    test('merges every enabled repository in configured order', () async {
-      await RulesRepositoryConfig.save([
-        const RuleRepository(url: 'https://a.example.com/rules/'),
-        const RuleRepository(url: 'https://b.example.com/rules/'),
+    test('requests and merges only enabled repositories in order', () async {
+      const first = 'https://a.example.com/rules/';
+      const second = 'https://b.example.com/rules/';
+      await RulesRepositoryConfig.save(const [
+        RuleRepository(url: ApiEndpoints.pluginShop, enabled: true),
+        RuleRepository(url: first),
+        RuleRepository(url: 'https://disabled.example.com/', enabled: false),
+        RuleRepository(url: second),
       ]);
+      final requested = <String>[];
       final controller = _controller(
-        catalogLoader: (url) async => [
-          for (final name in _catalogFor(url)) _item(name, '1.0'),
-        ],
+        catalogLoader: (url) async {
+          requested.add(url);
+          final name = switch (url) {
+            first => 'alpha',
+            second => 'beta',
+            _ => 'shared',
+          };
+          return [_item(name, '1.0')];
+        },
       );
 
       final catalog = await controller.refreshPluginCatalog();
 
-      expect(
-        catalog.map((item) => item.name),
-        ['official', 'alpha', 'beta'],
-      );
-      expect(
-        catalog.map((item) => item.repositoryUrl),
-        [
-          ApiEndpoints.pluginShop,
-          'https://a.example.com/rules/',
-          'https://b.example.com/rules/',
-        ],
-      );
+      expect(requested, [
+        ApiEndpoints.pluginShop,
+        ApiEndpoints.personalPluginShop,
+        first,
+        second,
+      ]);
+      expect(catalog.map((item) => item.name), ['shared', 'alpha', 'beta']);
+      expect(catalog.map((item) => item.repositoryUrl), [
+        ApiEndpoints.pluginShop,
+        first,
+        second,
+      ]);
     });
 
     test('keeps the first repository when two advertise the same name', () async {
@@ -97,8 +104,6 @@ void main() {
       ]);
       final controller = _controller(
         catalogLoader: (url) async {
-          // Only the two custom repositories advertise "shared"; the official
-          // repository stays silent so the conflict is between a and b.
           if (url.contains('a.example.com')) {
             return [_item('shared', '1.0', author: 'a')];
           }
@@ -122,31 +127,6 @@ void main() {
       expect(shadowed, hasLength(1));
       expect(shadowed.single.author, 'b');
       expect(shadowed.single.version, '2.0');
-    });
-
-    test('skips disabled repositories entirely', () async {
-      await RulesRepositoryConfig.save([
-        const RuleRepository(url: 'https://a.example.com/rules/'),
-        const RuleRepository(
-          url: 'https://b.example.com/rules/',
-          enabled: false,
-        ),
-      ]);
-      final requested = <String>[];
-      final controller = _controller(
-        catalogLoader: (url) async {
-          requested.add(url);
-          return [_item('alpha', '1.0')];
-        },
-      );
-
-      await controller.refreshPluginCatalog();
-
-      expect(requested, [
-        ApiEndpoints.pluginShop,
-        ApiEndpoints.personalPluginShop,
-        'https://a.example.com/rules/',
-      ]);
     });
 
     test('returns an empty catalog when every repository is disabled', () async {
@@ -201,10 +181,13 @@ void main() {
     });
 
     test('throws when no repository could be reached', () async {
-      await RulesRepositoryConfig.save([
-        const RuleRepository(url: 'https://a.example.com/rules/'),
-        const RuleRepository(url: 'https://b.example.com/rules/'),
-      ]);
+      const repositories = [
+        RuleRepository(url: ApiEndpoints.pluginShop, enabled: true),
+        RuleRepository(url: ApiEndpoints.personalPluginShop),
+        RuleRepository(url: 'https://a.example.com/rules/'),
+        RuleRepository(url: 'https://b.example.com/rules/'),
+      ];
+      await RulesRepositoryConfig.save(repositories);
       final controller = _controller(
         catalogLoader: (url) async => throw StateError('down: $url'),
       );
@@ -214,7 +197,10 @@ void main() {
         throwsA(isA<StateError>()),
       );
 
-      expect(controller.repositoryFailures, hasLength(4));
+      expect(
+        controller.repositoryFailures.map((failure) => failure.repositoryUrl),
+        repositories.map((repository) => repository.url),
+      );
       expect(controller.isPluginCatalogFresh, isFalse);
       expect(controller.pluginHTTPList, isEmpty);
     });
@@ -376,21 +362,6 @@ PluginsController _controller({
     pluginJsonWriter: (_) async {},
     errorReporter: (_, _, _) {},
   );
-}
-
-List<String> _catalogFor(String url) {
-  if (url == ApiEndpoints.pluginShop) {
-    return ['official'];
-  }
-  // The personal repository has no rules in these fixtures, so it stays silent
-  // and cannot shadow the custom repositories under test.
-  if (url == ApiEndpoints.personalPluginShop) {
-    return const [];
-  }
-  if (url.contains('a.example.com')) {
-    return ['alpha'];
-  }
-  return ['beta'];
 }
 
 PluginHTTPItem _item(String name, String version, {String author = 'a'}) {

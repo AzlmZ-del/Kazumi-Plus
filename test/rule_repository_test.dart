@@ -3,33 +3,35 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kazumi/modules/plugin/rule_repository.dart';
 import 'package:kazumi/request/config/api_endpoints.dart';
+import 'package:kazumi/request/config/rules_repository_config.dart';
 
 void main() {
   group('RuleRepository', () {
-    test('falls back to the repository name in the URL when no label is set',
-        () {
-      const repository = RuleRepository(url: 'https://example.com/rules/');
-
-      // The path segment beats the host: a user who pasted a repository URL
-      // wants to see which repository it is, not which CDN serves it.
-      expect(repository.displayLabel, 'rules');
-      expect(repository.label, isEmpty);
-    });
-
-    test('falls back to the host when the URL has no usable path', () {
-      const repository = RuleRepository(url: 'https://example.com/');
-
-      expect(repository.displayLabel, 'example.com');
-      expect(repository.label, isEmpty);
-    });
+    const personal =
+        'https://raw.githubusercontent.com/AzlmZ-del/Kazumi-Plus-Rules/main/';
+    const labels = {
+      personal: 'Kazumi-Plus-Rules',
+      '${personal}index.json': 'Kazumi-Plus-Rules',
+      'https://cdn.jsdelivr.net/gh/AzlmZ-del/Kazumi-Plus-Rules@main/': 'Kazumi-Plus-Rules',
+      'https://raw.gitcode.com/gh_mirrors/ka/KazumiRules/raw/main/': 'KazumiRules',
+      'https://gitlab.com/owner/rules-repo/-/raw/main/': 'rules-repo',
+      'https://example.com/mirror/rules/': 'rules',
+      'https://example.com': 'example.com',
+    };
+    for (final entry in labels.entries) {
+      test('infers a display label from ${entry.key}', () {
+        final repository = RuleRepository(
+          url: RulesRepositoryConfig.baseUri(entry.key),
+        );
+        expect(repository.displayLabel, entry.value);
+        expect(repository.label, isEmpty);
+      });
+    }
 
     test('uses the label when provided', () {
-      const repository = RuleRepository(
-        url: 'https://example.com/rules/',
-        label: '我的镜像',
-      );
-
+      const repository = RuleRepository(url: personal, label: '我的镜像');
       expect(repository.displayLabel, '我的镜像');
+      expect(repository.inferredLabel, 'Kazumi-Plus-Rules');
     });
 
     test('recognizes the official repository', () {

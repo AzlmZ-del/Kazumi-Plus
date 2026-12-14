@@ -55,9 +55,10 @@ void main() {
     r'quote " slash \ and { }',
   ]) {
     test('string content does not affect framing: $text', () async {
+      final received = expectChat(text);
       peer.add([..._chat(text), ..._chat('next')]);
       await peer.flush();
-      await expectChat(text);
+      await received;
       await expectChat('next');
       expect(errors, isEmpty);
     });
@@ -215,9 +216,10 @@ void main() {
     test(
       'reports an invalid frame and receives the next valid frame ($bad)',
       () async {
+        final recovered = expectChat('recovered');
         peer.add([...bad, ..._chat('recovered')]);
         await peer.flush();
-        await expectChat('recovered');
+        await recovered;
         await pumpEventQueue();
         expect(errors, hasLength(1));
         expect(errors.single, isA<SyncplayProtocolException>());

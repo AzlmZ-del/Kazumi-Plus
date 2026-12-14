@@ -240,7 +240,8 @@ void main() {
       find.byKey(const ValueKey('agenda-axis-column')),
     );
 
-    // The dot center and the line center must share the same x.
+    expect(dotRect.width, moreOrLessEquals(6.0, epsilon: 0.01));
+    expect(lineRect.width, moreOrLessEquals(1.5, epsilon: 0.01));
     expect(
       dotRect.center.dx,
       moreOrLessEquals(lineRect.center.dx, epsilon: 0.01),
@@ -283,16 +284,6 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
     expect(dotColor(1), Colors.green);
     expect(lineColor(1), Colors.green);
-  });
-
-  testWidgets('纯数字集名不与集数重复（第 8 话 · 08）', (tester) async {
-    // EpisodeLabelService treats `08` as a placeholder and strips it; this verifies the resulting label.
-    await tester.pumpWidget(
-      _host(groupAgenda([_entry(1, hour: 20, label: '第 8 话', nameCn: 'A')])),
-    );
-    await tester.pump();
-    expect(find.text('第 8 话'), findsOneWidget);
-    expect(find.textContaining('· 08'), findsNothing);
   });
 
   testWidgets('评分行：星级 + 一位小数分数，与分数同高', (tester) async {
@@ -510,34 +501,6 @@ void main() {
     final pendingStyle = tester.widget<Text>(find.text('待定')).style!;
     final timeStyle = tester.widget<Text>(find.text('22:56')).style!;
     expect(timeStyle.fontSize, greaterThanOrEqualTo(pendingStyle.fontSize!));
-  });
-
-  testWidgets('圆点更大、竖线更粗，且仍完全落在列内', (tester) async {
-    await tester.pumpWidget(
-      _host(groupAgenda([_entry(1, hour: 22, minute: 56, nameCn: 'A')])),
-    );
-    await tester.pump();
-
-    final dotRect = tester.getRect(
-      find.byKey(const ValueKey('agenda-axis-dot')),
-    );
-    final lineRect = tester.getRect(
-      find.byKey(const ValueKey('agenda-axis-line')),
-    );
-    final columnRect = tester.getRect(
-      find.byKey(const ValueKey('agenda-axis-column')),
-    );
-
-    // Dot diameter 6, line width 1.5: more presence than the previous 5 / 1.0.
-    expect(dotRect.width, moreOrLessEquals(6.0, epsilon: 0.01));
-    expect(lineRect.width, moreOrLessEquals(1.5, epsilon: 0.01));
-    // Centers still align.
-    expect(
-      dotRect.center.dx,
-      moreOrLessEquals(lineRect.center.dx, epsilon: 0.01),
-    );
-    // Even enlarged, it must not cross the bounds and get clipped.
-    expect(dotRect.right, lessThanOrEqualTo(columnRect.right + 0.01));
   });
 
   testWidgets('长标题与长文案不溢出', (tester) async {
