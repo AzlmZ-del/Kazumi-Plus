@@ -10,11 +10,7 @@ import 'package:kazumi/services/platform/tray_service.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('tray support excludes Linux and mobile platforms', () {
-    expect(TrayService.isSupported, Platform.isWindows || Platform.isMacOS);
-  });
-
-  test('initialization and disposal obey platform support and icon ownership', () async {
+  test('desktop tray uses the platform icon and removes it only once', () async {
     final calls = <MethodCall>[];
     const channel = MethodChannel('tray_manager');
     final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -26,18 +22,28 @@ void main() {
     await TrayService.dispose();
     expect(calls, isEmpty);
     await TrayService.initialize();
-    if (TrayService.isSupported) {
-      expect(calls.map((call) => call.method), ['setIcon', 'setToolTip', 'setContextMenu']);
-      expect(calls[1].arguments['toolTip'], 'Kazumi Plus');
-      await TrayService.dispose();
-      expect(calls.last.method, 'destroy');
-      final count = calls.length;
-      await TrayService.dispose();
-      expect(calls, hasLength(count));
+    expect(calls.map((call) => call.method), [
+      'setIcon',
+      if (!Platform.isLinux) 'setToolTip',
+      'setContextMenu',
+    ]);
+    final icon = (calls.first.arguments['iconPath'] as String).replaceAll('\\', '/');
+    if (Platform.isWindows) {
+      expect(icon, endsWith('assets/images/logo/logo_lanczos.ico'));
+    } else if (Platform.environment.containsKey('FLATPAK_ID') ||
+        Platform.environment.containsKey('SNAP')) {
+      expect(icon, endsWith('io.github.Predidit.Kazumi'));
     } else {
-      await TrayService.dispose();
-      expect(calls, isEmpty);
+      expect(icon, endsWith('assets/images/logo/logo_rounded.png'));
     }
+    if (!Platform.isLinux) {
+      expect(calls[1].arguments['toolTip'], 'Kazumi Plus');
+    }
+    await TrayService.dispose();
+    expect(calls.last.method, 'destroy');
+    final count = calls.length;
+    await TrayService.dispose();
+    expect(calls, hasLength(count));
   });
 
   Future<void> open(WidgetTester tester, ValueChanged<ExitDialogResult?> result) async {
@@ -51,18 +57,16 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('dialog offers only supported actions and a valid default', (tester) async {
+  testWidgets('dialog offers both actions and defaults to the tray', (tester) async {
     ExitDialogResult? result;
     await open(tester, (value) => result = value);
-    expect(find.byType(RadioListTile<ExitDialogAction>),
-        findsNWidgets(TrayService.isSupported ? 2 : 1));
+    expect(find.byType(RadioListTile<ExitDialogAction>), findsNWidgets(2));
     final rows = tester.widgetList<SplitListRow>(find.byType(SplitListRow)).toList();
     expect(rows.first.first, isTrue);
     expect(rows.last.last, isTrue);
     await tester.tap(find.byType(FilledButton));
     await tester.pumpAndSettle();
-    expect(result!.action, TrayService.isSupported
-        ? ExitDialogAction.minimizeToTray : ExitDialogAction.exit);
+    expect(result!.action, ExitDialogAction.minimizeToTray);
     expect(result!.rememberChoice, isFalse);
   });
 
