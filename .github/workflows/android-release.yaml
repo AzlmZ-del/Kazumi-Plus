@@ -1,29 +1,34 @@
 ---
-    name: "android release"
+    name: "release (apk + windows zip + msix)"
 
-    # 个人自用：只出 Android APK，并挂到 tag 对应的 Release 上。
+    # 一次运行出 Android APK、Windows ZIP、MSIX 三个包，全部在 Actions 里构建，
+    # 三包齐了再由 publish 一次性挂到该 tag 的 Release 上（不再本地补传）。
     # App 内的「检查更新」读 /releases/latest，所以 tag 必须是裸版本号
     # （2.4.0 这种），不能带 v 前缀 —— needUpdate() 按 '.' 分段 int.parse。
+    #
+    # 只手动触发：推 tag 不会自动发版，需要先在 Actions 页面点 Run workflow
+    # 并填版本号。这样可以先建 tag 核对说明，想发时再决定什么时候出包。
+    #
+    # Windows 沿用未签名 MSIX（与 2.6.5 及更早版本一致）：本 fork 没有
+    # SIGNPATH_API_TOKEN，不要在这里引入需要签名令牌的步骤。
     #
     # 速度优化（相比最初的 8 分半）：
     #   1. 只出 arm64 —— 三个 ABI 各编一遍 C++ bridge 和 AOT，单架构省掉 2/3
     #   2. 缓存 Gradle 发行包 + 依赖 —— 冷启动那 119 秒的空档全在这里
     #   3. 缓存 PUB_CACHE —— build 步骤内隐式 pub get 不再重新下载
     #   4. 缓存 Flutter SDK
-    #   5. concurrency 会取消同一 tag 的重复触发
+    #   5. concurrency 会取消同一版本号的重复触发
+    #   6. Android 与 Windows 并行，总耗时取两者的较大值
     on:
-      push:
-        tags:
-          - "[0-9]*"
       workflow_dispatch:
         inputs:
           tag:
-            description: '要发布的版本号，必须与 pubspec.yaml 的 version 一致，如 2.4.0'
+            description: '要发布的版本号，必须与 pubspec.yaml 的 version 一致，且已存在同名 tag，如 2.4.0'
             required: true
 
-    # 同一个 tag 重复触发时，取消旧的那次，避免排队
+    # 同一个版本号重复触发时，取消旧的那次，避免排队
     concurrency:
-      group: android-release-${{ github.event.inputs.tag || github.ref_name }}
+      group: release-${{ inputs.tag }}
       cancel-in-progress: true
 
     env:
@@ -39,22 +44,18 @@
 
     jobs:
       build-android:
-        name: "build & release apk"
+        name: "build apk"
         runs-on: "ubuntu-latest"
         timeout-minutes: 25
         permissions:
-          contents: write
+          contents: read
         steps:
           - name: Resolve tag
             id: tag
             env:
               INPUT_TAG: ${{ inputs.tag }}
             run: |
-              if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
-                tag="$INPUT_TAG"
-              else
-                tag="${GITHUB_REF#refs/tags/}"
-              fi
+              tag="$INPUT_TAG"
               if [[ ! "$tag" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]?)\.[0-9]$ ]]; then
                 echo "::error::Invalid release tag"
                 exit 1
@@ -174,6 +175,188 @@
             run: rm -f android/kazumi-release.jks android/key.properties
             shell: bash
 
+          - name: Upload APK
+            uses: actions/upload-artifact@v4
+            with:
+              name: KazumiPlus-${{ steps.tag.outputs.tag }}-android-arm64-v8a
+              path: KazumiPlus-${{ steps.tag.outputs.tag }}-android-arm64-v8a.apk
+              if-no-files-found: error
+
+      build-windows:
+        name: "build windows zip + msix"
+        runs-on: "windows-latest"
+        timeout-minutes: 45
+        permissions:
+          contents: read
+        steps:
+          - name: Resolve tag
+            id: tag
+            env:
+              INPUT_TAG: ${{ inputs.tag }}
+            shell: pwsh
+            run: |
+              $tag = "$env:INPUT_TAG"
+              if ($tag -notmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]?)\.[0-9]$') { throw 'Invalid release tag' }
+              "tag=$tag" >> $env:GITHUB_OUTPUT
+
+          - name: Clone repository
+            uses: actions/checkout@v4
+            with:
+              ref: refs/tags/${{ steps.tag.outputs.tag }}
+
+          - name: Verify tag matches pubspec version
+            env:
+              RELEASE_TAG: ${{ steps.tag.outputs.tag }}
+            shell: pwsh
+            run: |
+              $pubVersion = (Select-String -Path pubspec.yaml -Pattern '^version:' |
+                ForEach-Object { $_.Line -replace '^version:\s*', '' -replace '\+.*$', '' })
+              if ($pubVersion -ne $env:RELEASE_TAG) { throw 'Tag and pubspec version differ' }
+
+          - name: Enable Git longpaths
+            shell: pwsh
+            run: git config --system core.longpaths true
+
+          - name: Ensure unzip is available for flutter-action
+            shell: pwsh
+            run: |
+              if (-not (Get-Command unzip.exe -ErrorAction SilentlyContinue)) {
+                choco install unzip --yes --no-progress
+              }
+              Get-Command unzip.exe -ErrorAction Stop
+
+          - name: Set up Flutter
+            uses: subosito/flutter-action@v2.16.0
+            with:
+              channel: stable
+
+          - name: Set up Java
+            uses: actions/setup-java@v4
+            with:
+              distribution: 'temurin'
+              java-version: '18'
+
+          - name: Get Flutter dependencies
+            run: flutter pub get
+
+          - name: Build Windows
+            shell: pwsh
+            run: >-
+              flutter build windows --release
+              --dart-define=DANDANAPI_APPID=$env:DANDANAPI_APPID
+              --dart-define=DANDANAPI_KEY=$env:DANDANAPI_KEY
+              --dart-define=KAZUMI_APPID=$env:KAZUMI_APPID
+              --dart-define=KAZUMI_KEY=$env:KAZUMI_KEY
+
+          # getUpdateFilePatterns(windowsPortable) == ['windows', '.zip']，
+          # 便携版用户的资产名必须含 "windows" 与 ".zip"。
+          - name: Package ZIP
+            shell: pwsh
+            env:
+              RELEASE_TAG: ${{ steps.tag.outputs.tag }}
+            run: Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath "KazumiPlus-$env:RELEASE_TAG-windows.zip"
+
+          # msix:create 要在工程目录里跑（读 pubspec 的 msix_config），
+          # 但不允许它再编一次 Flutter，所以把已有产物和依赖解析结果拷进暂存目录，
+          # 用 --build-windows false 只做打包。
+          - name: Stage MSIX project input
+            shell: pwsh
+            run: |
+              $stage = Join-Path $env:RUNNER_TEMP 'msix-project'
+              New-Item -ItemType Directory -Path (Join-Path $stage 'build/windows/x64/runner') -Force | Out-Null
+              Copy-Item pubspec.yaml, pubspec.lock -Destination $stage
+              Copy-Item .dart_tool -Destination $stage -Recurse
+              Copy-Item assets -Destination $stage -Recurse
+              Copy-Item build/windows/x64/runner/Release -Destination (Join-Path $stage 'build/windows/x64/runner') -Recurse
+
+          # getUpdateFilePatterns(windowsMsix) == ['windows', '.msix']。
+          # 与既有 Release 一致，出未签名 MSIX。
+          - name: Package unsigned MSIX
+            shell: pwsh
+            working-directory: ${{ runner.temp }}/msix-project
+            env:
+              RELEASE_TAG: ${{ steps.tag.outputs.tag }}
+            run: >-
+              dart run msix:create
+              --build-windows false
+              --install-certificate false
+              --sign-msix false
+              --version "$env:RELEASE_TAG.0"
+              --architecture x64
+              --output-path artifacts
+              --output-name "KazumiPlus-$env:RELEASE_TAG-windows"
+
+          # 把 MSIX 挪回工作区根目录，两个资产的 artifact 内部路径才是平的，
+          # publish 侧下载后可直接用 release-assets/* 通配。
+          - name: Collect MSIX
+            shell: pwsh
+            run: |
+              Copy-Item "$env:RUNNER_TEMP/msix-project/artifacts/*.msix" .
+              Get-ChildItem *.msix | Select-Object Name, Length
+
+          - name: Upload Windows packages
+            uses: actions/upload-artifact@v4
+            with:
+              name: KazumiPlus-${{ steps.tag.outputs.tag }}-windows
+              path: |
+                KazumiPlus-${{ steps.tag.outputs.tag }}-windows.zip
+                KazumiPlus-${{ steps.tag.outputs.tag }}-windows.msix
+              if-no-files-found: error
+
+      publish:
+        name: "publish release"
+        needs: [build-android, build-windows]
+        runs-on: "ubuntu-latest"
+        timeout-minutes: 10
+        permissions:
+          contents: write
+          # download-artifact 需要读本仓 artifact
+          actions: read
+        steps:
+          - name: Resolve tag
+            id: tag
+            env:
+              INPUT_TAG: ${{ inputs.tag }}
+            run: |
+              tag="$INPUT_TAG"
+              if [[ ! "$tag" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]?)\.[0-9]$ ]]; then
+                echo "::error::Invalid release tag"
+                exit 1
+              fi
+              printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+            shell: bash
+
+          - name: Clone repository
+            uses: actions/checkout@v4
+            with:
+              ref: refs/tags/${{ steps.tag.outputs.tag }}
+              fetch-depth: 0
+
+          # 不能落进 assets/ —— 那是仓库自己的 Flutter 资源目录，
+          # 混进去会让 files 通配连 assets/images 之类的目录一起抓。
+          - name: Download build outputs
+            uses: actions/download-artifact@v4
+            with:
+              pattern: KazumiPlus-${{ steps.tag.outputs.tag }}-*
+              path: release-assets
+              merge-multiple: true
+
+          # 三包缺一就不发版：宁可这次没有 Release，也不要重现
+          # 「APK 先上、Windows 隔几天才补」的半个版本。
+          - name: Verify all three packages present
+            env:
+              RELEASE_TAG: ${{ steps.tag.outputs.tag }}
+            run: |
+              for suffix in android-arm64-v8a.apk windows.zip windows.msix; do
+                file="release-assets/KazumiPlus-$RELEASE_TAG-$suffix"
+                if [ ! -f "$file" ]; then
+                  echo "::error::Missing asset $(basename "$file")"
+                  exit 1
+                fi
+              done
+              ls -l release-assets
+            shell: bash
+
           # 更新内容写在 annotated tag 的消息里，这里原样取出来当 Release 正文。
           # 轻量 tag 的 %(contents) 是它指向那个 commit 的提交信息，会混进无关内容，
           # 所以先确认 cat-file -t 是 "tag" 才采用。
@@ -185,7 +368,7 @@
                 git tag -l --format='%(contents)' "$tag" > release-notes.md
               fi
               if [ ! -s release-notes.md ]; then
-                printf '个人自用，非官方。安装包只出 `arm64-v8a`。\n' > release-notes.md
+                printf '个人自用，非官方。安装包：Android `arm64-v8a` APK、Windows 便携 ZIP、Windows 未签名 MSIX。\n' > release-notes.md
               fi
               cat release-notes.md
             shell: bash
@@ -196,5 +379,5 @@
               tag_name: ${{ steps.tag.outputs.tag }}
               name: ${{ steps.tag.outputs.tag }}
               body_path: release-notes.md
-              files: KazumiPlus-${{ steps.tag.outputs.tag }}-android-arm64-v8a.apk
+              files: release-assets/*
               fail_on_unmatched_files: true
