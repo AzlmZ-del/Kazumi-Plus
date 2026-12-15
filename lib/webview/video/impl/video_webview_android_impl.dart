@@ -4,6 +4,8 @@ import 'package:kazumi/webview/video/video_webview_controller.dart';
 import 'package:flutter_inappwebview_platform_interface/flutter_inappwebview_platform_interface.dart';
 import 'package:kazumi/utils/media.dart';
 import 'package:kazumi/utils/http_headers.dart';
+import 'package:kazumi/utils/m3u8_parser.dart';
+import 'package:kazumi/services/video_source/video_source_format.dart';
 
 class VideoWebviewAndroidImpl
     extends VideoWebviewController<PlatformInAppWebViewController> {
@@ -11,6 +13,120 @@ class VideoWebviewAndroidImpl
   bool hasInjectedScripts = false;
   bool shouldInjectIframeRedirect = false;
   bool useLegacyParser = false;
+  String? _hlsSource;
+  String? _pendingUrl;
+  Timer? _fallback;
+  bool _savingPlaylist = false;
+
+  void _clearPlaylist() {
+    _savingPlaylist = false;
+    _fallback?.cancel();
+    _fallback = null;
+    _pendingUrl = null;
+    _hlsSource = null;
+  }
+
+  void _resolve(
+    String url, {
+    VideoSourceFormat format = VideoSourceFormat.auto,
+  }) {
+    _clearPlaylist();
+    isIframeLoaded = true;
+    isVideoSourceLoaded = true;
+    videoLoadingEventController.add(false);
+    notifyVideoSourceResolved(url, format: format);
+  }
+
+  // Native interception and the JS bridge run on different queues.
+  void interceptPlaylist(String url) {
+    if (_pendingUrl != null || isVideoSourceLoaded) return;
+    _pendingUrl = url;
+    _scheduleFallback(url);
+  }
+
+  void _scheduleFallback(String url) {
+    _fallback?.cancel();
+    final delay = _hlsSource == url
+        ? const Duration(seconds: 2)
+        : const Duration(milliseconds: 100);
+    _fallback = Timer(delay, () => _resolve(url));
+  }
+
+  Future<void> handleHlsPlaylist(List<dynamic> args) async {
+    if (isVideoSourceLoaded || _savingPlaylist) return;
+    if (args.isEmpty || args.first is! String) return;
+    final url = args.first as String;
+    if (args.length == 1) {
+      if (_hlsSource == url || (_pendingUrl != null && _pendingUrl != url)) {
+        return;
+      }
+      _hlsSource = url;
+      if (_pendingUrl == url) _scheduleFallback(url);
+      return;
+    }
+    if (url != _pendingUrl || url != _hlsSource) return;
+    final body = args[1];
+    final playlist = body is String ? _processedPlaylist(url, body) : null;
+    if (playlist == null) {
+      _resolve(url);
+      return;
+    }
+    final pending = _fallback;
+    _savingPlaylist = true;
+    try {
+      final file = await savePlaylist(playlist);
+      if (pending == _fallback) {
+        _resolve(file.path, format: VideoSourceFormat.hls);
+      }
+    } on Exception {
+      if (pending == _fallback) _resolve(url);
+    }
+  }
+
+  // Only materialize a complete media playlist with remote segment and map URIs.
+  String? _processedPlaylist(String url, String body) {
+    if (body.length > 1048576) return null;
+    if (!_isRemote(url) || body.contains('\x00')) return null;
+    final text = body.replaceAll('\r\n', '\n').trim();
+    if (text.contains('\r') ||
+        !text.startsWith('#EXTM3U\n') ||
+        !text.endsWith('\n#EXT-X-ENDLIST')) {
+      return null;
+    }
+    final playlist = M3u8Parser.absolutizeUris(text, url);
+    final metadata = RegExp(
+      r'^#EXT-X-((VERSION|TARGETDURATION|MEDIA-SEQUENCE):\d+|DISCONTINUITY|PLAYLIST-TYPE:VOD|INDEPENDENT-SEGMENTS)$',
+    );
+    final map = RegExp(r'^#EXT-X-MAP:URI="([^"]+)"$');
+    final duration = RegExp(r'^#EXTINF:\d+(\.\d+)?,');
+    var segments = 0;
+    var needsSegment = false;
+    final lines = playlist.split('\n');
+    for (var i = 1; i < lines.length - 1; i++) {
+      final line = lines[i].trim();
+      if (line.isEmpty || metadata.hasMatch(line)) continue;
+      if (duration.hasMatch(line)) {
+        if (needsSegment) return null;
+        needsSegment = true;
+      } else if (line.startsWith('#')) {
+        final uri = map.firstMatch(line)?[1];
+        if (uri == null || !_isRemote(uri)) return null;
+      } else {
+        if (!needsSegment || !_isRemote(line)) return null;
+        needsSegment = false;
+        segments++;
+      }
+    }
+    return segments > 0 && !needsSegment ? playlist : null;
+  }
+
+  bool _isRemote(String value) {
+    final uri = Uri.tryParse(value);
+    return uri != null &&
+        uri.host.isNotEmpty &&
+        uri.userInfo.isEmpty &&
+        (uri.scheme == 'http' || uri.scheme == 'https');
+  }
 
   @override
   Future<void> init({
@@ -41,22 +157,18 @@ class VideoWebviewAndroidImpl
         onLoadStop: (controller, url) {
           logEventController.add('loading completed: $url');
         },
-        // Network-layer fallback: injected scripts only see the main document
-        // and miss players inside cross-origin iframes, so intercept media
-        // requests from every frame here.
+        // Native interception also covers frames without access to the JS bridge.
         shouldInterceptRequest: (controller, request) async {
           if (useLegacyParser || isVideoSourceLoaded) return null;
           final url = request.url.toString();
           final lower = url.toLowerCase();
           if (_isAdUrl(lower)) return null;
-          if (_isM3U8Url(lower) ||
-              _isRangeVideoRequest(lower, request.headers)) {
-            logEventController.add('Native intercepted video URL: $url');
-            isIframeLoaded = true;
-            isVideoSourceLoaded = true;
-            videoLoadingEventController.add(false);
-            unloadPage();
-            notifyVideoSourceResolved(url);
+          if (_isM3U8Url(lower) && request.method == 'GET') {
+            interceptPlaylist(url);
+          } else if (_pendingUrl == null &&
+              (_isM3U8Url(lower) ||
+                  _isRangeVideoRequest(lower, request.headers))) {
+            _resolve(url);
           }
           return null;
         },
@@ -134,6 +246,10 @@ class VideoWebviewAndroidImpl
         },
       );
     } else {
+      webviewController?.addJavaScriptHandler(
+        handlerName: 'HlsPlaylistBridge',
+        callback: handleHlsPlaylist,
+      );
       logEventController.add('Adding VideoBridgeDebug handler');
       webviewController?.addJavaScriptHandler(
         handlerName: 'VideoBridgeDebug',
@@ -141,6 +257,14 @@ class VideoWebviewAndroidImpl
           String message = args[0].toString();
           logEventController.add('Callback received: $message');
           if (message.contains('http') && !isVideoSourceLoaded) {
+            if (_savingPlaylist) return;
+            if (_pendingUrl != null && message != _pendingUrl) return;
+            if (_pendingUrl == message &&
+                _hlsSource == message &&
+                args.length == 1) {
+              return;
+            }
+            _clearPlaylist();
             logEventController.add('Loading video source: $message');
             isIframeLoaded = true;
             isVideoSourceLoaded = true;
@@ -156,6 +280,45 @@ class VideoWebviewAndroidImpl
       );
     }
   }
+
+  static const hlsCaptureScript = r'''
+    (() => {
+      const installed = new WeakSet();
+      function install() {
+        const Hls = window.Hls;
+        if (typeof Hls?.prototype?.loadSource !== 'function' ||
+            !Hls.Events?.LEVEL_LOADED || installed.has(Hls)) return;
+        installed.add(Hls);
+        const loadSource = Hls.prototype.loadSource;
+        Hls.prototype.loadSource = function(source) {
+          try {
+            const url = new URL(source, document.baseURI);
+            url.hash = '';
+            if (/^https?:$/.test(url.protocol) && /\.m3u8$/i.test(url.pathname)) {
+              const bridge = window.flutter_inappwebview?.callHandler ? window.flutter_inappwebview : window.top.flutter_inappwebview;
+              const send = (...args) => bridge?.callHandler('HlsPlaylistBridge', url.href, ...args);
+              this.once(Hls.Events.LEVEL_LOADED, (_, data) => {
+                const text = data?.details?.m3u8;
+                const raw = data?.networkDetails?.response;
+                const binary = raw instanceof ArrayBuffer && raw.byteLength > 0 &&
+                    !new TextDecoder().decode(raw.slice(0, 32)).trimStart().startsWith('#EXTM3U');
+                const processed = binary && data?.details?.url === url.href &&
+                    typeof text === 'string' && text.length <= 1048576 &&
+                    text.trimStart().startsWith('#EXTM3U') && text.includes('#EXT-X-ENDLIST');
+                send(processed ? text : null);
+              });
+              send();
+            }
+          } catch (_) {}
+          return loadSource.apply(this, arguments);
+        };
+      }
+      document.addEventListener('load', e => {
+        if (e.target.tagName === 'SCRIPT') install();
+      }, true);
+      install();
+    })();
+  ''';
 
   Future<void> addUserScripts(bool useLegacyParser) async {
     final List<UserScript> scripts = [];
@@ -308,6 +471,13 @@ class VideoWebviewAndroidImpl
     """;
       scripts.add(
         UserScript(
+          source: hlsCaptureScript,
+          forMainFrameOnly: false,
+          injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
+        ),
+      );
+      scripts.add(
+        UserScript(
           source: blobParserScript,
           injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
         ),
@@ -325,13 +495,17 @@ class VideoWebviewAndroidImpl
 
   @override
   Future<void> unloadPage() async {
-    await webviewController!.loadUrl(
+    _clearPlaylist();
+    isVideoSourceLoaded = true;
+    await webviewController?.loadUrl(
       urlRequest: URLRequest(url: WebUri("about:blank")),
     );
   }
 
   @override
   Future<void> dispose() async {
+    _clearPlaylist();
+    isVideoSourceLoaded = true;
     await headlessWebView?.dispose();
     headlessWebView = null;
     webviewController = null;

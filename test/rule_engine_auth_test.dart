@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
 import 'package:kazumi/plugins/api_auth_config.dart';
@@ -49,7 +50,7 @@ class _ScriptedSender {
       .length;
 }
 
-RuleExecutionConfig _config({ApiAuthConfig? auth}) {
+RuleExecutionConfig _config({ApiAuthConfig? auth, ApiPlayConfig? play}) {
   return RuleExecutionConfig(
     pluginName: 'test-rule',
     baseUrl: 'https://example.org',
@@ -66,6 +67,7 @@ RuleExecutionConfig _config({ApiAuthConfig? auth}) {
     chapterApiConfig: ApiChapterConfig(),
     antiCrawlerConfig: AntiCrawlerConfig.empty(),
     auth: auth,
+    play: play,
   );
 }
 
@@ -177,6 +179,130 @@ void main() {
     expect(sender.sent.single.headers['authorization'], 'persistent');
     expect(sender.loginCalls, 0);
     expect(PluginCredentialsStore.instance.tokenFor('test-rule'), 'persistent');
+  });
+
+  group('playback cached-token recovery', () {
+    const endpoint = 'https://example.org/api/play?episode=1';
+    const media = 'https://example.org/video.m3u8';
+    const success = '{"data":{"url":"$media"}}';
+    final unauthorized = NetworkException(
+      type: NetworkExceptionType.badResponse,
+      message: 'unauthorized',
+      statusCode: 401,
+    );
+
+    test('refreshes once and replays the exact request with the new token', () async {
+      await _saveCredentials();
+      await PluginCredentialsStore.instance.saveToken('test-rule', 'old');
+      final sender = _ScriptedSender([
+        unauthorized, '{"data":{"token":"new"}}', success,
+      ]);
+      final engine = RuleEngine(
+        logFailures: false,
+        requestExecutor: DefaultRuleRequestExecutor(textSender: sender.call),
+      );
+      final play = ApiPlayConfig(
+        request: ApiRequestConfig(
+          method: 'POST',
+          url: endpoint,
+          bodyType: ApiBodyType.json,
+          body: {'episode': '@episodeUrl'},
+          headers: {'X-Client': 'test'},
+        ),
+      );
+      expect(
+        await engine.resolvePlayUrl(
+          _config(auth: login, play: play),
+          'episode-one',
+        ),
+        media,
+      );
+      expect(sender.loginCalls, 1);
+      expect(sender.sent.first.headers['authorization'], 'old');
+      expect(sender.sent.last.headers['authorization'], 'new');
+      expect(sender.sent.last.request.url, sender.sent.first.request.url);
+      expect(sender.sent.last.request.method, 'POST');
+      expect(sender.sent.last.request.body, sender.sent.first.request.body);
+      expect(sender.sent.last.headers['x-client'], 'test');
+      expect(sender.sent.every((r) => !r.request.followRedirects), isTrue);
+      expect(PluginCredentialsStore.instance.tokenFor('test-rule'), 'new');
+    });
+
+    test('cancellation after 401 does not start a login', () async {
+      await _saveCredentials();
+      await PluginCredentialsStore.instance.saveToken('test-rule', 'old');
+      final cancelToken = CancelToken();
+      var calls = 0;
+      final engine = RuleEngine(
+        logFailures: false,
+        requestExecutor: DefaultRuleRequestExecutor(
+          textSender: (request, headers, token, config) async {
+            calls++;
+            expect(request.url, endpoint);
+            cancelToken.cancel();
+            throw unauthorized;
+          },
+        ),
+      );
+      await expectLater(
+        engine.resolvePlayUrl(
+          _config(auth: login, play: ApiPlayConfig()),
+          endpoint,
+          cancelToken: cancelToken,
+        ),
+        throwsA(isA<ChapterErrorException>()),
+      );
+      expect(calls, 1);
+      expect(PluginCredentialsStore.instance.tokenFor('test-rule'), 'old');
+    });
+
+    for (final scenario in [
+      'retry 401',
+      'login failed',
+      'fresh token',
+      'no auth',
+      '403',
+      '500',
+      'timeout',
+      'invalid response',
+    ]) {
+      test('$scenario never causes repeated login', () async {
+        await _saveCredentials();
+        if (scenario != 'fresh token') {
+          await PluginCredentialsStore.instance.saveToken('test-rule', 'old');
+        }
+        final Object failure = switch (scenario) {
+          '403' => NetworkException(
+            type: NetworkExceptionType.badResponse,
+            message: 'forbidden',
+            statusCode: 403,
+          ),
+          '500' => NetworkException(type: NetworkExceptionType.badResponse, message: 'server', statusCode: 500),
+          'timeout' => NetworkException(type: NetworkExceptionType.receiveTimeout, message: 'timeout'),
+          'invalid response' => '{"data":{}}',
+          _ => unauthorized,
+        };
+        final responses = switch (scenario) {
+          'retry 401' => <Object>[unauthorized, '{"data":{"token":"new"}}', unauthorized],
+          'login failed' => <Object>[unauthorized, unauthorized],
+          'fresh token' => <Object>['{"data":{"token":"new"}}', unauthorized],
+          _ => <Object>[failure],
+        };
+        final expectedRequests = responses.length;
+        final sender = _ScriptedSender(responses);
+        final engine = RuleEngine(
+          logFailures: false,
+          requestExecutor: DefaultRuleRequestExecutor(textSender: sender.call),
+        );
+        await expectLater(
+          engine.resolvePlayUrl(_config(auth: scenario == 'no auth' ? null : login, play: ApiPlayConfig()), endpoint),
+          throwsA(isA<ChapterErrorException>()),
+        );
+        expect(sender.sent, hasLength(expectedRequests));
+        expect(sender.loginCalls, ['retry 401', 'login failed', 'fresh token'].contains(scenario) ? 1 : 0);
+        expect(sender.responses, isEmpty);
+      });
+    }
   });
 
   test('a server error propagates without another login', () async {

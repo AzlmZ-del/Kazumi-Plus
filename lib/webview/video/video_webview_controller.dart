@@ -86,12 +86,16 @@ abstract class VideoWebviewController<T> {
       notifyVideoSourceResolved(url, format: format);
       return;
     }
-    final playlist = M3u8Parser.absolutizeUris(body, url);
-    final name = 'kazumi_${md5.convert(utf8.encode(playlist))}.m3u8';
-    final file = File(path.join(await getPlayerTempPath(), name));
-    await file.writeAsString(playlist);
+    final file = await savePlaylist(M3u8Parser.absolutizeUris(body, url));
     logEventController.add('Loading $method playlist body from $url');
     notifyVideoSourceResolved(file.path, format: VideoSourceFormat.hls);
+  }
+
+  @protected
+  Future<File> savePlaylist(String playlist) async {
+    final name = 'kazumi_${md5.convert(utf8.encode(playlist))}.m3u8';
+    final file = File(path.join(await getPlayerTempPath(), name));
+    return file.writeAsString(playlist);
   }
 
   void disposeEventControllers() {

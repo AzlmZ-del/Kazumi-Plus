@@ -234,6 +234,7 @@ class RuleEngine {
       request,
       config,
       phase: 'play request',
+      refreshCachedToken: true,
       wrapError: (error) =>
           ChapterErrorException(config.pluginName, cause: error),
       cancelToken: cancelToken,
@@ -252,13 +253,32 @@ class RuleEngine {
     RuleExecutionConfig config, {    required String phase,
     required Object Function(Object error) wrapError,
     CancelToken? cancelToken,
+    bool refreshCachedToken = false,
   }) async {
+    final cachedToken = refreshCachedToken && config.auth != null
+        ? PluginCredentialsStore.instance.tokenFor(config.pluginName)
+        : null;
     try {
-      return await _requestExecutor.execute(
-        request,
-        config,
-        cancelToken: cancelToken,
-      );
+      try {
+        return await _requestExecutor.execute(
+          request,
+          config,
+          cancelToken: cancelToken,
+        );
+      } on NetworkException catch (error) {
+        if (error.type != NetworkExceptionType.badResponse ||
+            error.statusCode != 401 ||
+            cachedToken == null || cachedToken.isEmpty ||
+            cancelToken?.isCancelled == true) {
+          rethrow;
+        }
+        await _requestExecutor.login(config, cancelToken: cancelToken);
+        return await _requestExecutor.execute(
+          request,
+          config,
+          cancelToken: cancelToken,
+        );
+      }
     } catch (error, stackTrace) {
       if (_isCancellation(error)) rethrow;
       _logFailure(config, phase, error, stackTrace);
