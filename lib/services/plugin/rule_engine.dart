@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:dio/dio.dart';
 import 'package:kazumi/modules/search/plugin_search_module.dart';
 import 'package:kazumi/plugins/api_rule_config.dart';
@@ -7,7 +9,11 @@ import 'package:kazumi/services/logging/logger.dart';
 import 'package:kazumi/services/plugin/api_rule_strategy.dart';
 import 'package:kazumi/services/plugin/plugin_cookie_manager.dart';
 import 'package:kazumi/services/plugin/plugin_credentials_store.dart';
+import 'package:kazumi/services/plugin/proto/proto_schema.dart';
 import 'package:kazumi/services/plugin/rule_engine_models.dart';
+import 'package:kazumi/services/plugin/rule_grpc.dart';
+import 'package:kazumi/services/plugin/rule_protobuf_http_transport.dart';
+import 'package:kazumi/services/plugin/rule_grpc_transport.dart';
 import 'package:kazumi/services/plugin/xpath_rule_strategy.dart';
 
 abstract interface class RuleRequestExecutor {
@@ -18,10 +24,7 @@ abstract interface class RuleRequestExecutor {
   });
 
   /// Runs the rule login flow and caches the new token.
-  Future<String> login(
-    RuleExecutionConfig config, {
-    CancelToken? cancelToken,
-  });
+  Future<String> login(RuleExecutionConfig config, {CancelToken? cancelToken});
 }
 
 class RuleEngine {
@@ -30,15 +33,21 @@ class RuleEngine {
     ApiRuleStrategy apiStrategy = const ApiRuleStrategy(),
     XPathRuleStrategy xpathStrategy = const XPathRuleStrategy(),
     bool logFailures = true,
-  })  : _requestExecutor = requestExecutor ?? DefaultRuleRequestExecutor(),
-        _apiStrategy = apiStrategy,
-        _xpathStrategy = xpathStrategy,
-        _logFailures = logFailures;
+    GrpcCaller? grpcCaller,
+    ProtoSchema Function(ApiGrpcConfig config)? schemaLoader,
+  }) : _requestExecutor = requestExecutor ?? DefaultRuleRequestExecutor(),
+       _apiStrategy = apiStrategy,
+       _xpathStrategy = xpathStrategy,
+       _logFailures = logFailures,
+       _grpcCaller = grpcCaller ?? sendRuleGrpc,
+       _schemaLoader = schemaLoader ?? loadRuleProtoSchema;
 
   final RuleRequestExecutor _requestExecutor;
   final ApiRuleStrategy _apiStrategy;
   final XPathRuleStrategy _xpathStrategy;
   final bool _logFailures;
+  final GrpcCaller _grpcCaller;
+  final ProtoSchema Function(ApiGrpcConfig config) _schemaLoader;
 
   Future<RuleSearchTrace> search(
     RuleExecutionConfig config,
@@ -60,14 +69,23 @@ class RuleEngine {
 
     late final String raw;
     try {
-      raw = await _executeRequest(
-        request,
-        config,
-        phase: 'search request',
-        wrapError: (error) =>
-            SearchErrorException(config.pluginName, cause: error),
-        cancelToken: cancelToken,
-      );
+      raw = request.isProtobuf
+          ? await _executeGrpc(
+              request,
+              config,
+              phase: 'search request',
+              wrapError: (error) =>
+                  SearchErrorException(config.pluginName, cause: error),
+              cancelToken: cancelToken,
+            )
+          : await _executeRequest(
+              request,
+              config,
+              phase: 'search request',
+              wrapError: (error) =>
+                  SearchErrorException(config.pluginName, cause: error),
+              cancelToken: cancelToken,
+            );
     } on SearchErrorException catch (error) {
       if (_isCaptchaChallengeResponse(error, config)) {
         throw CaptchaRequiredException(config.pluginName);
@@ -76,7 +94,10 @@ class RuleEngine {
     }
     try {
       final parsed = config.searchMode == RuleMode.api
-          ? _apiStrategy.parseSearch(raw, config.searchApiConfig)
+          ? _apiStrategy.parseSearch(
+              _apiDocument(raw, request, config),
+              config.searchApiConfig,
+            )
           : _xpathStrategy.parseSearch(raw, config);
       if (parsed.items.isEmpty) {
         throw NoResultException(config.pluginName);
@@ -152,21 +173,31 @@ class RuleEngine {
       throw ChapterErrorException(config.pluginName, cause: error);
     }
 
-    final raw = await _executeRequest(
-      request,
-      config,
-      phase: 'chapter request',
-      wrapError: (error) =>
-          ChapterErrorException(config.pluginName, cause: error),
-      cancelToken: cancelToken,
-    );
+    final raw = request.isProtobuf
+        ? await _executeGrpc(
+            request,
+            config,
+            phase: 'chapter request',
+            wrapError: (error) =>
+                ChapterErrorException(config.pluginName, cause: error),
+            cancelToken: cancelToken,
+          )
+        : await _executeRequest(
+            request,
+            config,
+            phase: 'chapter request',
+            wrapError: (error) =>
+                ChapterErrorException(config.pluginName, cause: error),
+            cancelToken: cancelToken,
+          );
     try {
       final parsed = config.chapterMode == RuleMode.api
           ? _apiStrategy.parseChapters(
-              raw,
+              _apiDocument(raw, request, config),
               config.chapterApiConfig,
               source: source,
               baseUrl: config.baseUrl,
+              preserveRawResources: request.isProtobuf,
             )
           : _xpathStrategy.parseChapters(raw, config);
       if (parsed.roads.isEmpty) {
@@ -187,6 +218,14 @@ class RuleEngine {
     }
   }
 
+  /// Native protobuf login uses the same stored account and token lifetime as
+  /// an ordinary API login. It never sends a bearer token to obtain a token.
+  bool _usesNativeAuthLogin(RuleExecutionConfig config) =>
+      config.grpc != null &&
+      config.auth != null &&
+      !config.auth!.usesSavedToken &&
+      config.auth!.login.bodyType == ApiBodyType.protobuf;
+
   /// Runs an explicit login and caches the token.
   /// Throws [RuleAuthFailedException] on failure or
   /// [RuleAuthRequiredException] when credentials are missing.
@@ -198,8 +237,14 @@ class RuleEngine {
       throw ApiRuleFormatException('该规则未声明登录流程');
     }
     final store = PluginCredentialsStore.instance;
+    if (config.auth!.usesSavedToken) {
+      final token = store.tokenFor(config.pluginName)?.trim();
+      if (token == null || token.isEmpty)
+        throw RuleAuthRequiredException(config.pluginName);
+      return token;
+    }
     try {
-      return await _requestExecutor.login(config, cancelToken: cancelToken);
+      return await _login(config, cancelToken: cancelToken);
     } on RuleAuthRequiredException {
       rethrow;
     } on RuleAuthFailedException {
@@ -222,6 +267,11 @@ class RuleEngine {
     if (play == null) {
       throw ChapterErrorException(config.pluginName);
     }
+    final directMedia =
+        config.grpc != null &&
+        play.request.bodyType == ApiBodyType.protobuf &&
+        _isDirectHttpsMedia(episodeUrl);
+    if (directMedia) return episodeUrl;
     late final PreparedRuleRequest request;
     try {
       request = _apiStrategy.preparePlayRequest(play, episodeUrl);
@@ -230,17 +280,30 @@ class RuleEngine {
       throw ChapterErrorException(config.pluginName, cause: error);
     }
 
-    final raw = await _executeRequest(
-      request,
-      config,
-      phase: 'play request',
-      refreshCachedToken: true,
-      wrapError: (error) =>
-          ChapterErrorException(config.pluginName, cause: error),
-      cancelToken: cancelToken,
-    );
+    final raw = request.isProtobuf
+        ? await _executeGrpc(
+            request,
+            config,
+            phase: 'play request',
+            refreshCachedToken: true,
+            wrapError: (error) =>
+                ChapterErrorException(config.pluginName, cause: error),
+            cancelToken: cancelToken,
+          )
+        : await _executeRequest(
+            request,
+            config,
+            phase: 'play request',
+            refreshCachedToken: true,
+            wrapError: (error) =>
+                ChapterErrorException(config.pluginName, cause: error),
+            cancelToken: cancelToken,
+          );
     try {
-      return _apiStrategy.parsePlayUrl(raw, play);
+      return _apiStrategy.parsePlayUrl(
+        _apiDocument(raw, request, config),
+        play,
+      );
     } catch (error, stackTrace) {
       if (_isCancellation(error)) rethrow;
       _logFailure(config, 'play response parsing', error, stackTrace);
@@ -248,9 +311,281 @@ class RuleEngine {
     }
   }
 
+  /// Exchanges the local account via the rule's protobuf login request. The
+  /// account and password occur only in the rendered message body; only the
+  /// server-issued access token selected by the rule is saved locally.
+  Future<String> _nativeLogin(
+    RuleExecutionConfig config, {
+    CancelToken? cancelToken,
+  }) async {
+    final auth = config.auth!;
+    final store = PluginCredentialsStore.instance;
+    if (!store.hasCredentials(config.pluginName)) {
+      throw RuleAuthRequiredException(config.pluginName);
+    }
+    final credentialTemplate = RegExp(r'@(username|password)');
+    final endpointText = auth.login.url.trim();
+    final headerText = auth.login.headers.values
+        .map((value) => value.toString())
+        .join('\n');
+    if (credentialTemplate.hasMatch(endpointText) ||
+        credentialTemplate.hasMatch(headerText)) {
+      throw RuleAuthFailedException(
+        config.pluginName,
+        cause: const ApiRuleFormatException('登录账号密码只能放在请求体中'),
+      );
+    }
+    // A new exchange must never silently preserve an old credential on failure.
+    await store.clearToken(config.pluginName);
+    try {
+      final prepared = _apiStrategy
+          .prepareRequest(auth.login, <String, Object?>{
+            'username': store.usernameFor(config.pluginName) ?? '',
+            'password': store.passwordFor(config.pluginName) ?? '',
+          });
+      final raw = await _executeGrpc(
+        prepared,
+        config,
+        phase: 'login request',
+        wrapError: (error) =>
+            RuleAuthFailedException(config.pluginName, cause: error),
+        cancelToken: cancelToken,
+      );
+      final result = decodeGrpcResult(raw);
+      if (!result.ok) {
+        // Login rejects unknown accounts with NOT_FOUND, visible in the live
+        // official API. Treat that and the usual auth statuses as rejected
+        // account input, rather than as transport or parameter failures.
+        final rejectedAccount =
+            result.status == 5 || result.status == 7 || result.status == 16;
+        throw RuleAuthFailedException(
+          config.pluginName,
+          cause: rejectedAccount
+              ? null
+              : ApiRuleFormatException(safeGrpcMessage(result.message)),
+          badCredentials: rejectedAccount,
+        );
+      }
+      final grpcConfig = config.grpc!;
+      final endpoint = Uri.parse(prepared.url);
+      final document = _schemaLoader(
+        grpcConfig,
+      ).decodeResponse(endpoint.path, result.body);
+      final value = RestrictedJsonPath.readFirst(document, auth.tokenPath);
+      final token = value?.toString() ?? '';
+      if (token.trim().isEmpty) {
+        throw RuleAuthFailedException(config.pluginName);
+      }
+      await store.saveToken(config.pluginName, token.trim());
+      return token.trim();
+    } on RuleAuthFailedException {
+      rethrow;
+    } on RuleAuthRequiredException {
+      rethrow;
+    } on FormatException catch (error) {
+      throw RuleAuthFailedException(config.pluginName, cause: error);
+    } on ApiRuleFormatException catch (error) {
+      throw RuleAuthFailedException(config.pluginName, cause: error);
+    }
+  }
+
+  Future<String> _login(
+    RuleExecutionConfig config, {
+    CancelToken? cancelToken,
+  }) {
+    if (_usesNativeAuthLogin(config)) {
+      return _nativeLogin(config, cancelToken: cancelToken);
+    }
+    return _requestExecutor.login(config, cancelToken: cancelToken);
+  }
+
+  /// Native gRPC is chosen per request by its protocol shape, not by a site name.
+  /// HTTP rules, including cached-token recovery, remain on the existing path.
+  /// Calls with an explicit `@token` header use the locally stored access token;
+  /// an absent token is obtained through either native or HTTP login as configured.
+  Future<String> _executeGrpc(
+    PreparedRuleRequest request,
+    RuleExecutionConfig config, {
+    required String phase,
+    required Object Function(Object error) wrapError,
+    CancelToken? cancelToken,
+    bool refreshCachedToken = false,
+  }) async {
+    try {
+      if (request.isProtobufHttp) {
+        return await _executeProtobufHttp(request, config, cancelToken: cancelToken);
+      }
+      final grpcConfig = config.grpc;
+      final endpoint = Uri.tryParse(request.url);
+      if (grpcConfig == null ||
+          endpoint == null ||
+          endpoint.scheme != 'https' ||
+          endpoint.host.isEmpty ||
+          endpoint.userInfo.isNotEmpty ||
+          endpoint.hasQuery ||
+          endpoint.hasFragment) {
+        throw const ApiRuleFormatException('gRPC 上游须为无查询参数的 HTTPS 地址');
+      }
+      final pin = grpcConfig.certificateSha256.trim().toLowerCase();
+      final serverName = grpcConfig.tlsServerName.trim();
+      if ((pin.isNotEmpty && !RegExp(r'^[0-9a-f]{64}$').hasMatch(pin)) ||
+          (serverName.isNotEmpty && pin.isEmpty)) {
+        throw const ApiRuleFormatException(
+          '证书固定值须为 SHA-256，tlsServerName 必须与固定值一起使用',
+        );
+      }
+      final baseHeaders = <String, String>{
+        for (final entry in request.headers.entries)
+          entry.key.toLowerCase(): entry.value.toString(),
+      };
+      final needsToken = baseHeaders.values.any(
+        (value) => value.contains(ApiRuleStrategy.grpcTokenPlaceholder),
+      );
+      Future<RuleGrpcResult> invoke(String? token) async {
+        if (cancelToken?.isCancelled == true) {
+          return RuleGrpcResult(status: 1, message: '请求已取消', body: const []);
+        }
+        final auth = config.auth;
+        final headers = Map<String, String>.from(baseHeaders);
+        if (token != null && auth != null) {
+          final rawToken = token.replaceFirst(
+            RegExp(r'^Bearer\s+', caseSensitive: false),
+            '',
+          );
+          // @token is the complete configured header value (prefix plus raw token).
+          final value = '${auth.tokenPrefix}$rawToken';
+          for (final entry in headers.entries.toList()) {
+            headers[entry.key] = entry.value.replaceAll(
+              ApiRuleStrategy.grpcTokenPlaceholder,
+              value,
+            );
+          }
+        }
+        final schema = _schemaLoader(grpcConfig);
+        final payload = request.body;
+        if (payload is! Map)
+          throw const ApiRuleFormatException('gRPC 请求体必须是命名字段对象');
+        final message = schema.encodeRequest(
+          endpoint.path,
+          Map<String, Object?>.from(payload),
+        );
+        return _grpcCaller(
+          endpoint: endpoint,
+          method: endpoint.path,
+          body: message,
+          metadata: headers,
+          certificateSha256: pin,
+          tlsServerName: serverName,
+          timeout: const Duration(seconds: 20),
+          cancelSignal: cancelToken?.whenCancel,
+        );
+      }
+
+      if (!needsToken) return encodeGrpcResult(await invoke(null));
+      final auth = config.auth;
+      if (auth == null)
+        throw const ApiRuleFormatException('请求需要 @token，但规则未声明 auth');
+      final store = PluginCredentialsStore.instance;
+      var token = store.tokenFor(config.pluginName)?.trim();
+      final hadCachedToken = token != null && token.isNotEmpty;
+      if (!hadCachedToken) {
+        if (auth.usesSavedToken)
+          throw RuleAuthRequiredException(config.pluginName);
+        token = await _login(config, cancelToken: cancelToken);
+      }
+      var result = await invoke(token);
+      // gRPC UNAUTHENTICATED corresponds to an expired/rejected cached token.
+      // Refresh at most once, never loop, never retry after cancellation, and
+      // never replay an explicitly supplied manual token.
+      if (refreshCachedToken &&
+          hadCachedToken &&
+          result.status == 16 &&
+          cancelToken?.isCancelled != true &&
+          !auth.usesSavedToken) {
+        await _login(config, cancelToken: cancelToken);
+        final refreshed = store.tokenFor(config.pluginName)?.trim();
+        if (refreshed == null || refreshed.isEmpty)
+          throw RuleAuthFailedException(config.pluginName);
+        result = await invoke(refreshed);
+      }
+      return encodeGrpcResult(result);
+    } on RuleAuthRequiredException {
+      rethrow;
+    } on RuleAuthFailedException {
+      rethrow;
+    } catch (error, stackTrace) {
+      if (_isCancellation(error)) rethrow;
+      _logFailure(config, phase, error, stackTrace);
+      throw wrapError(error);
+    }
+  }
+
+  String _apiDocument(
+    String raw,
+    PreparedRuleRequest request,
+    RuleExecutionConfig config,
+  ) {
+    if (!request.isProtobuf || request.isProtobufHttp) return raw;
+    final result = decodeGrpcResult(raw);
+    if (!result.ok) {
+      final suffix = result.message.isEmpty ? '' : ': ${result.message}';
+      throw ApiRuleFormatException('gRPC 请求失败（status=${result.status}$suffix）');
+    }
+    final path = Uri.tryParse(request.url)?.path;
+    if (path == null) throw const ApiRuleFormatException('gRPC 上游地址无效');
+    return jsonEncode(
+      _schemaLoader(config.grpc!).decodeResponse(path, result.body),
+    );
+  }
+
+  Future<String> _executeProtobufHttp(
+    PreparedRuleRequest request,
+    RuleExecutionConfig config, {
+    CancelToken? cancelToken,
+  }) async {
+    final options = config.protobufHttp;
+    if (options == null) {
+      throw const ApiRuleFormatException('规则缺少 protobuf HTTP 会话配置');
+    }
+    final endpoint = Uri.parse(request.url);
+    final handshake = Uri.parse(options.handshakeUrl);
+    if (handshake.origin != endpoint.origin || handshake.hasQuery ||
+        handshake.hasFragment || handshake.userInfo.isNotEmpty) {
+      throw const ApiRuleFormatException('protobuf 握手须使用相同上游地址');
+    }
+    final schema = ProtoSchema.fromDescriptorSet(
+      base64Decode(options.descriptor), cacheKey: options.descriptor,
+    );
+    final payload = schema.encodeRequest(
+      request.protoMethod, Map<String, Object?>.from(request.body as Map),
+    );
+    final response = await sendRuleProtobufHttp(
+      endpoint: endpoint, module: request.module!, action: request.action!, body: payload,
+      session: ProtobufHttpSessionOptions(
+        handshakeEndpoint: handshake, appVersion: options.appVersion,
+        serverPublicKeys: options.serverPublicKeys,
+        handshakeContext: options.handshakeContext, sessionContext: options.sessionContext,
+        requestContext: options.requestContext, responseContext: options.responseContext,
+      ),
+      directConnection: config.directConnection, cancelToken: cancelToken,
+      metadata: {for (final entry in request.headers.entries) entry.key: entry.value.toString()},
+    );
+    return jsonEncode(schema.decodeResponse(request.protoMethod, response));
+  }
+  static bool _isDirectHttpsMedia(String resource) {
+    final value = resource.trim();
+    if (value.isEmpty || RegExp(r'\s').hasMatch(value)) return false;
+    final uri = Uri.tryParse(value);
+    return uri != null &&
+        uri.scheme == 'https' &&
+        uri.host.isNotEmpty &&
+        uri.userInfo.isEmpty;
+  }
+
   Future<String> _executeRequest(
     PreparedRuleRequest request,
-    RuleExecutionConfig config, {    required String phase,
+    RuleExecutionConfig config, {
+    required String phase,
     required Object Function(Object error) wrapError,
     CancelToken? cancelToken,
     bool refreshCachedToken = false,
@@ -268,11 +603,12 @@ class RuleEngine {
       } on NetworkException catch (error) {
         if (error.type != NetworkExceptionType.badResponse ||
             error.statusCode != 401 ||
-            cachedToken == null || cachedToken.isEmpty ||
+            cachedToken == null ||
+            cachedToken.isEmpty ||
             cancelToken?.isCancelled == true) {
           rethrow;
         }
-        await _requestExecutor.login(config, cancelToken: cancelToken);
+        await _login(config, cancelToken: cancelToken);
         return await _requestExecutor.execute(
           request,
           config,
@@ -379,17 +715,31 @@ class RuleEngine {
 
 /// Sends a prepared request and returns the raw response body.
 /// Injectable for testing the production executor without network access.
-typedef RuleTextSender = Future<String> Function(
-  PreparedRuleRequest request,
-  Map<String, dynamic> headers,
-  CancelToken? cancelToken,
-  RuleExecutionConfig config,
-);
+typedef RuleTextSender =
+    Future<String> Function(
+      PreparedRuleRequest request,
+      Map<String, dynamic> headers,
+      CancelToken? cancelToken,
+      RuleExecutionConfig config,
+    );
+
+/// Native unary invocation with the original endpoint and encoded protobuf request.
+typedef GrpcCaller =
+    Future<RuleGrpcResult> Function({
+      required Uri endpoint,
+      required String method,
+      required List<int> body,
+      required Map<String, String> metadata,
+      required String certificateSha256,
+      required String tlsServerName,
+      required Duration timeout,
+      Future<void>? cancelSignal,
+    });
 
 /// Executes rule requests with login and token handling from the `auth` config.
 class DefaultRuleRequestExecutor implements RuleRequestExecutor {
   DefaultRuleRequestExecutor({RuleTextSender? textSender})
-      : _textSender = textSender ?? _sendViaClient;
+    : _textSender = textSender ?? _sendViaClient;
 
   final RuleTextSender _textSender;
 
@@ -423,8 +773,12 @@ class DefaultRuleRequestExecutor implements RuleRequestExecutor {
     if (config.auth != null && !_isLoginRequest(request, config)) {
       return _executeWithAuth(request, config, cancelToken: cancelToken);
     }
-    return _send(request, config,
-        authenticated: config.auth != null, cancelToken: cancelToken);
+    return _send(
+      request,
+      config,
+      authenticated: config.auth != null,
+      cancelToken: cancelToken,
+    );
   }
 
   @override
@@ -436,6 +790,12 @@ class DefaultRuleRequestExecutor implements RuleRequestExecutor {
       throw ApiRuleFormatException('该规则未声明登录流程');
     }
     final store = PluginCredentialsStore.instance;
+    if (config.auth!.usesSavedToken) {
+      final token = store.tokenFor(config.pluginName)?.trim();
+      if (token == null || token.isEmpty)
+        throw RuleAuthRequiredException(config.pluginName);
+      return token;
+    }
     if (!store.hasCredentials(config.pluginName)) {
       throw RuleAuthRequiredException(config.pluginName);
     }
@@ -445,12 +805,18 @@ class DefaultRuleRequestExecutor implements RuleRequestExecutor {
   }
 
   /// Identifies login requests, which do not need the token they obtain.
-  bool _isLoginRequest(PreparedRuleRequest request, RuleExecutionConfig config) {
+  bool _isLoginRequest(
+    PreparedRuleRequest request,
+    RuleExecutionConfig config,
+  ) {
     final login = Uri.tryParse(config.auth!.login.url.trim());
     final target = Uri.tryParse(request.url);
-    return login != null && target != null &&
-        login.scheme == target.scheme && login.authority == target.authority &&
-        login.path == target.path && login.query == target.query;
+    return login != null &&
+        target != null &&
+        login.scheme == target.scheme &&
+        login.authority == target.authority &&
+        login.path == target.path &&
+        login.query == target.query;
   }
 
   Future<String> _executeWithAuth(
@@ -460,17 +826,21 @@ class DefaultRuleRequestExecutor implements RuleRequestExecutor {
   }) async {
     _validateAuthUrl(request.url);
     final store = PluginCredentialsStore.instance;
+    if (config.auth!.usesSavedToken) {
+      final saved = store.tokenFor(config.pluginName)?.trim();
+      if (saved == null || saved.isEmpty)
+        throw RuleAuthRequiredException(config.pluginName);
+      return _send(request, config, token: saved, cancelToken: cancelToken);
+    }
     if (!store.hasCredentials(config.pluginName)) {
       throw RuleAuthRequiredException(config.pluginName);
     }
-
     var token = store.tokenFor(config.pluginName);
     if (token == null || token.isEmpty) {
       token = await _login(config, cancelToken: cancelToken);
     }
 
-    return _send(request, config,
-          token: token, cancelToken: cancelToken);
+    return _send(request, config, token: token, cancelToken: cancelToken);
   }
 
   /// Runs the login request, extracts the token, and caches it.
@@ -480,6 +850,12 @@ class DefaultRuleRequestExecutor implements RuleRequestExecutor {
   }) async {
     final auth = config.auth!;
     final store = PluginCredentialsStore.instance;
+    if (auth.usesSavedToken) {
+      final saved = store.tokenFor(config.pluginName)?.trim();
+      if (saved == null || saved.isEmpty)
+        throw RuleAuthRequiredException(config.pluginName);
+      return saved;
+    }
     try {
       _validateAuthUrl(auth.login.url.trim());
       final credentialTemplate = RegExp(r'@(username|password)');
@@ -489,11 +865,15 @@ class DefaultRuleRequestExecutor implements RuleRequestExecutor {
       }
       final request = const ApiRuleStrategy()
           .prepareRequest(auth.login, <String, Object?>{
-        'username': store.usernameFor(config.pluginName) ?? '',
-        'password': store.passwordFor(config.pluginName) ?? '',
-      });
-      final raw = await _send(request, config,
-          authenticated: true, cancelToken: cancelToken);
+            'username': store.usernameFor(config.pluginName) ?? '',
+            'password': store.passwordFor(config.pluginName) ?? '',
+          });
+      final raw = await _send(
+        request,
+        config,
+        authenticated: true,
+        cancelToken: cancelToken,
+      );
       final document = const ApiRuleStrategy().decodeResponse(raw);
       final value = RestrictedJsonPath.readFirst(document, auth.tokenPath);
       final token = value?.toString() ?? '';
@@ -520,7 +900,9 @@ class DefaultRuleRequestExecutor implements RuleRequestExecutor {
 
   void _validateAuthUrl(String url) {
     final uri = Uri.tryParse(url);
-    if (uri == null || uri.scheme != 'https' || uri.host.isEmpty ||
+    if (uri == null ||
+        uri.scheme != 'https' ||
+        uri.host.isEmpty ||
         uri.authority.contains('@')) {
       throw const ApiRuleFormatException('认证请求必须使用 HTTPS，且地址不能包含账号密码');
     }
@@ -558,8 +940,8 @@ class DefaultRuleRequestExecutor implements RuleRequestExecutor {
     // so the verified UA overrides the rule's own; sending a different one
     // would make the site serve the challenge page again.
     final ruleUserAgent = config.userAgent.trim();
-    final userAgent = verifiedUserAgent ??
-        (ruleUserAgent.isEmpty ? null : ruleUserAgent);
+    final userAgent =
+        verifiedUserAgent ?? (ruleUserAgent.isEmpty ? null : ruleUserAgent);
     // Header names are lowercased so a rule-supplied 'User-Agent' collides
     // with ours instead of being sent as a second, conflicting header.
     final headers = <String, dynamic>{
@@ -572,8 +954,7 @@ class DefaultRuleRequestExecutor implements RuleRequestExecutor {
     // Add the token last to override any static rule header with the same name.
     final headerName = auth?.headerName.trim() ?? '';
     if (token != null && headerName.isNotEmpty) {
-      headers[headerName.toLowerCase()] =
-          '${auth!.tokenPrefix}$token';
+      headers[headerName.toLowerCase()] = '${auth!.tokenPrefix}$token';
     }
     if (request.method == 'POST') {
       switch (request.bodyType) {
@@ -595,8 +976,10 @@ class DefaultRuleRequestExecutor implements RuleRequestExecutor {
     final uri = Uri.tryParse(url);
     if (uri == null) return '';
     try {
-      final cookies =
-          await PluginCookieManager.instance.loadForRequest(pluginName, uri);
+      final cookies = await PluginCookieManager.instance.loadForRequest(
+        pluginName,
+        uri,
+      );
       return cookies
           .map((cookie) => '${cookie.name}=${cookie.value}')
           .join('; ');

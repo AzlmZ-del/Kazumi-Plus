@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -68,6 +69,39 @@ Plugin _plugin({ApiPlayConfig? play, ApiEpisodePageConfig? episodePage}) {
   );
 }
 
+Plugin _protobufHttpPlugin() {
+  final input = _plugin(play: _playConfig()).toJson();
+  input['api'] = '10';
+  input['protobufHttp'] = {
+    'descriptor': 'CgA=',
+    'handshakeUrl': 'https://example.com/handshake',
+    'appVersion': 'test-version',
+    'serverPublicKeys': ['public-pin-fixture'],
+    'handshakeContext': 'fixture-handshake',
+    'sessionContext': 'fixture-session',
+    'requestContext': 'fixture-request',
+    'responseContext': 'fixture-response',
+  };
+  final plugin = Plugin.fromJson(input);
+  final requests = [plugin.searchApiConfig.request, plugin.chapterApiConfig.request,
+    plugin.chapterApiConfig.play!.request];
+  final bodies = <Map<String, dynamic>>[
+    {'kw': '@keyword', 'page': 1},
+    {'id': '@source', 'isSearch': true},
+    {'apiId': 1, 'url': '@episodeUrl'},
+  ];
+  for (var i = 0; i < requests.length; i++) {
+    requests[i]
+      ..method = 'POST'
+      ..bodyType = ApiBodyType.protobufHttp
+      ..protoMethod = '/fixture.v1.Catalog/${['Search', 'Detail', 'Parse'][i]}'
+      ..module = 17
+      ..action = [29, 31, 37][i]
+      ..body = bodies[i];
+  }
+  return plugin;
+}
+
 ApiPlayConfig _playConfig() => ApiPlayConfig(
       request: ApiRequestConfig(
         method: 'POST',
@@ -85,6 +119,7 @@ Future<void> _pump(
   ApiEpisodePageConfig? episodePage,
   ApiAuthConfig? auth,
   PluginsController? controller,
+  Plugin? plugin,
 }) async {
   tester.view.physicalSize = const Size(420, 2400);
   tester.view.devicePixelRatio = 1;
@@ -93,7 +128,7 @@ Future<void> _pump(
   await tester.pumpWidget(
     MaterialApp(
       home: PluginEditorPage(
-        plugin: _plugin(play: play, episodePage: episodePage)..auth = auth,
+        plugin: plugin ?? (_plugin(play: play, episodePage: episodePage)..auth = auth),
         controller: controller ?? PluginsController(),
       ),
     ),
@@ -408,6 +443,56 @@ void main() {
     expect(_field('播放接口地址（URL，可选）'), findsOneWidget);
     expect(_textOf(tester, '媒体地址路径（JSONPath）'), ApiPlayConfig.defaultUrlPath);
   });
+
+  for (final edit in ['none', 'ordinary field', 'request bodies']) {
+    testWidgets('saving loaded protobuf HTTP rule preserves protocol after $edit', (tester) async {
+      final loaded = _protobufHttpPlugin();
+      final originalRequests = [loaded.searchApiConfig.request.toJson(),
+        loaded.chapterApiConfig.request.toJson(),
+        loaded.chapterApiConfig.play!.request.toJson()];
+      final controller = PluginsController();
+      await tester.runAsync(() => controller.init());
+      await _pump(tester, plugin: loaded, controller: controller);
+      expect(tester.takeException(), isNull);
+      expect(jsonDecode(_textOf(tester, '搜索请求体（JSON）')), loaded.searchApiConfig.request.body);
+      if (edit == 'request bodies') {
+        await _type(tester, '搜索请求体（JSON）', '{"kw":"@keyword","page":2}');
+      }
+      await tester.tap(find.text('选集'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(jsonDecode(_textOf(tester, '选集请求体（JSON）')), loaded.chapterApiConfig.request.body);
+      expect(jsonDecode(_textOf(tester, '播放请求体（JSON）')), loaded.chapterApiConfig.play!.request.body);
+      if (edit == 'request bodies') {
+        await _type(tester, '选集请求体（JSON）', '{"id":"@source","isSearch":false}');
+        await _type(tester, '播放请求体（JSON）', '{"apiId":2,"url":"@episodeUrl"}');
+      }
+      if (edit == 'ordinary field') {
+        await tester.tap(find.text('基本'));
+        await tester.pumpAndSettle();
+        await _type(tester, '规则版本', '2.0');
+      }
+      await tester.runAsync(() async {
+        await tester.tap(find.text('保存'));
+        await tester.pump();
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+      });
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      final saved = controller.pluginList.single;
+      expect(saved.protobufHttp!.toJson(), loaded.protobufHttp!.toJson());
+      expect(saved.api, '10');
+      if (edit == 'ordinary field') expect(saved.version, '2.0');
+      final savedRequests = [saved.searchApiConfig.request.toJson(),
+        saved.chapterApiConfig.request.toJson(), saved.chapterApiConfig.play!.request.toJson()];
+      final expectedBodies = [{'kw': '@keyword', 'page': 2},
+        {'id': '@source', 'isSearch': false}, {'apiId': 2, 'url': '@episodeUrl'}];
+      for (var i = 0; i < savedRequests.length; i++) {
+        expect(savedRequests[i], {...originalRequests[i],
+          if (edit == 'request bodies') 'body': expectedBodies[i]});
+      }
+    });
+  }
 
   testWidgets('saving preserves the separator after Bearer', (tester) async {
     final saved = await _saveRule(

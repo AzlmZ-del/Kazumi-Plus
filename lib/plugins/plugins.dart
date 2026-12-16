@@ -8,8 +8,7 @@ import 'package:kazumi/services/plugin/api_rule_engine.dart';
 import 'package:kazumi/utils/episode_url.dart';
 import 'package:kazumi/utils/http_headers.dart';
 
-export 'package:kazumi/plugins/api_auth_config.dart'
-    show ApiAuthConfig;
+export 'package:kazumi/plugins/api_auth_config.dart' show ApiAuthConfig;
 export 'package:kazumi/services/plugin/rule_engine_models.dart'
     show
         CaptchaRequiredException,
@@ -30,24 +29,27 @@ class Plugin {
   String version;
   bool muliSources;
 
-  /// 旧版 schema 字段，为兼容规则的导入导出而保留。
+  /// Legacy schema field retained for rule import/export compatibility.
   bool useWebview;
 
-  /// 旧版 schema 字段，为兼容规则的导入导出而保留。
+  /// Legacy schema field retained for rule import/export compatibility.
   bool useNativePlayer;
   bool usePost;
   bool useLegacyParser;
   bool adBlocker;
 
-  /// 开启后该规则的所有请求（搜索/详情/选集/播放 API）不走代理直连。
+  /// When enabled, all requests for this rule (search/details/episodes/play API)
+  /// bypass the proxy and connect directly.
   bool directConnection;
 
-  /// 用户在编辑器里动过直连开关。动过 → 更新源时本地赢；
-  /// 没动过 → 跟随源内 directConnection 参数。持久化。
+  /// Whether the user has changed the direct-connection toggle in the editor.
+  /// If changed, the local value wins when updating the rule; otherwise the
+  /// source's directConnection value is followed. Persisted.
   bool directConnectionUserOverridden;
 
-  /// 源 JSON 未写 directConnection 键时为 true（缺省态）。
-  /// 非 fromJson 构造（编辑器新建等）恒为 false，序列化时不写出。
+  /// True when the source JSON omits the directConnection key (default state).
+  /// Always false for construction outside fromJson (such as creating a rule
+  /// in the editor), and omitted when serialized.
   bool directConnectionUnspecified;
   String userAgent;
   String baseUrl;
@@ -59,9 +61,9 @@ class Plugin {
   String chapterResult;
   String referer;
 
-  /// 可选的 XPath 列表，其文本作为各章节线路的名字，与 [chapterRoads]
-  /// 按下标一一对应。为空时线路退回自动生成的名称，
-  /// "播放线路N" labels.
+  /// Optional XPath list whose text supplies chapter road names, matched by
+  /// index to [chapterRoads]. When empty, roads fall back to auto-generated
+  /// road names.
   String chapterRoadName;
   String searchMode;
   String chapterMode;
@@ -69,14 +71,20 @@ class Plugin {
   ApiChapterConfig chapterApiConfig;
   AntiCrawlerConfig antiCrawlerConfig;
 
-  /// 可选的单规则登录流程。不需要鉴权的规则为 null；
-  /// 凭据本身存在本地。
+  /// Generic native gRPC settings for rules with protobuf API requests.
+  ApiGrpcConfig? grpc;
+  ApiProtobufHttpConfig? protobufHttp;
+
+  /// Optional per-rule login flow. Null for rules that do not need
+  /// authentication; the credentials themselves are stored locally.
   ApiAuthConfig? auth;
 
-  /// 规则源类型标签：API / XPath / 混合，由搜索结果与章节的解析模式推导。
+  /// Rule source type label: API / XPath / mixed, derived from the search and
+  /// chapter parsing modes.
   ///
-  /// 不看 [api]：那是「所需最低客户端级别」，保存时会被写成 apiLevel（9），
-  /// 当类型用会落进默认分支变空串。
+  /// Does not inspect [api]: that is the minimum required client level and is
+  /// saved as apiLevel (9); using it as a type would fall through to the default
+  /// branch and become an empty string.
   String get sourceTypeLabel {
     final searchIsApi = searchMode == RuleMode.api;
     final chapterIsApi = chapterMode == RuleMode.api;
@@ -114,10 +122,12 @@ class Plugin {
     ApiSearchConfig? searchApiConfig,
     ApiChapterConfig? chapterApiConfig,
     AntiCrawlerConfig? antiCrawlerConfig,
+    this.grpc,
+    this.protobufHttp,
     this.auth,
-  })  : searchApiConfig = searchApiConfig ?? ApiSearchConfig(),
-        chapterApiConfig = chapterApiConfig ?? ApiChapterConfig(),
-        antiCrawlerConfig = antiCrawlerConfig ?? AntiCrawlerConfig.empty();
+  }) : searchApiConfig = searchApiConfig ?? ApiSearchConfig(),
+       chapterApiConfig = chapterApiConfig ?? ApiChapterConfig(),
+       antiCrawlerConfig = antiCrawlerConfig ?? AntiCrawlerConfig.empty();
 
   factory Plugin.fromJson(Map<String, dynamic> json) {
     return Plugin(
@@ -162,10 +172,16 @@ class Plugin {
               Map<String, dynamic>.from(json['antiCrawlerConfig']),
             )
           : AntiCrawlerConfig.empty(),
-      auth: json['auth'] is Map
-          ? ApiAuthConfig.fromJson(
-              Map<String, dynamic>.from(json['auth']),
+      protobufHttp: json['protobufHttp'] is Map
+          ? ApiProtobufHttpConfig.fromJson(Map<String, dynamic>.from(json['protobufHttp']))
+          : null,
+      grpc: json['grpc'] is Map
+          ? ApiGrpcConfig.fromJson(
+              Map<String, dynamic>.from(json['grpc'] as Map),
             )
+          : null,
+      auth: json['auth'] is Map
+          ? ApiAuthConfig.fromJson(Map<String, dynamic>.from(json['auth']))
           : null,
     );
   }
@@ -227,14 +243,16 @@ class Plugin {
       'referer': referer,
       'searchMode': searchMode,
       'chapterMode': chapterMode,
-      // 落盘会重新序列化整个插件列表，所以即使当前模式指向 XPath，
-      // 已配置好的 API 规则也要原样保住。
+      // Persisting re-serializes the whole plugin list, so a configured API
+      // rule must survive even while the mode points at XPath.
       if (searchMode == RuleMode.api || searchApiConfig.request.url.isNotEmpty)
         'searchApiConfig': searchApiConfig.toJson(),
       if (chapterMode == RuleMode.api ||
           chapterApiConfig.request.url.isNotEmpty)
         'chapterApiConfig': chapterApiConfig.toJson(),
       'antiCrawlerConfig': antiCrawlerConfig.toJson(),
+      if (grpc != null) 'grpc': grpc!.toJson(),
+      if (protobufHttp != null) 'protobufHttp': protobufHttp!.toJson(),
       if (auth != null) 'auth': auth!.toJson(),
     };
   }
@@ -244,35 +262,50 @@ class Plugin {
   bool get requiresNewerClient => int.parse(api) > ApiEndpoints.apiLevel;
 
   RuleExecutionConfig get _executionConfig => RuleExecutionConfig(
-        pluginName: name,
-        baseUrl: baseUrl,
-        usePost: usePost,
-        searchMode: searchMode,
-        chapterMode: chapterMode,
-        searchUrl: searchURL,
-        searchList: searchList,
-        searchName: searchName,
-        searchResult: searchResult,
-        chapterRoads: chapterRoads,
-        chapterResult: chapterResult,
-        chapterRoadName: chapterRoadName,
-        searchApiConfig: searchApiConfig,
-        chapterApiConfig: chapterApiConfig,
-        antiCrawlerConfig: antiCrawlerConfig,
-        // 规则自带的 UA 对搜索/章节/播放一律生效，空则由请求层用非浏览器 UA 兜底。
-        userAgent: userAgent,
-        directConnection: directConnection,
-        // 停用的登录流程对运行时完全不可见，但配置本身留在规则里。
-        auth: authEnabled ? auth : null,
-        play: chapterApiConfig.play,
-      );
+    pluginName: name,
+    baseUrl: baseUrl,
+    usePost: usePost,
+    searchMode: searchMode,
+    chapterMode: chapterMode,
+    searchUrl: searchURL,
+    searchList: searchList,
+    searchName: searchName,
+    searchResult: searchResult,
+    chapterRoads: chapterRoads,
+    chapterResult: chapterResult,
+    chapterRoadName: chapterRoadName,
+    searchApiConfig: searchApiConfig,
+    chapterApiConfig: chapterApiConfig,
+    antiCrawlerConfig: antiCrawlerConfig,
+    // The rule's own UA applies to search, chapters, and playback alike; when
+    // empty, the request layer falls back to a non-browser UA.
+    userAgent: userAgent,
+    directConnection: directConnection,
+    grpc: grpc,
+    protobufHttp: protobufHttp,
+    // Disabled login flows are invisible at runtime, but their configuration
+    // remains in the rule.
+    auth: authEnabled ? auth : null,
+    play: chapterApiConfig.play,
+  );
 
-  /// 播放能否跳过 webview，直接调用规则的播放接口。
+  /// Whether playback can skip the webview and call the rule's play API directly.
   bool get hasPlayApi => chapterApiConfig.play != null;
 
-  /// 通过规则的播放接口为 [episodeUrl] 解析媒体地址。
+  /// Input to the play API: native protobuf rules use the resource value from
+  /// the episode/chapter directly without treating the opaque identifier as a
+  /// site-relative page path; other rules still expand to a full page URL.
+  String buildPlayResourceUrl(String resourceUrl) {
+    final usesNativeProtobufPlay =
+        (grpc != null && chapterApiConfig.play?.request.bodyType == ApiBodyType.protobuf) ||
+        (protobufHttp != null && chapterApiConfig.play?.request.bodyType == ApiBodyType.protobufHttp);
+    return usesNativeProtobufPlay ? resourceUrl : buildFullUrl(resourceUrl);
+  }
+
+  /// Resolves the media URL for [episodeUrl] through the rule's play API.
   ///
-  /// 请求失败或规则未声明播放接口时抛 [ChapterErrorException]。
+  /// Throws [ChapterErrorException] if the request fails or the rule does not
+  /// declare a play API.
   Future<String> resolvePlayUrl(
     String episodeUrl, {
     RuleCancelToken? cancelToken,
@@ -284,15 +317,15 @@ class Plugin {
     );
   }
 
-  /// 规则的登录流程是否真正启用；规则可以在开关关闭时
-  /// 仍保留登录模板。
+  /// Whether the rule's login flow is actually enabled; a rule may keep its
+  /// login template while the toggle is off.
   bool get authEnabled => auth?.enabled ?? false;
 
-  /// 立刻跑一遍规则的登录流程并缓存新令牌。
+  /// Runs the rule's login flow immediately and caches the new token.
   ///
-  /// 规则未声明登录流程时抛 [ApiRuleFormatException]；
-  /// 没存账号时抛 [RuleAuthRequiredException]；
-  /// 登录接口拒绝请求时抛 [RuleAuthFailedException]。
+  /// Throws [ApiRuleFormatException] if the rule declares no login flow;
+  /// [RuleAuthRequiredException] if no account is stored;
+  /// [RuleAuthFailedException] if the login endpoint rejects the request.
   Future<String> login({RuleCancelToken? cancelToken}) {
     return _ruleEngine.login(_executionConfig, cancelToken: cancelToken);
   }
@@ -319,8 +352,9 @@ class Plugin {
     );
   }
 
-  /// 把验证 webview 里抓到的 HTML 当作搜索结果解析；
-  /// 不适用时返回 null，让调用方退回 [queryBangumi]。
+  /// Parses HTML harvested from the captcha webview as a search result;
+  /// returns null when not applicable, letting callers fall back to
+  /// [queryBangumi].
   PluginSearchResponse? parseHarvestedSearch(String html) {
     return _ruleEngine.tryParseHarvestedSearch(_executionConfig, html);
   }
@@ -353,11 +387,7 @@ class Plugin {
     return normalizeEpisodeUrl(baseUrl, urlItem);
   }
 
-  /// 解析或下载最终媒体资源时使用的请求头。
-  ///
-  /// 播放/下载层保持浏览器 UA：媒体 CDN 一般不做 TLS 指纹校验，反而常见按
-  /// 浏览器 UA 做防盗链，换成非浏览器 UA 有被拒的风险。WAF 指纹问题只出现在
-  /// 规则抓取 HTML/API 那一层（见 plugin_site_client）。
+  /// Headers used when resolving or downloading the final media resource.
   Map<String, String> buildHttpHeaders() {
     return {
       'user-agent': userAgent.isEmpty ? getRandomUA() : userAgent,

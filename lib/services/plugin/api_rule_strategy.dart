@@ -44,7 +44,8 @@ class RestrictedJsonPath {
         final content = expression.substring(index + 1, end).trim();
         final isIndex = RegExp(r'^\d+$').hasMatch(content);
         final isWildcard = content == '*';
-        final isQuoted = content.length >= 2 &&
+        final isQuoted =
+            content.length >= 2 &&
             ((content.startsWith("'") && content.endsWith("'")) ||
                 (content.startsWith('"') && content.endsWith('"')));
         if (!isIndex && !isWildcard && !isQuoted) {
@@ -102,6 +103,10 @@ class RestrictedJsonPath {
 class ApiRuleStrategy {
   const ApiRuleStrategy();
 
+  /// Internal sentinel for a gRPC header's `@token`; the engine replaces it
+  /// from the rule's local credential store immediately before sending.
+  static const String grpcTokenPlaceholder = '\uE000kazumi-grpc-token\uE000';
+
   dynamic decodeResponse(String raw) {
     try {
       return jsonDecode(raw);
@@ -114,6 +119,12 @@ class ApiRuleStrategy {
     ApiRequestConfig config,
     Map<String, Object?> variables,
   ) {
+    if (config.bodyType == ApiBodyType.protobufHttp) {
+      return _prepareProtobufHttpRequest(config, variables);
+    }
+    if (config.bodyType == ApiBodyType.protobuf) {
+      return _prepareGrpcRequest(config, variables);
+    }
     final method = config.method.toUpperCase();
     if (method != 'GET' && method != 'POST') {
       throw ApiRuleFormatException('仅支持 GET/POST，当前为 $method');
@@ -138,6 +149,97 @@ class ApiRuleStrategy {
     );
   }
 
+  PreparedRuleRequest _prepareProtobufHttpRequest(
+    ApiRequestConfig config,
+    Map<String, Object?> variables,
+  ) {
+    final uri = Uri.tryParse(config.url);
+    if (config.method.toUpperCase() != 'POST' || uri == null ||
+        !const ['http', 'https'].contains(uri.scheme) || uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty || uri.hasQuery || uri.hasFragment ||
+        config.url.contains(RegExp(r'\s')) || config.query.isNotEmpty) {
+      throw const ApiRuleFormatException('protobuf HTTP 请求须为无查询参数的 HTTP(S) POST');
+    }
+    if (config.protoMethod.isEmpty || config.module == null || config.action == null ||
+        config.module! < 0 || config.action! < 0 || config.body is! Map) {
+      throw const ApiRuleFormatException('protobuf HTTP 请求缺少描述符方法、模块、动作或字段对象');
+    }
+    return PreparedRuleRequest(
+      method: 'POST', url: config.url,
+      headers: _renderMap(config.headers, variables),
+      bodyType: ApiBodyType.protobufHttp,
+      body: _renderValue(config.body, variables),
+      protoMethod: config.protoMethod, module: config.module, action: config.action,
+      followRedirects: false,
+    );
+  }
+
+  /// Prepares a generic unary gRPC call. Other rules continue to use HTTP.
+  PreparedRuleRequest _prepareGrpcRequest(
+    ApiRequestConfig config,
+    Map<String, Object?> variables,
+  ) {
+    if (config.method.toUpperCase() != 'POST') {
+      throw const ApiRuleFormatException('gRPC 请求必须使用 POST');
+    }
+    final rawUrl = config.url.trim();
+    final uri = Uri.tryParse(rawUrl);
+    if (uri == null ||
+        uri.scheme != 'https' ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty ||
+        uri.hasQuery ||
+        uri.hasFragment ||
+        rawUrl.contains(RegExp(r'\s'))) {
+      throw const ApiRuleFormatException('gRPC 上游 URL 须为无查询参数的 HTTPS 地址');
+    }
+    if (!RegExp(r'^/[A-Za-z_][\w.]*/[A-Za-z_]\w*$').hasMatch(uri.path)) {
+      throw const ApiRuleFormatException('gRPC URL 路径须为 /服务/方法');
+    }
+    if (config.query.isNotEmpty) {
+      throw const ApiRuleFormatException('gRPC 请求不支持独立 query 映射');
+    }
+    if (config.body != null && config.body is! Map) {
+      throw const ApiRuleFormatException('gRPC 请求体必须是命名字段对象');
+    }
+    final rendered = _renderMap(config.headers, <String, Object?>{
+      ...variables,
+      'token': grpcTokenPlaceholder,
+    });
+    final headers = <String, dynamic>{
+      for (final e in rendered.entries) e.key.toLowerCase(): e.value,
+    };
+    if (config.headers.keys.any((key) {
+      final lower = key.toLowerCase();
+      return lower.startsWith(':') ||
+          const {
+            'content-type',
+            'te',
+            'host',
+            'connection',
+            'upgrade',
+            'accept-encoding',
+          }.contains(lower);
+    })) {
+      throw const ApiRuleFormatException('gRPC 请求头不能覆盖协议保留头');
+    }
+    final body = config.body == null
+        ? <String, Object?>{}
+        : Map<String, Object?>.from(
+            _renderValue(config.body, variables) as Map,
+          );
+    return PreparedRuleRequest(
+      method: 'POST',
+      url: rawUrl,
+      headers: headers,
+      query: const {},
+      bodyType: ApiBodyType.protobuf,
+      body: body,
+      includeCookies: false,
+      followRedirects: false,
+    );
+  }
+
   /// Validates all JSONPath expressions in a search rule. Also used by the
   /// plugin editor to reject invalid rules before saving.
   void validateSearchConfig(ApiSearchConfig config) {
@@ -152,7 +254,7 @@ class ApiRuleStrategy {
 
   RuleSearchParseResult parseSearch(String raw, ApiSearchConfig config) {
     validateSearchConfig(config);
-    final document = decodeResponse(raw);
+    final document = decodeApiDocument(raw);
     final nodes = RestrictedJsonPath.read(document, config.listPath);
     final template = config.sourceTemplate;
     final results = <SearchItem>[];
@@ -195,9 +297,10 @@ class ApiRuleStrategy {
     ApiChapterConfig config, {
     required String source,
     required String baseUrl,
+    bool preserveRawResources = false,
   }) {
     validateChapterConfig(config);
-    final document = decodeResponse(raw);
+    final document = decodeApiDocument(raw);
     final rootVariables = <String, Object?>{'source': source};
     for (final entry in config.variables.entries) {
       final value = RestrictedJsonPath.readFirst(document, entry.value);
@@ -216,6 +319,7 @@ class ApiRuleStrategy {
             rootVariables,
             baseUrl,
             diagnostics,
+            preserveRawResources: preserveRawResources,
           )
         : _parseNested(
             document,
@@ -223,11 +327,9 @@ class ApiRuleStrategy {
             rootVariables,
             baseUrl,
             diagnostics,
+            preserveRawResources: preserveRawResources,
           );
-    return RuleChapterParseResult(
-      roads: roads,
-      diagnostics: diagnostics,
-    );
+    return RuleChapterParseResult(roads: roads, diagnostics: diagnostics);
   }
 
   List<Road> _parseNested(
@@ -235,8 +337,9 @@ class ApiRuleStrategy {
     ApiChapterConfig config,
     Map<String, Object?> rootVariables,
     String baseUrl,
-    List<String> diagnostics,
-  ) {
+    List<String> diagnostics, {
+    bool preserveRawResources = false,
+  }) {
     // Only the episode list honours the reverse prefix; road lists and road
     // names pair by index, so the marker is stripped there and reported.
     final episodesSelector = splitReversePrefix(config.episodesPath);
@@ -271,16 +374,15 @@ class ApiRuleStrategy {
         );
         final urls = <String>[];
         final names = <String>[];
-        for (var episodeIndex = 0;
-            episodeIndex < episodeNodes.length;
-            episodeIndex++) {
+        for (
+          var episodeIndex = 0;
+          episodeIndex < episodeNodes.length;
+          episodeIndex++
+        ) {
           try {
             final episodeNode = episodeNodes[episodeIndex];
             final episodeName = _stringValue(
-              RestrictedJsonPath.readFirst(
-                episodeNode,
-                config.episodeNamePath,
-              ),
+              RestrictedJsonPath.readFirst(episodeNode, config.episodeNamePath),
             );
             final rawUrl = config.episodeUrlPath.trim().isEmpty
                 ? ''
@@ -297,11 +399,10 @@ class ApiRuleStrategy {
               roadIndex: roadIndex,
               episodeIndex: episodeIndex,
               baseUrl: baseUrl,
+              preserveResource: preserveRawResources,
             );
             if (pageUrl.isEmpty) {
-              diagnostics.add(
-                '线路 $roadIndex 的剧集节点 $episodeIndex 缺少 URL，已跳过',
-              );
+              diagnostics.add('线路 $roadIndex 的剧集节点 $episodeIndex 缺少 URL，已跳过');
               continue;
             }
             urls.add(pageUrl);
@@ -309,24 +410,22 @@ class ApiRuleStrategy {
           } on ApiRuleFormatException {
             rethrow;
           } catch (error) {
-            diagnostics.add(
-              '线路 $roadIndex 的剧集节点 $episodeIndex 解析失败: $error',
-            );
+            diagnostics.add('线路 $roadIndex 的剧集节点 $episodeIndex 解析失败: $error');
           }
         }
         if (urls.isEmpty) {
           diagnostics.add('线路节点 $roadIndex 没有有效剧集，已跳过');
           continue;
         }
-        final orderedUrls =
-            episodesSelector.reverse ? urls.reversed.toList() : urls;
-        final orderedNames =
-            episodesSelector.reverse ? names.reversed.toList() : names;
+        final orderedUrls = episodesSelector.reverse
+            ? urls.reversed.toList()
+            : urls;
+        final orderedNames = episodesSelector.reverse
+            ? names.reversed.toList()
+            : names;
         roads.add(
           Road(
-            name: roadName.isEmpty
-                ? '播放线路${roads.length + 1}'
-                : roadName,
+            name: roadName.isEmpty ? '播放线路${roads.length + 1}' : roadName,
             data: orderedUrls,
             identifier: [
               for (var i = 0; i < orderedNames.length; i++)
@@ -348,8 +447,9 @@ class ApiRuleStrategy {
     ApiChapterConfig config,
     Map<String, Object?> rootVariables,
     String baseUrl,
-    List<String> diagnostics,
-  ) {
+    List<String> diagnostics, {
+    bool preserveRawResources = false,
+  }) {
     final episodesSelector = splitReversePrefix(config.roadEpisodesPath);
     final roadNamesSelector = splitReversePrefix(config.roadNamesPath);
     if (roadNamesSelector.reverse) {
@@ -369,16 +469,16 @@ class ApiRuleStrategy {
       final urls = <String>[];
       final names = <String>[];
       final entries = roadGroups[roadIndex].split(config.episodeSeparator);
-      for (var episodeIndex = 0;
-          episodeIndex < entries.length;
-          episodeIndex++) {
+      for (
+        var episodeIndex = 0;
+        episodeIndex < entries.length;
+        episodeIndex++
+      ) {
         final entry = entries[episodeIndex].trim();
         if (entry.isEmpty) continue;
         final separatorIndex = entry.indexOf(config.fieldSeparator);
         if (separatorIndex < 0) {
-          diagnostics.add(
-            '线路 $roadIndex 的剧集条目 $episodeIndex 缺少字段分隔符，已跳过',
-          );
+          diagnostics.add('线路 $roadIndex 的剧集条目 $episodeIndex 缺少字段分隔符，已跳过');
           continue;
         }
         final name = entry.substring(0, separatorIndex).trim();
@@ -393,11 +493,10 @@ class ApiRuleStrategy {
             roadIndex: roadIndex,
             episodeIndex: episodeIndex,
             baseUrl: baseUrl,
+            preserveResource: preserveRawResources,
           );
           if (pageUrl.isEmpty) {
-            diagnostics.add(
-              '线路 $roadIndex 的剧集条目 $episodeIndex 缺少 URL，已跳过',
-            );
+            diagnostics.add('线路 $roadIndex 的剧集条目 $episodeIndex 缺少 URL，已跳过');
             continue;
           }
           urls.add(pageUrl);
@@ -405,21 +504,22 @@ class ApiRuleStrategy {
         } on ApiRuleFormatException {
           rethrow;
         } catch (error) {
-          diagnostics.add(
-            '线路 $roadIndex 的剧集条目 $episodeIndex 解析失败: $error',
-          );
+          diagnostics.add('线路 $roadIndex 的剧集条目 $episodeIndex 解析失败: $error');
         }
       }
       if (urls.isEmpty) {
         diagnostics.add('线路 $roadIndex 没有有效剧集，已跳过');
         continue;
       }
-      final configuredName =
-          roadIndex < roadNames.length ? roadNames[roadIndex].trim() : '';
-      final orderedUrls =
-          episodesSelector.reverse ? urls.reversed.toList() : urls;
-      final orderedNames =
-          episodesSelector.reverse ? names.reversed.toList() : names;
+      final configuredName = roadIndex < roadNames.length
+          ? roadNames[roadIndex].trim()
+          : '';
+      final orderedUrls = episodesSelector.reverse
+          ? urls.reversed.toList()
+          : urls;
+      final orderedNames = episodesSelector.reverse
+          ? names.reversed.toList()
+          : names;
       roads.add(
         Road(
           name: configuredName.isEmpty
@@ -443,8 +543,13 @@ class ApiRuleStrategy {
     required int roadIndex,
     required int episodeIndex,
     required String baseUrl,
+    bool preserveResource = false,
   }) {
     final page = config.episodePage;
+    if (preserveResource &&
+        (page == null || page.url.trim() == '@episodeUrl')) {
+      return rawUrl.trim();
+    }
     if (page == null) return normalizeEpisodeUrl(baseUrl, rawUrl);
     if (page.url.trim().isEmpty) {
       throw const ApiRuleFormatException('播放页地址模板不能为空');
@@ -465,9 +570,10 @@ class ApiRuleStrategy {
     if (uri == null) {
       throw ApiRuleFormatException('剧集页面 URL 无效: $path');
     }
-    final renderedQuery = _renderMap(page.query, variables).map(
-      (key, value) => MapEntry(key, value.toString()),
-    );
+    final renderedQuery = _renderMap(
+      page.query,
+      variables,
+    ).map((key, value) => MapEntry(key, value.toString()));
     final mergedQuery = <String, String>{
       ...uri.queryParameters,
       ...renderedQuery,
@@ -486,6 +592,16 @@ class ApiRuleStrategy {
     ApiPlayConfig config,
     String episodeUrl,
   ) {
+    if (config.request.bodyType == ApiBodyType.protobufHttp) {
+      return _prepareProtobufHttpRequest(config.request, <String, Object?>{
+        'episodeUrl': episodeUrl,
+      });
+    }
+    if (config.request.bodyType == ApiBodyType.protobuf) {
+      return _prepareGrpcRequest(config.request, <String, Object?>{
+        'episodeUrl': episodeUrl,
+      });
+    }
     final method = config.request.method.toUpperCase();
     if (method != 'GET' && method != 'POST') {
       throw ApiRuleFormatException('播放接口仅支持 GET/POST，当前为 $method');
@@ -499,8 +615,8 @@ class ApiRuleStrategy {
     if (uri == null || !uri.hasScheme || uri.host.isEmpty) {
       throw ApiRuleFormatException('播放接口地址无效: $url');
     }
-    final hasBody = method == 'POST' &&
-        config.request.bodyType != ApiBodyType.none;
+    final hasBody =
+        method == 'POST' && config.request.bodyType != ApiBodyType.none;
     return PreparedRuleRequest(
       method: method,
       url: url,
@@ -514,13 +630,21 @@ class ApiRuleStrategy {
 
   /// Reads the media URL out of a play API response.
   String parsePlayUrl(String raw, ApiPlayConfig config) {
-    final document = decodeResponse(raw);
+    final document = decodeApiDocument(raw);
     final value = RestrictedJsonPath.readFirst(document, config.urlPath);
     final url = _stringValue(value);
     if (url.isEmpty) {
       throw ApiRuleFormatException('播放接口响应中没有播放地址: ${config.urlPath}');
     }
     return url;
+  }
+
+  dynamic decodeApiDocument(String raw) {
+    try {
+      return jsonDecode(raw);
+    } on FormatException catch (error) {
+      throw ApiRuleFormatException('API 响应不是有效 JSON: ${error.message}');
+    }
   }
 
   /// Validates the JSONPath and method whitelist of a play API block.
@@ -573,9 +697,7 @@ class ApiRuleStrategy {
     if (config.episodeUrlPath.trim().isNotEmpty) {
       RestrictedJsonPath.validate(config.episodeUrlPath);
     } else if (config.episodePage == null) {
-      throw const ApiRuleFormatException(
-        '必须配置播放入口地址路径或播放页地址模板',
-      );
+      throw const ApiRuleFormatException('必须配置播放入口地址路径或播放页地址模板');
     }
     if (config.episodePage != null && config.episodePage!.url.trim().isEmpty) {
       throw const ApiRuleFormatException('播放页地址模板不能为空');
@@ -611,10 +733,7 @@ class ApiRuleStrategy {
     }
     if (value is Map) {
       return value.map(
-        (key, item) => MapEntry(
-          key.toString(),
-          _renderValue(item, variables),
-        ),
+        (key, item) => MapEntry(key.toString(), _renderValue(item, variables)),
       );
     }
     return value;

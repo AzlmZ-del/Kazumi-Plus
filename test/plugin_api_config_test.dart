@@ -75,6 +75,49 @@ void main() {
     );
   });
 
+  test('protobuf HTTP requests and shared session survive JSON and share links', () {
+    final plugin = Plugin.fromJson(_protobufHttpRule());
+    final json = plugin.toJson();
+    final restored = Plugin.fromJson(jsonDecode(jsonEncode(json)) as Map<String, dynamic>);
+    final shared = Plugin.fromJson(jsonDecode(kazumiBase64ToJson(
+      jsonToKazumiBase64(jsonEncode(json)),
+    )) as Map<String, dynamic>);
+
+    for (final rule in [restored, shared]) {
+      expect(rule.api, '10');
+      expect(rule.protobufHttp?.toJson(), _protobufHttpRule()['protobufHttp']);
+      final requests = [
+        rule.searchApiConfig.request,
+        rule.chapterApiConfig.request,
+        rule.chapterApiConfig.play!.request,
+      ];
+      final original = [
+        plugin.searchApiConfig.request,
+        plugin.chapterApiConfig.request,
+        plugin.chapterApiConfig.play!.request,
+      ];
+      for (var i = 0; i < requests.length; i++) {
+        expect(requests[i].toJson(), original[i].toJson());
+        expect(requests[i].bodyType, ApiBodyType.protobufHttp);
+        expect(requests[i].method, 'POST');
+        expect(requests[i].module, 17);
+        expect(requests[i].action, [29, 31, 37][i]);
+      }
+    }
+  });
+
+  test('protobuf HTTP configuration remains present with inactive API modes', () {
+    final input = _protobufHttpRule()
+      ..['searchMode'] = RuleMode.xpath
+      ..['chapterMode'] = RuleMode.xpath;
+    final restored = Plugin.fromJson(Plugin.fromJson(input).toJson());
+
+    expect(restored.protobufHttp?.toJson(), input['protobufHttp']);
+    expect(restored.searchApiConfig.request.bodyType, ApiBodyType.protobufHttp);
+    expect(restored.chapterApiConfig.request.protoMethod, '/fixture.v1.Catalog/Detail');
+    expect(restored.chapterApiConfig.play!.request.action, 37);
+  });
+
   test('API-only rule may omit legacy XPath fields', () {
     final plugin = Plugin.fromJson({
       'api': '8',
@@ -210,6 +253,43 @@ void main() {
     );
   });
 }
+
+Map<String, dynamic> _protobufHttpRule() => {
+  ..._legacyRule,
+  'api': '10',
+  'searchMode': 'api',
+  'chapterMode': 'api',
+  'protobufHttp': {
+    'descriptor': 'CgA=',
+    'handshakeUrl': 'https://example.com/handshake',
+    'appVersion': 'test-version',
+    'serverPublicKeys': ['public-pin-fixture'],
+    'handshakeContext': 'fixture-handshake',
+    'sessionContext': 'fixture-session',
+    'requestContext': 'fixture-request',
+    'responseContext': 'fixture-response',
+  },
+  'searchApiConfig': {
+    'request': _protobufHttpRequest('Search', 29, {'kw': '@keyword', 'page': 1}),
+    'listPath': r'$.list[*]', 'namePath': r'$.name', 'sourcePath': r'$.id',
+  },
+  'chapterApiConfig': {
+    'request': _protobufHttpRequest('Detail', 31, {'id': '@source', 'isSearch': true}),
+    'roadsPath': r'$.sources[*]', 'roadNamePath': r'$.name',
+    'episodesPath': r'$.episodes[*]', 'episodeNamePath': r'$.name',
+    'episodeUrlPath': r'$.url',
+    'play': {
+      'request': _protobufHttpRequest('Parse', 37, {'apiId': 1, 'url': '@episodeUrl'}),
+      'urlPath': r'$.url',
+    },
+  },
+};
+
+Map<String, dynamic> _protobufHttpRequest(String method, int action, Map<String, dynamic> body) => {
+  'method': 'POST', 'url': 'https://example.com/transport',
+  'bodyType': 'protobufHttp', 'protoMethod': '/fixture.v1.Catalog/$method',
+  'module': 17, 'action': action, 'body': body,
+};
 
 final Map<String, dynamic> _legacyRule = {
   'api': '7',

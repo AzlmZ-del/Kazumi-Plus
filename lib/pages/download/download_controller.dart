@@ -711,7 +711,9 @@ abstract class _DownloadController with Store {
           if (lease.isCancelled) {
             throw const VideoSourceCancelledException();
           }
-          m3u8Url = await plugin.resolvePlayUrl(fullUrl);
+          m3u8Url = await plugin.resolvePlayUrl(
+            plugin.buildPlayResourceUrl(request.episodePageUrl),
+          );
         } catch (e) {
           if (lease.isCancelled) {
             wasCancelled = true;

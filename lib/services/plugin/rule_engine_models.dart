@@ -106,6 +106,8 @@ class RuleExecutionConfig {
     this.userAgent = '',
     this.directConnection = false,
     this.auth,
+    this.grpc,
+    this.protobufHttp,
     this.play,
   });
 
@@ -135,6 +137,10 @@ class RuleExecutionConfig {
   /// An empty value uses a non-browser default.
   final String userAgent;
 
+  /// Native gRPC transport and descriptor settings for protobuf API requests.
+  final ApiGrpcConfig? grpc;
+  final ApiProtobufHttpConfig? protobufHttp;
+
   /// Rule login flow, or null when authentication is not required.
   final ApiAuthConfig? auth;
 
@@ -152,10 +158,21 @@ class PreparedRuleRequest {
     this.body,
     this.includeCookies = false,
     this.followRedirects = true,
+    this.protoMethod = '',
+    this.module,
+    this.action,
   });
 
   final String method;
   final String url;
+  /// Exact leaf DER SHA-256 for a pinned gRPC endpoint, or empty for platform TLS.
+  bool get isGrpc => bodyType == ApiBodyType.protobuf;
+  bool get isProtobufHttp => bodyType == ApiBodyType.protobufHttp;
+  bool get isProtobuf => isGrpc || isProtobufHttp;
+  final String protoMethod;
+  final int? module;
+  final int? action;
+
   final Map<String, dynamic> headers;
   final Map<String, dynamic> query;
   final String bodyType;

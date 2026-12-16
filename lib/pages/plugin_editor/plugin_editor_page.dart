@@ -354,6 +354,14 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
     ),
   ];
 
+  List<ButtonSegment<String>> get _requestBodyTypeSegments => [
+    ..._bodyTypeSegments,
+    if (widget.plugin.grpc != null)
+      const ButtonSegment(value: ApiBodyType.protobuf, label: Text('protobuf')),
+    if (widget.plugin.protobufHttp != null)
+      const ButtonSegment(value: ApiBodyType.protobufHttp, label: Text('protobuf HTTP')),
+  ];
+
   @override
   void initState() {
     super.initState();
@@ -949,7 +957,14 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
         EditorSegmentedField<String>(
           label: _RuleEditorText.authLoginBodyType,
           value: authLoginBodyType,
-          segments: _bodyTypeSegments,
+          segments: [
+            ..._bodyTypeSegments,
+            if (widget.plugin.grpc != null)
+              const ButtonSegment(
+                value: ApiBodyType.protobuf,
+                label: Text('protobuf'),
+              ),
+          ],
           onChanged: (value) => setState(() => authLoginBodyType = value),
         ),
         if (authLoginBodyType != ApiBodyType.none)
@@ -984,6 +999,9 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
       return widget.plugin.auth?.copyWith(enabled: false);
     }
     final url = authLoginURLController.text.trim();
+    if (widget.plugin.auth?.usesSavedToken == true && url.isEmpty) {
+      return widget.plugin.auth!.copyWith(enabled: true);
+    }
     if (url.isEmpty) {
       throw const FormatException('登录接口地址不能为空');
     }
@@ -995,11 +1013,9 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
         headers: _parseJsonMap(authLoginHeadersController, '登录请求头'),
         query: _parseJsonMap(authLoginQueryController, '登录查询参数'),
         bodyType: authLoginBodyType,
-        body: _parseBody(
-          authLoginBodyController,
-          authLoginBodyType,
-          '登录请求体',
-        ),
+        body: widget.plugin.grpc != null && authLoginBodyType == ApiBodyType.protobuf
+            ? widget.plugin.auth?.login.body ?? <String, dynamic>{}
+            : _parseBody(authLoginBodyController, authLoginBodyType, '登录请求体'),
       ),
       tokenPath: authTokenPathController.text.trim().isEmpty
           ? ApiAuthConfig.defaultTokenPath
@@ -1250,7 +1266,7 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
         EditorSegmentedField<String>(
           label: _RuleEditorText.searchBodyType,
           value: searchApiBodyType,
-          segments: _bodyTypeSegments,
+          segments: _requestBodyTypeSegments,
           onChanged: (value) => setState(() => searchApiBodyType = value),
         ),
         if (searchApiBodyType != ApiBodyType.none)
@@ -1305,7 +1321,7 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
         EditorSegmentedField<String>(
           label: _RuleEditorText.chapterBodyType,
           value: chapterApiBodyType,
-          segments: _bodyTypeSegments,
+          segments: _requestBodyTypeSegments,
           onChanged: (value) => setState(() => chapterApiBodyType = value),
         ),
         if (chapterApiBodyType != ApiBodyType.none)
@@ -1449,7 +1465,7 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
                     EditorSegmentedField<String>(
                       label: _RuleEditorText.playApiBodyType,
                       value: playApiBodyType,
-                      segments: _bodyTypeSegments,
+                      segments: _requestBodyTypeSegments,
                       onChanged: (value) =>
                           setState(() => playApiBodyType = value),
                     ),
@@ -1492,6 +1508,8 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
     final chapterConfig = _buildChapterApiConfig();
     final authConfig = _buildAuthConfig();
     return Plugin(
+      grpc: widget.plugin.grpc,
+      protobufHttp: widget.plugin.protobufHttp,
       api: searchMode == RuleMode.api || chapterMode == RuleMode.api
           ? ApiEndpoints.apiLevel.toString()
           : _api,
@@ -1547,11 +1565,10 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
         headers: _parseJsonMap(searchApiHeadersController, '搜索请求头'),
         query: _parseJsonMap(searchApiQueryController, '搜索查询参数'),
         bodyType: searchApiBodyType,
-        body: _parseBody(
-          searchApiBodyController,
-          searchApiBodyType,
-          '搜索请求体',
-        ),
+        protoMethod: widget.plugin.searchApiConfig.request.protoMethod,
+        module: widget.plugin.searchApiConfig.request.module,
+        action: widget.plugin.searchApiConfig.request.action,
+        body: _parseBody(searchApiBodyController, searchApiBodyType, '搜索请求体'),
       ),
       listPath: valueOf(searchApiListPathController),
       namePath: valueOf(searchApiNamePathController),
@@ -1561,6 +1578,9 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
     if (!shouldValidate) return config;
     if (config.request.url.isEmpty) {
       throw const FormatException('搜索请求地址不能为空');
+    }
+    if ((widget.plugin.grpc != null && config.request.bodyType == ApiBodyType.protobuf) || (widget.plugin.protobufHttp != null && config.request.bodyType == ApiBodyType.protobufHttp)) {
+      return config;
     }
     const ApiRuleStrategy()
       ..prepareRequest(config.request, const {'keyword': 'test'})
@@ -1581,11 +1601,10 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
         headers: _parseJsonMap(chapterApiHeadersController, '选集请求头'),
         query: _parseJsonMap(chapterApiQueryController, '选集查询参数'),
         bodyType: chapterApiBodyType,
-        body: _parseBody(
-          chapterApiBodyController,
-          chapterApiBodyType,
-          '选集请求体',
-        ),
+        protoMethod: widget.plugin.chapterApiConfig.request.protoMethod,
+        module: widget.plugin.chapterApiConfig.request.module,
+        action: widget.plugin.chapterApiConfig.request.action,
+        body: _parseBody(chapterApiBodyController, chapterApiBodyType, '选集请求体'),
       ),
       format: chapterApiFormat,
       roadsPath: chapterApiRoadsPathController.text.trim(),
@@ -1618,6 +1637,9 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
     if (config.request.url.isEmpty) {
       throw const FormatException('选集请求地址不能为空');
     }
+    if ((widget.plugin.grpc != null && config.request.bodyType == ApiBodyType.protobuf) || (widget.plugin.protobufHttp != null && config.request.bodyType == ApiBodyType.protobufHttp)) {
+      return config;
+    }
     const ApiRuleStrategy()
       ..prepareRequest(config.request, const {'source': 'test'})
       ..validateChapterConfig(config);
@@ -1636,14 +1658,16 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
         headers: _parseJsonMap(playApiHeadersController, '播放请求头'),
         query: _parseJsonMap(playApiQueryController, '播放查询参数'),
         bodyType: playApiBodyType,
-        body: _parseBody(
-          playApiBodyController,
-          playApiBodyType,
-          '播放请求体',
-        ),
+        protoMethod: widget.plugin.chapterApiConfig.play?.request.protoMethod ?? '',
+        module: widget.plugin.chapterApiConfig.play?.request.module,
+        action: widget.plugin.chapterApiConfig.play?.request.action,
+        body: _parseBody(playApiBodyController, playApiBodyType, '播放请求体'),
       ),
       urlPath: urlPath,
     );
+    if ((widget.plugin.grpc != null && config.request.bodyType == ApiBodyType.protobuf) || (widget.plugin.protobufHttp != null && config.request.bodyType == ApiBodyType.protobufHttp)) {
+      return config;
+    }
     const ApiRuleStrategy()
       ..preparePlayRequest(config, 'https://example.com/episode')
       ..validatePlayConfig(config);

@@ -24,6 +24,9 @@ class ApiAuthConfig {
   /// only this flag flips, so re-enabling restores everything as it was.
   final bool enabled;
 
+  /// A rule with no login request accepts a locally saved access token.
+  bool get usesSavedToken => enabled && login.url.trim().isEmpty;
+
   /// Login request template. `@username` / `@password` are rendered from the
   /// locally stored credentials via the regular template mechanism.
   final ApiRequestConfig login;
@@ -53,7 +56,7 @@ class ApiAuthConfig {
     ApiRequestConfig loginConfig = login is Map
         ? ApiRequestConfig.fromJson(_asStringMap(login))
         : ApiRequestConfig();
-    if (loginConfig.method == 'GET' &&
+    if (loginConfig.url.trim().isNotEmpty && loginConfig.method == 'GET' &&
         loginConfig.bodyType == ApiBodyType.none &&
         loginConfig.body == null) {
       // Login endpoints are POST in practice; ApiRequestConfig itself

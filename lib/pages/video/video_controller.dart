@@ -501,7 +501,7 @@ abstract class _VideoPageController with Store implements Disposable {
 
     if (currentPlugin.hasPlayApi) {
       await _resolveWithPlayApi(
-        urlItem,
+        currentPlugin.buildPlayResourceUrl(resolvedEpisode.pageUrl),
         offset,
         resolvedEpisode: resolvedEpisode,
         session: session,

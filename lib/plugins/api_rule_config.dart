@@ -11,14 +11,93 @@ class ApiBodyType {
   static const String none = 'none';
   static const String json = 'json';
   static const String form = 'form';
+  static const String protobuf = 'protobuf';
+  static const String protobufHttp = 'protobufHttp';
 
   static String normalize(Object? value) {
     return switch (value) {
       json => json,
       form => form,
+      protobuf => protobuf,
+      protobufHttp => protobufHttp,
       _ => none,
     };
   }
+}
+
+/// Generic native gRPC settings shared by all protobuf requests of a rule.
+class ApiGrpcConfig {
+  ApiGrpcConfig({
+    required this.descriptor,
+    this.certificateSha256 = '',
+    this.tlsServerName = '',
+  });
+
+  /// Base64 of a standard compiled FileDescriptorSet used by this rule.
+  final String descriptor;
+
+  /// Optional leaf DER SHA-256 pin for servers outside the platform CA store.
+  final String certificateSha256;
+
+  /// Optional TLS authority override, used together with a certificate pin.
+  final String tlsServerName;
+
+  factory ApiGrpcConfig.fromJson(Map<String, dynamic> json) => ApiGrpcConfig(
+    descriptor: (json['descriptor'] as String? ?? '').trim(),
+    certificateSha256: (json['certificateSha256'] as String? ?? '').trim().toLowerCase(),
+    tlsServerName: (json['tlsServerName'] as String? ?? '').trim(),
+  );
+
+  Map<String, dynamic> toJson() => {
+    'descriptor': descriptor,
+    if (certificateSha256.isNotEmpty) 'certificateSha256': certificateSha256,
+    if (tlsServerName.isNotEmpty) 'tlsServerName': tlsServerName,
+  };
+}
+
+class ApiProtobufHttpConfig {
+  ApiProtobufHttpConfig({
+    required this.descriptor,
+    required this.handshakeUrl,
+    required this.appVersion,
+    required this.serverPublicKeys,
+    required this.handshakeContext,
+    required this.sessionContext,
+    required this.requestContext,
+    required this.responseContext,
+  });
+
+  final String descriptor;
+  final String handshakeUrl;
+  final String appVersion;
+  final List<String> serverPublicKeys;
+  final String handshakeContext;
+  final String sessionContext;
+  final String requestContext;
+  final String responseContext;
+
+  factory ApiProtobufHttpConfig.fromJson(Map<String, dynamic> json) =>
+      ApiProtobufHttpConfig(
+        descriptor: json['descriptor'] as String? ?? '',
+        handshakeUrl: json['handshakeUrl'] as String? ?? '',
+        appVersion: json['appVersion'] as String? ?? '',
+        serverPublicKeys: List<String>.from(json['serverPublicKeys'] as List? ?? const []),
+        handshakeContext: json['handshakeContext'] as String? ?? '',
+        sessionContext: json['sessionContext'] as String? ?? '',
+        requestContext: json['requestContext'] as String? ?? '',
+        responseContext: json['responseContext'] as String? ?? '',
+      );
+
+  Map<String, dynamic> toJson() => {
+    'descriptor': descriptor,
+    'handshakeUrl': handshakeUrl,
+    'appVersion': appVersion,
+    'serverPublicKeys': serverPublicKeys,
+    'handshakeContext': handshakeContext,
+    'sessionContext': sessionContext,
+    'requestContext': requestContext,
+    'responseContext': responseContext,
+  };
 }
 
 class ApiChapterFormat {
@@ -37,6 +116,9 @@ class ApiRequestConfig {
   Map<String, dynamic> query;
   String bodyType;
   dynamic body;
+  String protoMethod;
+  int? module;
+  int? action;
 
   ApiRequestConfig({
     this.method = 'GET',
@@ -45,6 +127,9 @@ class ApiRequestConfig {
     Map<String, dynamic>? query,
     this.bodyType = ApiBodyType.none,
     this.body,
+    this.protoMethod = '',
+    this.module,
+    this.action,
   })  : headers = headers ?? <String, dynamic>{},
         query = query ?? <String, dynamic>{};
 
@@ -56,6 +141,9 @@ class ApiRequestConfig {
       query: _asStringMap(json['query']),
       bodyType: ApiBodyType.normalize(json['bodyType']),
       body: json['body'],
+      protoMethod: json['protoMethod'] as String? ?? '',
+      module: json['module'] as int?,
+      action: json['action'] as int?,
     );
   }
 
@@ -66,6 +154,9 @@ class ApiRequestConfig {
         if (query.isNotEmpty) 'query': query,
         if (bodyType != ApiBodyType.none) 'bodyType': bodyType,
         if (bodyType != ApiBodyType.none && body != null) 'body': body,
+        if (protoMethod.isNotEmpty) 'protoMethod': protoMethod,
+        if (module != null) 'module': module,
+        if (action != null) 'action': action,
       };
 }
 
