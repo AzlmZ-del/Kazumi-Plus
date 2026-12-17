@@ -20,6 +20,8 @@ class DioFactory {
       route,
       () => _create(
         NetworkConfig(
+          connectTimeout: const Duration(seconds: 15),
+          receiveTimeout: const Duration(seconds: 30),
           forceDirect: route.mode == SourceNetworkMode.direct,
           proxyHost: route.proxy?.host,
           proxyPort: route.proxy?.port,

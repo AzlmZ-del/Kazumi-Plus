@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kazumi/request/core/dio_factory.dart';
 import 'package:kazumi/services/network/source_network_route.dart';
 
 void main() {
@@ -98,5 +99,19 @@ void main() {
     expect(gateway, SourceNetworkRoute.gateway(9000));
     expect(gateway.hashCode, SourceNetworkRoute.gateway(9000).hashCode);
     expect(gateway, isNot(SourceNetworkRoute.proxy(gateway.proxy!)));
+  });
+
+  test('plugin routes allow slower API responses before timing out', () {
+    addTearDown(DioFactory.reset);
+    for (final route in [
+      const SourceNetworkRoute.system(),
+      const SourceNetworkRoute.direct(),
+      SourceNetworkRoute.proxy(Uri.parse('http://127.0.0.1:7897')),
+      SourceNetworkRoute.gateway(9000),
+    ]) {
+      final dio = DioFactory.pluginForRoute(route);
+      expect(dio.options.connectTimeout, const Duration(seconds: 15));
+      expect(dio.options.receiveTimeout, const Duration(seconds: 30));
+    }
   });
 }
