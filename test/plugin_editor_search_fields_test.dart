@@ -558,6 +558,78 @@ void main() {
     expect(saved.auth?.tokenPrefix, 'Bearer ');
   });
 
+  testWidgets('saving preserves an empty optional refresh token path', (
+    tester,
+  ) async {
+    final saved = await _saveRule(
+      tester,
+      auth: ApiAuthConfig(
+        login: ApiRequestConfig(
+          method: 'POST',
+          url: 'https://example.com/auth/login',
+          bodyType: ApiBodyType.json,
+          body: {'username': '@username', 'password': '@password'},
+        ),
+        refresh: ApiRequestConfig(
+          method: 'POST',
+          url: 'https://example.com/auth/refresh',
+          bodyType: ApiBodyType.json,
+          body: {'refresh_token': '@refreshToken'},
+        ),
+        tokenPath: r'$.access_token',
+        refreshTokenPath: '',
+      ),
+    );
+    expect(saved.auth?.refreshTokenPath, '');
+    expect(saved.auth?.canRefresh, isTrue);
+  });
+
+  testWidgets('saving preserves the token refresh configuration', (
+    tester,
+  ) async {
+    final refresh = ApiRequestConfig(
+      method: 'POST',
+      url: 'https://example.com/auth/refresh',
+      headers: {'apikey': 'public-key'},
+      bodyType: ApiBodyType.json,
+      body: {'refresh_token': '@refreshToken'},
+    );
+    final saved = await _saveRule(
+      tester,
+      auth: ApiAuthConfig(
+        login: ApiRequestConfig(
+          method: 'POST',
+          url: 'https://example.com/auth/login',
+          bodyType: ApiBodyType.json,
+          body: {'email': '@username', 'password': '@password'},
+        ),
+        refresh: refresh,
+        tokenPath: r'$.access_token',
+        refreshTokenPath: r'$.refresh_token',
+        tokenPrefix: 'Bearer ',
+      ),
+    );
+    expect(saved.auth?.toJson(), {
+      'login': {
+        'method': 'POST',
+        'url': 'https://example.com/auth/login',
+        'bodyType': 'json',
+        'body': {'email': '@username', 'password': '@password'},
+      },
+      'refresh': {
+        'method': 'POST',
+        'url': 'https://example.com/auth/refresh',
+        'headers': {'apikey': 'public-key'},
+        'bodyType': 'json',
+        'body': {'refresh_token': '@refreshToken'},
+      },
+      'tokenPath': r'$.access_token',
+      'refreshTokenPath': r'$.refresh_token',
+      'tokenPrefix': 'Bearer ',
+    });
+    expect(saved.auth?.canRefresh, isTrue);
+  });
+
   testWidgets('saving without a play block keeps it absent', (tester) async {
     final saved = await _saveRule(tester);
     expect(saved.chapterApiConfig.play, isNull);

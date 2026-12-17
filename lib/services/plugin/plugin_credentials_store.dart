@@ -42,7 +42,9 @@ class PluginCredentialsStore {
       await box.put(_key(pluginName), jsonEncode(entry.toJson()));
     } catch (error) {
       KazumiLogger().w(
-          'PluginCredentialsStore: failed to persist entry', error: error);
+        'PluginCredentialsStore: failed to persist entry',
+        error: error,
+      );
     }
   }
 
@@ -56,7 +58,9 @@ class PluginCredentialsStore {
         final raw = box.get(key);
         if (raw is! String || raw.isEmpty) continue;
         try {
-          final entry = _Entry.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+          final entry = _Entry.fromJson(
+            jsonDecode(raw) as Map<String, dynamic>,
+          );
           _cache['$key'] = entry;
         } catch (_) {
           // Skip malformed entries instead of invalidating the whole store.
@@ -64,17 +68,17 @@ class PluginCredentialsStore {
       }
     } catch (error) {
       KazumiLogger().w(
-          'PluginCredentialsStore: failed to load entries', error: error);
+        'PluginCredentialsStore: failed to load entries',
+        error: error,
+      );
     }
   }
 
   /// The previously stored username for [pluginName], or null if none.
-  String? usernameFor(String pluginName) =>
-      _entryFor(pluginName)?.username;
+  String? usernameFor(String pluginName) => _entryFor(pluginName)?.username;
 
   /// The previously stored password for [pluginName], or null if none.
-  String? passwordFor(String pluginName) =>
-      _entryFor(pluginName)?.password;
+  String? passwordFor(String pluginName) => _entryFor(pluginName)?.password;
 
   /// Whether the user has already entered credentials for [pluginName].
   bool hasCredentials(String pluginName) {
@@ -119,19 +123,41 @@ class PluginCredentialsStore {
   /// The cached token for [pluginName], or null if none.
   String? tokenFor(String pluginName) => _entryFor(pluginName)?.token;
 
-  /// Caches the login token for [pluginName].
+  /// The cached refresh token for [pluginName], or null if none.
+  String? refreshTokenFor(String pluginName) =>
+      _entryFor(pluginName)?.refreshToken;
+
+  /// Caches the login token for [pluginName]. Clears any old refresh token
+  /// unless a paired refresh token is supplied.
   Future<void> saveToken(String pluginName, String token) async {
-    final existing = _entryFor(pluginName) ?? _Entry();
-    await _putEntry(
-        pluginName, existing.copyWith(token: token));
+    await saveTokens(pluginName, token: token);
   }
 
-  /// Drops the cached token without touching credentials, so the next request
+  /// Atomically caches an access token and its paired refresh token.
+  Future<void> saveTokens(
+    String pluginName, {
+    required String token,
+    String? refreshToken,
+  }) async {
+    final existing = _entryFor(pluginName) ?? _Entry();
+    await _putEntry(
+      pluginName,
+      existing.copyWith(token: token, refreshToken: refreshToken),
+    );
+  }
+
+  /// Drops cached tokens without touching credentials, so the next request
   /// triggers a new login. Used when the server rejects a token.
   Future<void> clearToken(String pluginName) async {
     final existing = _entryFor(pluginName);
-    if (existing == null || existing.token == null) return;
-    await _putEntry(pluginName, existing.copyWith(token: null));
+    if (existing == null ||
+        (existing.token == null && existing.refreshToken == null)) {
+      return;
+    }
+    await _putEntry(
+      pluginName,
+      existing.copyWith(token: null, refreshToken: null),
+    );
   }
 
   /// Removes all stored data for [pluginName].
@@ -142,38 +168,59 @@ class PluginCredentialsStore {
       await box.delete(_key(pluginName));
     } catch (error) {
       KazumiLogger().w(
-          'PluginCredentialsStore: failed to remove entry', error: error);
+        'PluginCredentialsStore: failed to remove entry',
+        error: error,
+      );
     }
   }
 }
 
+const _unsetEntryField = Object();
+
 class _Entry {
-  _Entry({this.username = '', this.password = '', this.token});
+  _Entry({
+    this.username = '',
+    this.password = '',
+    this.token,
+    this.refreshToken,
+  });
 
   factory _Entry.fromJson(Map<String, dynamic> json) => _Entry(
-        username: json['username'] as String? ?? '',
-        password: json['password'] as String? ?? '',
-        token: json['token'] as String?,
-      );
+    username: json['username'] as String? ?? '',
+    password: json['password'] as String? ?? '',
+    token: json['token'] as String?,
+    refreshToken: json['refreshToken'] as String?,
+  );
 
   String username;
   String password;
   String? token;
+  String? refreshToken;
 
   bool get _hasToken => token != null && token!.isNotEmpty;
+  bool get _hasRefreshToken => refreshToken != null && refreshToken!.isNotEmpty;
 
-  _Entry copyWith({String? username, String? password, String? token}) {
+  _Entry copyWith({
+    String? username,
+    String? password,
+    Object? token = _unsetEntryField,
+    Object? refreshToken = _unsetEntryField,
+  }) {
     return _Entry(
       username: username ?? this.username,
       password: password ?? this.password,
-      // Passing null explicitly clears the token.
-      token: token == null && this.token != null ? null : (token ?? this.token),
+      // Passing null explicitly clears a token; omitting it preserves it.
+      token: identical(token, _unsetEntryField) ? this.token : token as String?,
+      refreshToken: identical(refreshToken, _unsetEntryField)
+          ? this.refreshToken
+          : refreshToken as String?,
     );
   }
 
   Map<String, dynamic> toJson() => {
-        'username': username,
-        'password': password,
-        if (_hasToken) 'token': token,
-      };
+    'username': username,
+    'password': password,
+    if (_hasToken) 'token': token,
+    if (_hasRefreshToken) 'refreshToken': refreshToken,
+  };
 }

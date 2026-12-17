@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kazumi/plugins/api_rule_config.dart';
 import 'package:kazumi/plugins/anti_crawler_config.dart';
@@ -131,6 +133,71 @@ List<int> _testPlayWire(String url) => [
   ..._testLengthField(5, _testLengthField(1, utf8.encode(url))),
 ];
 
+List<int> _descriptorWithRefresh() {
+  final set = descriptor.FileDescriptorSet.fromBuffer(
+    File('test/fixtures/protos/omofun-app.pb').readAsBytesSync(),
+  );
+  final userFile = set.file.firstWhere((file) => file.package == 'user.v1');
+  descriptor.FieldDescriptorProto field(
+    String name,
+    int number,
+    descriptor.FieldDescriptorProto_Type type, {
+    String typeName = '',
+  }) => descriptor.FieldDescriptorProto()
+    ..name = name
+    ..number = number
+    ..label = descriptor.FieldDescriptorProto_Label.LABEL_OPTIONAL
+    ..type = type
+    ..typeName = typeName;
+  userFile.messageType.addAll([
+    descriptor.DescriptorProto()
+      ..name = 'RefreshTokenRequest'
+      ..field.add(
+        field(
+          'refresh_token',
+          1,
+          descriptor.FieldDescriptorProto_Type.TYPE_STRING,
+        ),
+      ),
+    descriptor.DescriptorProto()
+      ..name = 'RefreshTokenResponse'
+      ..field.add(
+        field(
+          'tokens',
+          1,
+          descriptor.FieldDescriptorProto_Type.TYPE_MESSAGE,
+          typeName: '.user.v1.AuthTokens',
+        ),
+      ),
+  ]);
+  userFile.service
+      .firstWhere((service) => service.name == 'UserService')
+      .method
+      .add(
+        descriptor.MethodDescriptorProto()
+          ..name = 'RefreshToken'
+          ..inputType = '.user.v1.RefreshTokenRequest'
+          ..outputType = '.user.v1.RefreshTokenResponse',
+      );
+  return set.writeToBuffer();
+}
+
+List<int> _testRefreshWire({required String access, required String refresh}) =>
+    _testLengthField(1, [
+      ..._testLengthField(1, utf8.encode(access)),
+      ..._testLengthField(2, utf8.encode(refresh)),
+      ..._testIntField(3, 3600),
+      ..._testIntField(4, 7200),
+      ..._testLengthField(5, utf8.encode('Bearer')),
+    ]);
+
+String _testExpiredJwt() {
+  final payload = base64Url
+      .encode(utf8.encode(jsonEncode({'exp': 1})))
+      .replaceAll('=', '');
+  return 'eyJhbGciOiJub25lIn0.$payload.signature';
+}
+
 RuleExecutionConfig _testConfig(Plugin plugin) => RuleExecutionConfig(
   pluginName: plugin.name,
   baseUrl: plugin.baseUrl,
@@ -157,36 +224,54 @@ void main() {
     base64Decode(ruleJson['grpc']['descriptor'] as String),
   );
   final plugin = Plugin.fromJson(ruleJson);
-  test('uint64 accepts its full unsigned range without native int overflow', () {
-    final message = descriptor.DescriptorProto()
-      ..name = 'Unsigned'
-      ..field.add(descriptor.FieldDescriptorProto()
-        ..name = 'value'
-        ..number = 1
-        ..label = descriptor.FieldDescriptorProto_Label.LABEL_OPTIONAL
-        ..type = descriptor.FieldDescriptorProto_Type.TYPE_UINT64);
-    final file = descriptor.FileDescriptorProto()
-      ..name = 'unsigned.proto'
-      ..package = 'range'
-      ..syntax = 'proto3'
-      ..messageType.add(message)
-      ..service.add(descriptor.ServiceDescriptorProto()
-        ..name = 'Echo'
-        ..method.add(descriptor.MethodDescriptorProto()
-          ..name = 'Call'
-          ..inputType = '.range.Unsigned'
-          ..outputType = '.range.Unsigned'));
-    final set = descriptor.FileDescriptorSet()..file.add(file);
-    final codec = ProtoSchema.fromDescriptorSet(set.writeToBuffer());
-    const method = '/range.Echo/Call';
-    expect(codec.encodeRequest(method, {'value': 1}), [8, 1]);
-    final maxWire = [8, ...List.filled(9, 255), 1];
-    expect(codec.encodeRequest(method, {'value': '18446744073709551615'}), maxWire);
-    expect(codec.decodeResponse(method, maxWire)['value'], '18446744073709551615');
-    for (final invalid in ['-1', '18446744073709551616']) {
-      expect(() => codec.encodeRequest(method, {'value': invalid}), throwsFormatException);
-    }
-  });
+  test(
+    'uint64 accepts its full unsigned range without native int overflow',
+    () {
+      final message = descriptor.DescriptorProto()
+        ..name = 'Unsigned'
+        ..field.add(
+          descriptor.FieldDescriptorProto()
+            ..name = 'value'
+            ..number = 1
+            ..label = descriptor.FieldDescriptorProto_Label.LABEL_OPTIONAL
+            ..type = descriptor.FieldDescriptorProto_Type.TYPE_UINT64,
+        );
+      final file = descriptor.FileDescriptorProto()
+        ..name = 'unsigned.proto'
+        ..package = 'range'
+        ..syntax = 'proto3'
+        ..messageType.add(message)
+        ..service.add(
+          descriptor.ServiceDescriptorProto()
+            ..name = 'Echo'
+            ..method.add(
+              descriptor.MethodDescriptorProto()
+                ..name = 'Call'
+                ..inputType = '.range.Unsigned'
+                ..outputType = '.range.Unsigned',
+            ),
+        );
+      final set = descriptor.FileDescriptorSet()..file.add(file);
+      final codec = ProtoSchema.fromDescriptorSet(set.writeToBuffer());
+      const method = '/range.Echo/Call';
+      expect(codec.encodeRequest(method, {'value': 1}), [8, 1]);
+      final maxWire = [8, ...List.filled(9, 255), 1];
+      expect(
+        codec.encodeRequest(method, {'value': '18446744073709551615'}),
+        maxWire,
+      );
+      expect(
+        codec.decodeResponse(method, maxWire)['value'],
+        '18446744073709551615',
+      );
+      for (final invalid in ['-1', '18446744073709551616']) {
+        expect(
+          () => codec.encodeRequest(method, {'value': invalid}),
+          throwsFormatException,
+        );
+      }
+    },
+  );
 
   test('standard protobuf schema drives named request and response codecs', () {
     final search = schema.encodeRequest(
@@ -881,6 +966,351 @@ void main() {
       );
       expect(loginCalls, 6);
       expect(store.tokenFor(plugin.name), isNull);
+    },
+  );
+
+  test(
+    'native gRPC refresh rotates tokens and replays an unauthenticated play once',
+    () async {
+      final originalStore = PluginCredentialsStore.instance;
+      final store = PluginCredentialsStore.fresh();
+      PluginCredentialsStore.instance = store;
+      addTearDown(() => PluginCredentialsStore.instance = originalStore);
+
+      final refreshRule = Map<String, dynamic>.from(ruleJson);
+      refreshRule['grpc'] = {
+        ...(ruleJson['grpc'] as Map<String, dynamic>),
+        'descriptor': base64Encode(_descriptorWithRefresh()),
+      };
+      final auth = Map<String, dynamic>.from(ruleJson['auth'] as Map);
+      auth['refreshTokenPath'] = r'$.tokens.refresh_token';
+      auth['refresh'] = {
+        'method': 'POST',
+        'url': 'https://example.org/user.v1.UserService/RefreshToken',
+        'bodyType': 'protobuf',
+        'body': {'refresh_token': '@refreshToken'},
+      };
+      refreshRule['auth'] = auth;
+      final refreshPlugin = Plugin.fromJson(refreshRule);
+      final config = _testConfig(refreshPlugin);
+      final refreshSchema = ProtoSchema.fromDescriptorSet(
+        base64Decode(refreshPlugin.grpc!.descriptor),
+      );
+      expect(
+        (refreshSchema.decodeResponse(
+              '/user.v1.UserService/RefreshToken',
+              _testRefreshWire(access: 'new-access', refresh: 'refresh-2'),
+            )['tokens']
+            as Map)['refresh_token'],
+        'refresh-2',
+      );
+      await store.saveTokens(
+        refreshPlugin.name,
+        token: _testExpiredJwt(),
+        refreshToken: 'refresh-1',
+      );
+
+      var parseCalls = 0;
+      var refreshCalls = 0;
+      var loginCalls = 0;
+      final parseHeaders = <String?>[];
+      final refreshBodies = <List<int>>[];
+      final refreshHeaders = <Map<String, String>>[];
+      Future<RuleGrpcResult> caller({
+        required Uri endpoint,
+        required String method,
+        required List<int> body,
+        required Map<String, String> metadata,
+        required String certificateSha256,
+        required String tlsServerName,
+        required Duration timeout,
+        Future<void>? cancelSignal,
+      }) async {
+        if (method == '/user.v1.UserService/RefreshToken') {
+          refreshCalls++;
+          refreshBodies.add(body);
+          refreshHeaders.add(metadata);
+          return RuleGrpcResult(
+            status: 0,
+            message: '',
+            body: _testRefreshWire(access: 'new-access', refresh: 'refresh-2'),
+          );
+        }
+        if (method == '/content.v1.ContentService/ParseResourceV2') {
+          parseCalls++;
+          parseHeaders.add(metadata['authorization']);
+          if (parseCalls == 1) {
+            return RuleGrpcResult(
+              status: 16,
+              message: 'token expired',
+              body: const [],
+            );
+          }
+          return RuleGrpcResult(
+            status: 0,
+            message: '',
+            body: _testPlayWire('https://cdn.example/after-refresh.mp4'),
+          );
+        }
+        if (method == '/user.v1.UserService/Login') {
+          loginCalls++;
+          return RuleGrpcResult(
+            status: 16,
+            message: 'unexpected login',
+            body: const [],
+          );
+        }
+        throw StateError('Unexpected RPC $method');
+      }
+
+      final executor = DefaultRuleRequestExecutor(
+        textSender: (request, headers, token, cfg) async =>
+            throw StateError('HTTP sender used for native refresh test'),
+        grpcCaller: caller,
+        schemaLoader: (_) => refreshSchema,
+      );
+      final engine = RuleEngine(
+        logFailures: false,
+        requestExecutor: executor,
+        grpcCaller: caller,
+      );
+
+      expect(
+        await engine.resolvePlayUrl(config, 'opaque-resource-0'),
+        'https://cdn.example/after-refresh.mp4',
+      );
+      expect(parseCalls, 2);
+      expect(refreshCalls, 1);
+      expect(loginCalls, 0);
+      expect(parseHeaders, [
+        'Bearer ${_testExpiredJwt()}',
+        'Bearer new-access',
+      ]);
+      expect(
+        refreshBodies.single,
+        _testLengthField(1, utf8.encode('refresh-1')),
+      );
+      expect(refreshHeaders.single.keys, isNot(contains('authorization')));
+      expect(store.tokenFor(refreshPlugin.name), 'new-access');
+      expect(store.refreshTokenFor(refreshPlugin.name), 'refresh-2');
+
+      expect(
+        await engine.resolvePlayUrl(config, 'opaque-resource-1'),
+        'https://cdn.example/after-refresh.mp4',
+      );
+      expect(parseCalls, 3);
+      expect(refreshCalls, 1);
+      expect(loginCalls, 0);
+      expect(parseHeaders.last, 'Bearer new-access');
+    },
+  );
+
+  test(
+    'native gRPC refresh rejection falls back to one password login',
+    () async {
+      final originalStore = PluginCredentialsStore.instance;
+      final store = PluginCredentialsStore.fresh();
+      PluginCredentialsStore.instance = store;
+      addTearDown(() => PluginCredentialsStore.instance = originalStore);
+
+      final refreshRule = Map<String, dynamic>.from(ruleJson);
+      refreshRule['grpc'] = {
+        ...(ruleJson['grpc'] as Map<String, dynamic>),
+        'descriptor': base64Encode(_descriptorWithRefresh()),
+      };
+      final auth = Map<String, dynamic>.from(ruleJson['auth'] as Map);
+      auth['refreshTokenPath'] = r'$.tokens.refresh_token';
+      auth['refresh'] = {
+        'method': 'POST',
+        'url': 'https://example.org/user.v1.UserService/RefreshToken',
+        'bodyType': 'protobuf',
+        'body': {'refresh_token': '@refreshToken'},
+      };
+      refreshRule['auth'] = auth;
+      final refreshPlugin = Plugin.fromJson(refreshRule);
+      final config = _testConfig(refreshPlugin);
+      final refreshSchema = ProtoSchema.fromDescriptorSet(
+        base64Decode(refreshPlugin.grpc!.descriptor),
+      );
+      await store.saveCredentials(
+        refreshPlugin.name,
+        username: 'alice@example.test',
+        password: 'example-password-!',
+      );
+      await store.saveTokens(
+        refreshPlugin.name,
+        token: _testExpiredJwt(),
+        refreshToken: 'refresh-1',
+      );
+
+      var parseCalls = 0;
+      var refreshCalls = 0;
+      var loginCalls = 0;
+      final loginBodies = <List<int>>[];
+      Future<RuleGrpcResult> caller({
+        required Uri endpoint,
+        required String method,
+        required List<int> body,
+        required Map<String, String> metadata,
+        required String certificateSha256,
+        required String tlsServerName,
+        required Duration timeout,
+        Future<void>? cancelSignal,
+      }) async {
+        if (method == '/user.v1.UserService/RefreshToken') {
+          refreshCalls++;
+          return RuleGrpcResult(
+            status: 16,
+            message: 'refresh token rejected',
+            body: const [],
+          );
+        }
+        if (method == '/user.v1.UserService/Login') {
+          loginCalls++;
+          loginBodies.add(body);
+          return RuleGrpcResult(
+            status: 0,
+            message: '',
+            body: _testLoginWire(
+              access: 'login-access',
+              refresh: 'login-refresh',
+            ),
+          );
+        }
+        if (method == '/content.v1.ContentService/ParseResourceV2') {
+          parseCalls++;
+          if (parseCalls == 1) {
+            return RuleGrpcResult(
+              status: 16,
+              message: 'token expired',
+              body: const [],
+            );
+          }
+          return RuleGrpcResult(
+            status: 0,
+            message: '',
+            body: _testPlayWire('https://cdn.example/after-login.mp4'),
+          );
+        }
+        throw StateError('Unexpected RPC $method');
+      }
+
+      final executor = DefaultRuleRequestExecutor(
+        textSender: (request, headers, token, cfg) async =>
+            throw StateError('HTTP sender used for native refresh fallback'),
+        grpcCaller: caller,
+        schemaLoader: (_) => refreshSchema,
+      );
+      final engine = RuleEngine(
+        logFailures: false,
+        requestExecutor: executor,
+        grpcCaller: caller,
+      );
+
+      expect(
+        await engine.resolvePlayUrl(config, 'opaque-resource-0'),
+        'https://cdn.example/after-login.mp4',
+      );
+      expect(parseCalls, 2);
+      expect(refreshCalls, 1);
+      expect(loginCalls, 1);
+      expect(loginBodies.single, [
+        ..._testLengthField(1, utf8.encode('alice@example.test')),
+        ..._testLengthField(2, utf8.encode('example-password-!')),
+      ]);
+      expect(store.tokenFor(refreshPlugin.name), 'login-access');
+      expect(store.refreshTokenFor(refreshPlugin.name), 'login-refresh');
+    },
+  );
+
+  test(
+    'cancelling gRPC refresh signals the in-flight RPC and keeps tokens',
+    () async {
+      final originalStore = PluginCredentialsStore.instance;
+      final store = PluginCredentialsStore.fresh();
+      PluginCredentialsStore.instance = store;
+      addTearDown(() => PluginCredentialsStore.instance = originalStore);
+
+      final refreshRule = Map<String, dynamic>.from(ruleJson);
+      refreshRule['grpc'] = {
+        ...(ruleJson['grpc'] as Map<String, dynamic>),
+        'descriptor': base64Encode(_descriptorWithRefresh()),
+      };
+      final auth = Map<String, dynamic>.from(ruleJson['auth'] as Map);
+      auth['refreshTokenPath'] = r'$.tokens.refresh_token';
+      auth['refresh'] = {
+        'method': 'POST',
+        'url': 'https://example.org/user.v1.UserService/RefreshToken',
+        'bodyType': 'protobuf',
+        'body': {'refresh_token': '@refreshToken'},
+      };
+      refreshRule['auth'] = auth;
+      final refreshPlugin = Plugin.fromJson(refreshRule);
+      final config = _testConfig(refreshPlugin);
+      final refreshSchema = ProtoSchema.fromDescriptorSet(
+        base64Decode(refreshPlugin.grpc!.descriptor),
+      );
+      await store.saveTokens(
+        refreshPlugin.name,
+        token: 'old-access',
+        refreshToken: 'old-refresh',
+      );
+      final refreshStarted = Completer<void>();
+      final refreshCancelled = Completer<void>();
+      Future<RuleGrpcResult> caller({
+        required Uri endpoint,
+        required String method,
+        required List<int> body,
+        required Map<String, String> metadata,
+        required String certificateSha256,
+        required String tlsServerName,
+        required Duration timeout,
+        Future<void>? cancelSignal,
+      }) async {
+        if (method == '/content.v1.ContentService/ParseResourceV2') {
+          return RuleGrpcResult(
+            status: 16,
+            message: 'token expired',
+            body: const [],
+          );
+        }
+        if (method == '/user.v1.UserService/RefreshToken') {
+          refreshStarted.complete();
+          expect(cancelSignal, isNotNull);
+          await cancelSignal;
+          refreshCancelled.complete();
+          return RuleGrpcResult(
+            status: 1,
+            message: 'cancelled',
+            body: const [],
+          );
+        }
+        throw StateError('Unexpected RPC $method');
+      }
+
+      final executor = DefaultRuleRequestExecutor(
+        textSender: (request, headers, token, cfg) async =>
+            throw StateError('HTTP sender used for gRPC refresh cancellation'),
+        grpcCaller: caller,
+        schemaLoader: (_) => refreshSchema,
+      );
+      final engine = RuleEngine(
+        logFailures: false,
+        requestExecutor: executor,
+        grpcCaller: caller,
+      );
+      final cancelToken = CancelToken();
+      final operation = engine.resolvePlayUrl(
+        config,
+        'opaque-resource-0',
+        cancelToken: cancelToken,
+      );
+      await refreshStarted.future.timeout(const Duration(seconds: 2));
+      cancelToken.cancel('user cancelled');
+      await expectLater(operation, throwsA(anything));
+      await refreshCancelled.future.timeout(const Duration(seconds: 2));
+      expect(store.tokenFor(refreshPlugin.name), 'old-access');
+      expect(store.refreshTokenFor(refreshPlugin.name), 'old-refresh');
     },
   );
 }

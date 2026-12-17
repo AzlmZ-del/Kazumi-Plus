@@ -1,7 +1,10 @@
 import 'dart:convert';
+import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:dio/dio.dart';
 import 'package:kazumi/modules/search/plugin_search_module.dart';
+import 'package:kazumi/plugins/api_auth_config.dart';
 import 'package:kazumi/plugins/api_rule_config.dart';
 import 'package:kazumi/request/clients/plugin_site_client.dart';
 import 'package:kazumi/request/core/network_exception.dart';
@@ -27,6 +30,13 @@ abstract interface class RuleRequestExecutor {
   Future<String> login(RuleExecutionConfig config, {CancelToken? cancelToken});
 }
 
+abstract interface class RuleRefreshExecutor {
+  Future<String> refresh(
+    RuleExecutionConfig config, {
+    CancelToken? cancelToken,
+  });
+}
+
 class RuleEngine {
   RuleEngine({
     RuleRequestExecutor? requestExecutor,
@@ -35,7 +45,12 @@ class RuleEngine {
     bool logFailures = true,
     GrpcCaller? grpcCaller,
     ProtoSchema Function(ApiGrpcConfig config)? schemaLoader,
-  }) : _requestExecutor = requestExecutor ?? DefaultRuleRequestExecutor(),
+  }) : _requestExecutor =
+           requestExecutor ??
+           DefaultRuleRequestExecutor(
+             grpcCaller: grpcCaller,
+             schemaLoader: schemaLoader,
+           ),
        _apiStrategy = apiStrategy,
        _xpathStrategy = xpathStrategy,
        _logFailures = logFailures,
@@ -381,7 +396,11 @@ class RuleEngine {
       if (token.trim().isEmpty) {
         throw RuleAuthFailedException(config.pluginName);
       }
-      await store.saveToken(config.pluginName, token.trim());
+      await store.saveTokens(
+        config.pluginName,
+        token: token.trim(),
+        refreshToken: _readRefreshToken(document, auth),
+      );
       return token.trim();
     } on RuleAuthFailedException {
       rethrow;
@@ -418,7 +437,11 @@ class RuleEngine {
   }) async {
     try {
       if (request.isProtobufHttp) {
-        return await _executeProtobufHttp(request, config, cancelToken: cancelToken);
+        return await _executeProtobufHttp(
+          request,
+          config,
+          cancelToken: cancelToken,
+        );
       }
       final grpcConfig = config.grpc;
       final endpoint = Uri.tryParse(request.url);
@@ -507,7 +530,22 @@ class RuleEngine {
           result.status == 16 &&
           cancelToken?.isCancelled != true &&
           !auth.usesSavedToken) {
-        await _login(config, cancelToken: cancelToken);
+        final refreshExecutor =
+            auth.canRefresh && _requestExecutor is RuleRefreshExecutor
+            ? _requestExecutor as RuleRefreshExecutor
+            : null;
+        if (refreshExecutor != null) {
+          try {
+            await refreshExecutor.refresh(config, cancelToken: cancelToken);
+          } on _RefreshRejected {
+            if (cancelToken?.isCancelled == true) {
+              throw RuleAuthFailedException(config.pluginName);
+            }
+            await _login(config, cancelToken: cancelToken);
+          }
+        } else {
+          await _login(config, cancelToken: cancelToken);
+        }
         final refreshed = store.tokenFor(config.pluginName)?.trim();
         if (refreshed == null || refreshed.isEmpty)
           throw RuleAuthFailedException(config.pluginName);
@@ -554,29 +592,44 @@ class RuleEngine {
     }
     final endpoint = Uri.parse(request.url);
     final handshake = Uri.parse(options.handshakeUrl);
-    if (handshake.origin != endpoint.origin || handshake.hasQuery ||
-        handshake.hasFragment || handshake.userInfo.isNotEmpty) {
+    if (handshake.origin != endpoint.origin ||
+        handshake.hasQuery ||
+        handshake.hasFragment ||
+        handshake.userInfo.isNotEmpty) {
       throw const ApiRuleFormatException('protobuf 握手须使用相同上游地址');
     }
     final schema = ProtoSchema.fromDescriptorSet(
-      base64Decode(options.descriptor), cacheKey: options.descriptor,
+      base64Decode(options.descriptor),
+      cacheKey: options.descriptor,
     );
     final payload = schema.encodeRequest(
-      request.protoMethod, Map<String, Object?>.from(request.body as Map),
+      request.protoMethod,
+      Map<String, Object?>.from(request.body as Map),
     );
     final response = await sendRuleProtobufHttp(
-      endpoint: endpoint, module: request.module!, action: request.action!, body: payload,
+      endpoint: endpoint,
+      module: request.module!,
+      action: request.action!,
+      body: payload,
       session: ProtobufHttpSessionOptions(
-        handshakeEndpoint: handshake, appVersion: options.appVersion,
+        handshakeEndpoint: handshake,
+        appVersion: options.appVersion,
         serverPublicKeys: options.serverPublicKeys,
-        handshakeContext: options.handshakeContext, sessionContext: options.sessionContext,
-        requestContext: options.requestContext, responseContext: options.responseContext,
+        handshakeContext: options.handshakeContext,
+        sessionContext: options.sessionContext,
+        requestContext: options.requestContext,
+        responseContext: options.responseContext,
       ),
-      directConnection: config.directConnection, cancelToken: cancelToken,
-      metadata: {for (final entry in request.headers.entries) entry.key: entry.value.toString()},
+      directConnection: config.directConnection,
+      cancelToken: cancelToken,
+      metadata: {
+        for (final entry in request.headers.entries)
+          entry.key: entry.value.toString(),
+      },
     );
     return jsonEncode(schema.decodeResponse(request.protoMethod, response));
   }
+
   static bool _isDirectHttpsMedia(String resource) {
     final value = resource.trim();
     if (value.isEmpty || RegExp(r'\s').hasMatch(value)) return false;
@@ -595,11 +648,22 @@ class RuleEngine {
     CancelToken? cancelToken,
     bool refreshCachedToken = false,
   }) async {
-    final cachedToken = refreshCachedToken && config.auth != null
+    final auth = config.auth;
+    final cachedToken = refreshCachedToken && auth != null && !auth.canRefresh
         ? PluginCredentialsStore.instance.tokenFor(config.pluginName)
         : null;
     try {
       try {
+        return await _requestExecutor.execute(
+          request,
+          config,
+          cancelToken: cancelToken,
+        );
+      } on _RefreshRejected catch (error) {
+        if (cancelToken?.isCancelled == true) {
+          throw RuleAuthFailedException(config.pluginName, cause: error.cause);
+        }
+        await _login(config, cancelToken: cancelToken);
         return await _requestExecutor.execute(
           request,
           config,
@@ -742,11 +806,27 @@ typedef GrpcCaller =
     });
 
 /// Executes rule requests with login and token handling from the `auth` config.
-class DefaultRuleRequestExecutor implements RuleRequestExecutor {
-  DefaultRuleRequestExecutor({RuleTextSender? textSender})
-    : _textSender = textSender ?? _sendViaClient;
+class DefaultRuleRequestExecutor
+    implements RuleRequestExecutor, RuleRefreshExecutor {
+  DefaultRuleRequestExecutor({
+    RuleTextSender? textSender,
+    GrpcCaller? grpcCaller,
+    ProtoSchema Function(ApiGrpcConfig config)? schemaLoader,
+    DateTime Function()? now,
+  }) : _textSender = textSender ?? _sendViaClient,
+       _grpcCaller = grpcCaller ?? sendRuleGrpc,
+       _schemaLoader = schemaLoader ?? loadRuleProtoSchema,
+       _now = now ?? DateTime.now;
 
   final RuleTextSender _textSender;
+  final GrpcCaller _grpcCaller;
+  final ProtoSchema Function(ApiGrpcConfig config) _schemaLoader;
+  final DateTime Function() _now;
+  final Map<String, _RefreshFlight> _refreshFlights = {};
+  final Map<String, DateTime> _refreshBlockedUntil = {};
+  final Map<String, int> _rateLimitFailures = {};
+  static const _rateLimitBaseDelay = Duration(seconds: 30);
+  static const _rateLimitMaxDelay = Duration(seconds: 300);
 
   static Future<String> _sendViaClient(
     PreparedRuleRequest request,
@@ -809,6 +889,17 @@ class DefaultRuleRequestExecutor implements RuleRequestExecutor {
     return _login(config, cancelToken: cancelToken);
   }
 
+  @override
+  Future<String> refresh(
+    RuleExecutionConfig config, {
+    CancelToken? cancelToken,
+  }) {
+    if (config.auth?.canRefresh != true) {
+      throw RuleAuthFailedException(config.pluginName);
+    }
+    return _renewSession(config, cancelToken: cancelToken);
+  }
+
   /// Identifies login requests, which do not need the token they obtain.
   bool _isLoginRequest(
     PreparedRuleRequest request,
@@ -831,7 +922,8 @@ class DefaultRuleRequestExecutor implements RuleRequestExecutor {
   }) async {
     _validateAuthUrl(request.url);
     final store = PluginCredentialsStore.instance;
-    if (config.auth!.usesSavedToken) {
+    final auth = config.auth!;
+    if (auth.usesSavedToken) {
       final saved = store.tokenFor(config.pluginName)?.trim();
       if (saved == null || saved.isEmpty)
         throw RuleAuthRequiredException(config.pluginName);
@@ -840,12 +932,332 @@ class DefaultRuleRequestExecutor implements RuleRequestExecutor {
     if (!store.hasCredentials(config.pluginName)) {
       throw RuleAuthRequiredException(config.pluginName);
     }
-    var token = store.tokenFor(config.pluginName);
+    var token = store.tokenFor(config.pluginName)?.trim();
+    var refreshedBeforeSend = false;
     if (token == null || token.isEmpty) {
       token = await _login(config, cancelToken: cancelToken);
+    } else if (auth.canRefresh &&
+        cancelToken?.isCancelled != true &&
+        _isTokenExpiring(token, _now())) {
+      token = await _renewSession(config, cancelToken: cancelToken);
+      refreshedBeforeSend = true;
     }
 
-    return _send(request, config, token: token, cancelToken: cancelToken);
+    try {
+      return await _send(
+        request,
+        config,
+        token: token,
+        cancelToken: cancelToken,
+      );
+    } on NetworkException catch (error) {
+      if (!auth.canRefresh ||
+          error.type != NetworkExceptionType.badResponse ||
+          error.statusCode != 401 ||
+          cancelToken?.isCancelled == true) {
+        rethrow;
+      }
+      final latest = store.tokenFor(config.pluginName)?.trim();
+      final String renewed;
+      if (latest != null && latest.isNotEmpty && latest != token) {
+        renewed = latest;
+      } else {
+        if (refreshedBeforeSend) rethrow;
+        renewed = await _renewSession(config, cancelToken: cancelToken);
+      }
+      if (cancelToken?.isCancelled == true) rethrow;
+      return _send(request, config, token: renewed, cancelToken: cancelToken);
+    }
+  }
+
+  String _refreshKey(RuleExecutionConfig config) =>
+      config.pluginName.toLowerCase().trim();
+
+  Future<String> _renewSession(
+    RuleExecutionConfig config, {
+    CancelToken? cancelToken,
+  }) {
+    final key = _refreshKey(config);
+    final flight = _refreshFlights[key];
+    if (flight != null) {
+      return _waitForRefresh(flight, cancelToken);
+    }
+    final refreshToken = CancelToken();
+    final future = _renewSessionOnce(config, cancelToken: refreshToken);
+    final activeFlight = _RefreshFlight(future, refreshToken);
+    _refreshFlights[key] = activeFlight;
+    future.then<void>(
+      (_) {
+        activeFlight.completed = true;
+        if (identical(_refreshFlights[key], activeFlight)) {
+          _refreshFlights.remove(key);
+        }
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        activeFlight.completed = true;
+        if (identical(_refreshFlights[key], activeFlight)) {
+          _refreshFlights.remove(key);
+        }
+      },
+    );
+    return _waitForRefresh(activeFlight, cancelToken);
+  }
+
+  Future<String> _waitForRefresh(
+    _RefreshFlight flight,
+    CancelToken? cancelToken,
+  ) async {
+    if (cancelToken?.isCancelled == true) {
+      throw cancelToken!.cancelError!;
+    }
+    flight.waiters++;
+    try {
+      if (cancelToken == null) {
+        final value = await flight.future;
+        return value;
+      }
+      final cancelled = cancelToken.whenCancel.then<String>(
+        (error) => throw error,
+      );
+      return await Future.any<String>([flight.future, cancelled]);
+    } finally {
+      flight.waiters--;
+      if (flight.waiters == 0 &&
+          !flight.completed &&
+          !flight.cancelToken.isCancelled) {
+        flight.cancelToken.cancel('All refresh waiters cancelled');
+      }
+    }
+  }
+
+  Future<String> _renewSessionOnce(
+    RuleExecutionConfig config, {
+    CancelToken? cancelToken,
+  }) async {
+    final auth = config.auth!;
+    final store = PluginCredentialsStore.instance;
+    final key = _refreshKey(config);
+    if (!auth.canRefresh) {
+      throw RuleAuthFailedException(config.pluginName);
+    }
+    final blockedUntil = _refreshBlockedUntil[key];
+    if (blockedUntil != null && _now().isBefore(blockedUntil)) {
+      throw RuleAuthFailedException(
+        config.pluginName,
+        cause: const ApiRuleFormatException('令牌刷新处于冷却期，请稍后重试'),
+      );
+    }
+    try {
+      return await _refreshTokens(config, cancelToken: cancelToken);
+    } on _RefreshRejected catch (error) {
+      await store.clearToken(config.pluginName);
+      if (auth.login.bodyType == ApiBodyType.protobuf) {
+        // Native login is owned by RuleEngine; let its gRPC path perform it.
+        rethrow;
+      }
+      if (!store.hasCredentials(config.pluginName)) {
+        throw RuleAuthFailedException(config.pluginName, cause: error.cause);
+      }
+      if (cancelToken?.isCancelled == true) {
+        throw RuleAuthFailedException(config.pluginName);
+      }
+      return _login(config, cancelToken: cancelToken);
+    }
+  }
+
+  Future<String> _refreshTokens(
+    RuleExecutionConfig config, {
+    CancelToken? cancelToken,
+  }) async {
+    final auth = config.auth!;
+    final refresh = auth.refresh!;
+    final store = PluginCredentialsStore.instance;
+    final pluginName = config.pluginName;
+    final oldRefresh = store.refreshTokenFor(pluginName)?.trim();
+    if (oldRefresh == null || oldRefresh.isEmpty) {
+      throw const _RefreshRejected('缺少可用的刷新令牌，请重新登录');
+    }
+    final PreparedRuleRequest request;
+    try {
+      _validateAuthUrl(refresh.url.trim());
+      final tokenPattern = RegExp(r'@refreshToken');
+      if (tokenPattern.hasMatch(refresh.url) ||
+          tokenPattern.hasMatch(refresh.query.toString()) ||
+          tokenPattern.hasMatch(refresh.headers.toString())) {
+        throw const ApiRuleFormatException('刷新令牌只能放在请求体中');
+      }
+      request = const ApiRuleStrategy().prepareRequest(
+        refresh,
+        <String, Object?>{'refreshToken': oldRefresh},
+      );
+    } on ApiRuleFormatException catch (error) {
+      throw RuleAuthFailedException(pluginName, cause: error);
+    }
+    try {
+      if (cancelToken?.isCancelled == true) {
+        throw RuleAuthFailedException(config.pluginName);
+      }
+      final String documentJson;
+      if (request.isGrpc) {
+        // The configured RPC path and descriptor determine the refresh call.
+        final endpoint = Uri.parse(request.url);
+        final grpcConfig = config.grpc;
+        if (grpcConfig == null ||
+            endpoint.scheme != 'https' ||
+            endpoint.host.isEmpty ||
+            endpoint.userInfo.isNotEmpty ||
+            endpoint.hasQuery ||
+            endpoint.hasFragment) {
+          throw RuleAuthFailedException(
+            pluginName,
+            cause: const ApiRuleFormatException('gRPC 刷新配置缺少有效的 gRPC 描述符或地址'),
+          );
+        }
+        final pin = grpcConfig.certificateSha256.trim().toLowerCase();
+        final serverName = grpcConfig.tlsServerName.trim();
+        if ((pin.isNotEmpty && !RegExp(r'^[0-9a-f]{64}$').hasMatch(pin)) ||
+            (serverName.isNotEmpty && pin.isEmpty)) {
+          throw RuleAuthFailedException(
+            pluginName,
+            cause: const ApiRuleFormatException('gRPC 刷新证书固定配置无效'),
+          );
+        }
+        final metadata = {
+          for (final entry in request.headers.entries)
+            entry.key.toLowerCase(): entry.value.toString(),
+        };
+        if (metadata.values.any(
+          (value) => value.contains(ApiRuleStrategy.grpcTokenPlaceholder),
+        )) {
+          throw RuleAuthFailedException(
+            pluginName,
+            cause: const ApiRuleFormatException('刷新请求头不能引用访问令牌'),
+          );
+        }
+        final schema = _schemaLoader(grpcConfig);
+        final result = await _grpcCaller(
+          endpoint: endpoint,
+          method: endpoint.path,
+          body: schema.encodeRequest(
+            endpoint.path,
+            Map<String, Object?>.from(request.body as Map),
+          ),
+          metadata: metadata,
+          certificateSha256: pin,
+          tlsServerName: serverName,
+          timeout: const Duration(seconds: 20),
+          cancelSignal: cancelToken?.whenCancel,
+        );
+        if (!result.ok) {
+          if (result.status == 16 || result.status == 7) {
+            throw _RefreshRejected(safeGrpcMessage(result.message));
+          }
+          throw RuleAuthFailedException(
+            pluginName,
+            cause: ApiRuleFormatException(safeGrpcMessage(result.message)),
+          );
+        }
+        final decoded = _schemaLoader(
+          grpcConfig,
+        ).decodeResponse(endpoint.path, result.body);
+        documentJson = jsonEncode(decoded);
+      } else if (request.isProtobufHttp) {
+        throw RuleAuthFailedException(
+          pluginName,
+          cause: const ApiRuleFormatException('暂不支持 protobuf HTTP 刷新'),
+        );
+      } else {
+        documentJson = await _send(
+          request,
+          config,
+          authenticated: true,
+          cancelToken: cancelToken,
+        );
+      }
+      final document = const ApiRuleStrategy().decodeResponse(documentJson);
+      final accessToken =
+          RestrictedJsonPath.readFirst(
+            document,
+            auth.tokenPath,
+          )?.toString().trim() ??
+          '';
+      if (accessToken.isEmpty) {
+        throw RuleAuthFailedException(pluginName);
+      }
+      final refreshPath = auth.refreshTokenPath.trim();
+      final value = refreshPath.isEmpty
+          ? null
+          : RestrictedJsonPath.readFirst(document, refreshPath);
+      final rotatedRefresh = value?.toString().trim();
+      final newRefresh = rotatedRefresh == null || rotatedRefresh.isEmpty
+          ? oldRefresh
+          : rotatedRefresh;
+      if (cancelToken?.isCancelled == true) {
+        throw RuleAuthFailedException(pluginName);
+      }
+      await store.saveTokens(
+        pluginName,
+        token: accessToken,
+        refreshToken: newRefresh,
+      );
+      _refreshBlockedUntil.remove(_refreshKey(config));
+      _rateLimitFailures.remove(_refreshKey(config));
+      return accessToken;
+    } on RuleAuthFailedException {
+      rethrow;
+    } on ApiRuleFormatException catch (error) {
+      throw RuleAuthFailedException(pluginName, cause: error);
+    } on FormatException catch (error) {
+      throw RuleAuthFailedException(pluginName, cause: error);
+    } on NetworkException catch (error) {
+      final status = error.statusCode;
+      if (error.type == NetworkExceptionType.badResponse &&
+          (status == 400 || status == 401 || status == 403)) {
+        throw _RefreshRejected(error);
+      }
+      _recordRefreshThrottle(config, error);
+      rethrow;
+    }
+  }
+
+  void _recordRefreshThrottle(
+    RuleExecutionConfig config,
+    NetworkException error,
+  ) {
+    final retryAfter = _parseRetryAfter(error);
+    final status = error.statusCode;
+    if (status != 429 && retryAfter == null) return;
+    final key = _refreshKey(config);
+    final failures = (_rateLimitFailures[key] ?? 0) + 1;
+    _rateLimitFailures[key] = failures;
+    final fallbackSeconds = math.min(
+      _rateLimitMaxDelay.inSeconds,
+      _rateLimitBaseDelay.inSeconds * (1 << math.min(failures - 1, 4)),
+    );
+    final delay = retryAfter ?? Duration(seconds: fallbackSeconds);
+    _refreshBlockedUntil[key] = _now().add(delay);
+  }
+
+  Duration? _parseRetryAfter(NetworkException error) {
+    final raw = error.rawError;
+    final header = raw is DioException
+        ? raw.response?.headers.value('retry-after')
+        : null;
+    if (header == null || header.trim().isEmpty) return null;
+    final seconds = double.tryParse(header.trim());
+    if (seconds != null) {
+      final bounded = seconds.ceil().clamp(1, 86400);
+      return Duration(seconds: bounded);
+    }
+    try {
+      final delay = HttpDate.parse(header).difference(_now());
+      if (delay.isNegative) return Duration.zero;
+      return delay > const Duration(days: 1) ? const Duration(days: 1) : delay;
+    } on HttpException {
+      return null;
+    } on FormatException {
+      return null;
+    }
   }
 
   /// Runs the login request, extracts the token, and caches it.
@@ -881,11 +1293,17 @@ class DefaultRuleRequestExecutor implements RuleRequestExecutor {
       );
       final document = const ApiRuleStrategy().decodeResponse(raw);
       final value = RestrictedJsonPath.readFirst(document, auth.tokenPath);
-      final token = value?.toString() ?? '';
-      if (token.trim().isEmpty) {
+      final token = value?.toString().trim() ?? '';
+      if (token.isEmpty) {
         throw RuleAuthFailedException(config.pluginName);
       }
-      await store.saveToken(config.pluginName, token);
+      await store.saveTokens(
+        config.pluginName,
+        token: token,
+        refreshToken: _readRefreshToken(document, auth),
+      );
+      _refreshBlockedUntil.remove(_refreshKey(config));
+      _rateLimitFailures.remove(_refreshKey(config));
       return token;
     } on RuleAuthFailedException {
       rethrow;
@@ -992,4 +1410,62 @@ class DefaultRuleRequestExecutor implements RuleRequestExecutor {
       return '';
     }
   }
+}
+
+const _tokenRefreshLeeway = Duration(seconds: 60);
+
+String? _readRefreshToken(Object? document, ApiAuthConfig auth) {
+  if (auth.refresh == null || auth.refreshTokenPath.trim().isEmpty) {
+    return null;
+  }
+  final value = RestrictedJsonPath.readFirst(
+    document,
+    auth.refreshTokenPath.trim(),
+  );
+  final token = value?.toString().trim() ?? '';
+  return token.isEmpty ? null : token;
+}
+
+bool _isTokenExpiring(String token, DateTime now) {
+  final expiry = _jwtExpiry(token);
+  if (expiry == null) return false;
+  return !now.toUtc().isBefore(expiry.subtract(_tokenRefreshLeeway));
+}
+
+DateTime? _jwtExpiry(String token) {
+  final parts = token.split('.');
+  if (parts.length != 3) return null;
+  try {
+    final payload = utf8.decode(
+      base64Url.decode(base64Url.normalize(parts[1])),
+    );
+    final decoded = jsonDecode(payload);
+    if (decoded is! Map) return null;
+    final exp = decoded['exp'];
+    if (exp is! num) return null;
+    return DateTime.fromMillisecondsSinceEpoch(
+      (exp * 1000).round(),
+      isUtc: true,
+    );
+  } catch (_) {
+    return null;
+  }
+}
+
+class _RefreshFlight {
+  _RefreshFlight(this.future, this.cancelToken);
+
+  final Future<String> future;
+  final CancelToken cancelToken;
+  bool completed = false;
+  int waiters = 0;
+}
+
+class _RefreshRejected implements Exception {
+  const _RefreshRejected(this.cause);
+
+  final Object? cause;
+
+  @override
+  String toString() => 'Refresh token rejected: $cause';
 }

@@ -52,5 +52,71 @@ void main() {
 
       expect(config.toJson().containsKey('refreshOnStatus'), isFalse);
     });
+
+    test('parses refresh request and rotated token path', () {
+      final config = ApiAuthConfig.fromJson(const {
+        'login': {
+          'method': 'POST',
+          'url': 'https://example.com/auth/token?grant_type=password',
+          'headers': {'apikey': 'public-key'},
+          'bodyType': 'json',
+          'body': {'email': '@username', 'password': '@password'},
+        },
+        'refresh': {
+          'method': 'POST',
+          'url': 'https://example.com/auth/token?grant_type=refresh_token',
+          'headers': {'apikey': 'public-key'},
+          'bodyType': 'json',
+          'body': {'refresh_token': '@refreshToken'},
+        },
+        'tokenPath': r'$.access_token',
+        'refreshTokenPath': r'$.refresh_token',
+        'headerName': 'Authorization',
+        'tokenPrefix': 'Bearer ',
+      });
+
+      expect(config.canRefresh, isTrue);
+      expect(config.refresh?.method, 'POST');
+      expect(
+        config.refresh?.url,
+        'https://example.com/auth/token?grant_type=refresh_token',
+      );
+      expect(config.refresh?.headers['apikey'], 'public-key');
+      expect(config.refresh?.bodyType, ApiBodyType.json);
+      expect(config.refresh?.body, {'refresh_token': '@refreshToken'});
+      expect(config.refreshTokenPath, r'$.refresh_token');
+
+      final roundTrip = ApiAuthConfig.fromJson(config.toJson());
+      expect(roundTrip.toJson(), config.toJson());
+      expect(
+        roundTrip.copyWith(enabled: false).toJson(),
+        config.copyWith(enabled: false).toJson(),
+      );
+      expect(roundTrip.refresh?.body, {'refresh_token': '@refreshToken'});
+    });
+
+    test(
+      'refresh-only defaults normalize POST JSON without changing legacy output',
+      () {
+        final legacy = ApiAuthConfig.fromJson(const {
+          'login': {'url': 'https://example.com/login'},
+        });
+        expect(legacy.canRefresh, isFalse);
+        expect(legacy.toJson().containsKey('refresh'), isFalse);
+        expect(legacy.toJson().containsKey('refreshTokenPath'), isFalse);
+
+        final config = ApiAuthConfig.fromJson(const {
+          'login': {'url': 'https://example.com/login'},
+          'refresh': {
+            'url': 'https://example.com/token?grant_type=refresh_token',
+          },
+          'refreshTokenPath': '',
+        });
+        expect(config.canRefresh, isTrue);
+        expect(config.refresh?.method, 'POST');
+        expect(config.refresh?.bodyType, ApiBodyType.json);
+        expect(config.refreshTokenPath, '');
+      },
+    );
   });
 }

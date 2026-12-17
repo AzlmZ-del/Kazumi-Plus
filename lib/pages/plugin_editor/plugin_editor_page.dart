@@ -75,6 +75,16 @@ abstract final class _RuleEditorText {
   static const authLoginBodyType = '登录请求体类型';
   static const authLoginBody = '登录请求体（JSON）';
   static const authLoginBodyHelper = '可用变量：@username、@password。';
+  static const authRefreshUrl = '刷新接口地址（可选）';
+  static const authRefreshUrlHelper = '访问令牌到期或被拒绝时调用，留空则不自动刷新。';
+  static const authRefreshHeaders = '刷新请求头（JSON）';
+  static const authRefreshQuery = '刷新查询参数（JSON）';
+  static const authRefreshBodyType = '刷新请求体类型';
+  static const authRefreshBody = '刷新请求体（JSON）';
+  static const authRefreshBodyHelper = '可用变量：@refreshToken。';
+  static const authRefreshTokenPath = '刷新令牌路径（JSONPath）';
+  static const authRefreshTokenPathHelper =
+      r'从登录及刷新响应中读取新的刷新令牌，如 $.refresh_token；留空或响应未返回时保留现有令牌。';
   static const authTokenPath = '令牌路径（JSONPath）';
   static const authTokenPathHelper = '从登录响应中读取令牌的位置，如 \$.data.token。';
   static const authTokenHeader = '令牌请求头名称';
@@ -96,14 +106,11 @@ abstract final class _RuleEditorText {
   static const itemNameXPath = '条目名称（XPath）';
   static const itemLinkXPath = '条目链接（XPath）';
   static const roadListXPath = '播放线路列表（XPath）';
-  static const roadListXPathHelper =
-      '按文档顺序取线路；反序前缀 - 只对下面的剧集列表生效，写在这里会被忽略。';
+  static const roadListXPathHelper = '按文档顺序取线路；反序前缀 - 只对下面的剧集列表生效，写在这里会被忽略。';
   static const episodeListXPath = '剧集列表（XPath）';
-  static const episodeListXPathHelper =
-      '按文档顺序取剧集；站点若把最新集排在最前，在表达式最前面加 - 反序。';
+  static const episodeListXPathHelper = '按文档顺序取剧集；站点若把最新集排在最前，在表达式最前面加 - 反序。';
   static const roadNameXPath = '线路名称列表（XPath，可选）';
-  static const roadNameXPathHelper =
-      '按出现顺序对应上面的播放线路；留空则显示“播放线路1、2、3…”';
+  static const roadNameXPathHelper = '按出现顺序对应上面的播放线路；留空则显示“播放线路1、2、3…”';
 
   static const searchMethod = '搜索请求方法';
   static const searchRequestUrl = '搜索请求地址（URL）';
@@ -166,8 +173,7 @@ abstract final class _RuleEditorText {
   static const userAgent = '用户代理（User-Agent）';
   static const directConnection = '直连（不走代理）';
   static const directConnectionDesc = '该规则的搜索、详情、选集与播放请求全部绕过代理直连目标站点';
-  static const userAgentHelper =
-      '用于搜索、章节、播放、下载与验证 WebView。留空则由内置 UA 池随机选取。';
+  static const userAgentHelper = '用于搜索、章节、播放、下载与验证 WebView。留空则由内置 UA 池随机选取。';
   static const referer = '播放请求来源（Referer）';
   static const refererHelper = '仅用于播放器和下载器。';
 
@@ -282,14 +288,28 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
   final TextEditingController authLoginQueryController =
       TextEditingController();
   final TextEditingController authLoginBodyController = TextEditingController();
-  final TextEditingController authTokenPathController =
-      TextEditingController(text: ApiAuthConfig.defaultTokenPath);
-  final TextEditingController authTokenHeaderController =
-      TextEditingController(text: ApiAuthConfig.defaultHeaderName);
+  final TextEditingController authRefreshURLController =
+      TextEditingController();
+  final TextEditingController authRefreshHeadersController =
+      TextEditingController();
+  final TextEditingController authRefreshQueryController =
+      TextEditingController();
+  final TextEditingController authRefreshBodyController =
+      TextEditingController();
+  final TextEditingController authRefreshTokenPathController =
+      TextEditingController(text: ApiAuthConfig.defaultRefreshTokenPath);
+  final TextEditingController authTokenPathController = TextEditingController(
+    text: ApiAuthConfig.defaultTokenPath,
+  );
+  final TextEditingController authTokenHeaderController = TextEditingController(
+    text: ApiAuthConfig.defaultHeaderName,
+  );
   final TextEditingController authTokenPrefixController =
       TextEditingController();
   String authLoginMethod = 'POST';
   String authLoginBodyType = ApiBodyType.json;
+  String authRefreshMethod = 'POST';
+  String authRefreshBodyType = ApiBodyType.json;
   bool authEnabled = false;
   bool _loginChecking = false;
   String? _loginResult;
@@ -365,7 +385,10 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
     if (widget.plugin.grpc != null)
       const ButtonSegment(value: ApiBodyType.protobuf, label: Text('protobuf')),
     if (widget.plugin.protobufHttp != null)
-      const ButtonSegment(value: ApiBodyType.protobufHttp, label: Text('protobuf HTTP')),
+      const ButtonSegment(
+        value: ApiBodyType.protobufHttp,
+        label: Text('protobuf HTTP'),
+      ),
   ];
 
   @override
@@ -391,12 +414,15 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
     searchApiMethod = plugin.searchApiConfig.request.method;
     searchApiBodyType = plugin.searchApiConfig.request.bodyType;
     searchApiURLController.text = plugin.searchApiConfig.request.url;
-    searchApiHeadersController.text =
-        _prettyJson(plugin.searchApiConfig.request.headers);
-    searchApiQueryController.text =
-        _prettyJson(plugin.searchApiConfig.request.query);
-    searchApiBodyController.text =
-        _prettyJson(plugin.searchApiConfig.request.body);
+    searchApiHeadersController.text = _prettyJson(
+      plugin.searchApiConfig.request.headers,
+    );
+    searchApiQueryController.text = _prettyJson(
+      plugin.searchApiConfig.request.query,
+    );
+    searchApiBodyController.text = _prettyJson(
+      plugin.searchApiConfig.request.body,
+    );
     searchApiListPathController.text = plugin.searchApiConfig.listPath;
     searchApiNamePathController.text = plugin.searchApiConfig.namePath;
     searchApiSourcePathController.text = plugin.searchApiConfig.sourcePath;
@@ -406,12 +432,15 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
     chapterApiBodyType = plugin.chapterApiConfig.request.bodyType;
     chapterApiFormat = plugin.chapterApiConfig.format;
     chapterApiURLController.text = plugin.chapterApiConfig.request.url;
-    chapterApiHeadersController.text =
-        _prettyJson(plugin.chapterApiConfig.request.headers);
-    chapterApiQueryController.text =
-        _prettyJson(plugin.chapterApiConfig.request.query);
-    chapterApiBodyController.text =
-        _prettyJson(plugin.chapterApiConfig.request.body);
+    chapterApiHeadersController.text = _prettyJson(
+      plugin.chapterApiConfig.request.headers,
+    );
+    chapterApiQueryController.text = _prettyJson(
+      plugin.chapterApiConfig.request.query,
+    );
+    chapterApiBodyController.text = _prettyJson(
+      plugin.chapterApiConfig.request.body,
+    );
     chapterApiRoadsPathController.text = plugin.chapterApiConfig.roadsPath;
     chapterApiRoadNamePathController.text =
         plugin.chapterApiConfig.roadNamePath;
@@ -468,11 +497,26 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
     authLoginMethod = auth?.login.method ?? 'POST';
     authLoginBodyType = auth?.login.bodyType ?? ApiBodyType.json;
     authLoginURLController.text = auth?.login.url ?? '';
-    authLoginHeadersController.text =
-        _prettyJson(auth?.login.headers ?? const <String, dynamic>{});
-    authLoginQueryController.text =
-        _prettyJson(auth?.login.query ?? const <String, dynamic>{});
+    authLoginHeadersController.text = _prettyJson(
+      auth?.login.headers ?? const <String, dynamic>{},
+    );
+    authLoginQueryController.text = _prettyJson(
+      auth?.login.query ?? const <String, dynamic>{},
+    );
     authLoginBodyController.text = _prettyJson(auth?.login.body);
+    final refresh = auth?.refresh;
+    authRefreshMethod = refresh?.method ?? 'POST';
+    authRefreshBodyType = refresh?.bodyType ?? ApiBodyType.json;
+    authRefreshURLController.text = refresh?.url ?? '';
+    authRefreshHeadersController.text = _prettyJson(
+      refresh?.headers ?? const <String, dynamic>{},
+    );
+    authRefreshQueryController.text = _prettyJson(
+      refresh?.query ?? const <String, dynamic>{},
+    );
+    authRefreshBodyController.text = _prettyJson(refresh?.body);
+    authRefreshTokenPathController.text =
+        auth?.refreshTokenPath ?? ApiAuthConfig.defaultRefreshTokenPath;
     authTokenPathController.text =
         auth?.tokenPath ?? ApiAuthConfig.defaultTokenPath;
     authTokenHeaderController.text =
@@ -541,6 +585,11 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
     authLoginHeadersController.dispose();
     authLoginQueryController.dispose();
     authLoginBodyController.dispose();
+    authRefreshURLController.dispose();
+    authRefreshHeadersController.dispose();
+    authRefreshQueryController.dispose();
+    authRefreshBodyController.dispose();
+    authRefreshTokenPathController.dispose();
     authTokenPathController.dispose();
     authTokenHeaderController.dispose();
     authTokenPrefixController.dispose();
@@ -599,8 +648,11 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
     try {
       // The login endpoint reads the account from the store by rule name, so
       // persist first and log in afterwards.
-      await _accountStore.saveCredentials(ruleName,
-          username: username, password: password);
+      await _accountStore.saveCredentials(
+        ruleName,
+        username: username,
+        password: password,
+      );
       // The password may have changed, so the old token must be invalidated;
       // otherwise "login succeeded" only means the old token was returned.
       await _accountStore.clearToken(ruleName);
@@ -612,9 +664,11 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
       }
     } on RuleAuthFailedException catch (error) {
       if (mounted) {
-        setState(() => _loginResult = error.badCredentials
+        setState(
+          () => _loginResult = error.badCredentials
             ? '账号或密码不正确'
-            : '登录失败：${error.cause ?? '未知错误'}');
+              : '登录失败：${error.cause ?? '未知错误'}',
+        );
       }
     } catch (error) {
       if (mounted) setState(() => _loginResult = '登录失败：$error');
@@ -640,8 +694,11 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
       if (accountName.isNotEmpty &&
           accountUser.isNotEmpty &&
           passwordController.text.isNotEmpty) {
-        await _accountStore.saveCredentials(accountName,
-            username: accountUser, password: passwordController.text);
+        await _accountStore.saveCredentials(
+          accountName,
+          username: accountUser,
+          password: passwordController.text,
+        );
       }
       await pluginsController.updatePlugin(editedPlugin);
       if (mounted) context.pop();
@@ -687,9 +744,12 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
                         padding: const EdgeInsets.all(16),
                         decoration: BoxDecoration(
                             color: colors.errorContainer,
-                            borderRadius: BorderRadius.circular(20)),
-                        child: Text(_editorError!,
-                            style: TextStyle(color: colors.onErrorContainer)),
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: Text(
+                          _editorError!,
+                          style: TextStyle(color: colors.onErrorContainer),
+                        ),
                       ),
                     ),
                     const SizedBox(height: 16),
@@ -723,28 +783,37 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
               heightFactor: 1,
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 900),
-                child: Row(children: [
+                child: Row(
+                  children: [
                   Expanded(
                       child: FilledButton.tonalIcon(
                           style: FilledButton.styleFrom(
-                              minimumSize: const Size(0, 48)),
+                          minimumSize: const Size(0, 48),
+                        ),
                           onPressed: _saving ? null : _testRule,
                           icon: const Icon(Icons.science_outlined),
                           label: Text(
                               MediaQuery.textScalerOf(context).scale(14) > 20
                                   ? '测试'
-                                  : _RuleEditorText.testRule))),
+                              : _RuleEditorText.testRule,
+                        ),
+                      ),
+                    ),
                   const SizedBox(width: 12),
                   Expanded(
                       child: FilledButton.icon(
                           style: FilledButton.styleFrom(
-                              minimumSize: const Size(0, 48)),
+                          minimumSize: const Size(0, 48),
+                        ),
                           onPressed: _saving ? null : _save,
                           icon: _saving
                               ? const LoadingIndicator(size: 20)
                               : const Icon(Icons.check_rounded),
-                          label: Text(_saving ? '保存中' : _RuleEditorText.save))),
-                ]),
+                        label: Text(_saving ? '保存中' : _RuleEditorText.save),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -776,13 +845,16 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
             ? [
                 EditorTextField(
                     controller: nameController,
-                    label: _RuleEditorText.ruleName),
+                  label: _RuleEditorText.ruleName,
+                ),
                 EditorTextField(
                     controller: versionController,
-                    label: _RuleEditorText.ruleVersion),
+                  label: _RuleEditorText.ruleVersion,
+                ),
                 EditorTextField(
                     controller: baseURLController,
-                    label: _RuleEditorText.baseUrl),
+                  label: _RuleEditorText.baseUrl,
+                ),
               ]
             : [
                 EditorSegmentedField<String>(
@@ -867,7 +939,8 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
             ),
           ),
           const SizedBox(height: 16),
-          Row(children: [
+        Row(
+          children: [
             FilledButton.tonalIcon(
               style: FilledButton.styleFrom(minimumSize: const Size(132, 48)),
               onPressed: _loginChecking ? null : _checkLogin,
@@ -875,7 +948,8 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
                   ? const SizedBox(
                       width: 20,
                       height: 20,
-                      child: CircularProgressIndicator(strokeWidth: 2))
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
                   : const Icon(Icons.login_rounded),
               label: Text(_loginChecking ? '登录中' : '点击登录'),
             ),
@@ -892,8 +966,10 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
                 ),
               ),
             ),
-          ]),
-        ]);
+          ],
+        ),
+      ],
+    );
   }
 
   Widget _buildAuthSectionCard() {
@@ -925,10 +1001,7 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
                     child: Column(
                       spacing: 20,
                       crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        _buildAccountFields(),
-                        ..._buildAuthFields(),
-                      ],
+                      children: [_buildAccountFields(), ..._buildAuthFields()],
                     ),
                   )
                 : Padding(
@@ -989,6 +1062,49 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
             minLines: 1,
             maxLines: 10,
           ),
+    const EditorSubheader(label: '令牌刷新（可选）'),
+    EditorSegmentedField<String>(
+      label: '刷新请求方法',
+      value: authRefreshMethod,
+      segments: _methodSegments,
+      onChanged: (value) => setState(() => authRefreshMethod = value),
+    ),
+    EditorTextField(
+      controller: authRefreshURLController,
+      label: _RuleEditorText.authRefreshUrl,
+      helper: _RuleEditorText.authRefreshUrlHelper,
+    ),
+    EditorTextField(
+      controller: authRefreshHeadersController,
+      label: _RuleEditorText.authRefreshHeaders,
+      minLines: 1,
+      maxLines: 10,
+    ),
+    EditorTextField(
+      controller: authRefreshQueryController,
+      label: _RuleEditorText.authRefreshQuery,
+      minLines: 1,
+      maxLines: 10,
+    ),
+    EditorSegmentedField<String>(
+      label: _RuleEditorText.authRefreshBodyType,
+      value: authRefreshBodyType,
+      segments: _bodyTypeSegments,
+      onChanged: (value) => setState(() => authRefreshBodyType = value),
+    ),
+    if (authRefreshBodyType != ApiBodyType.none)
+      EditorTextField(
+        controller: authRefreshBodyController,
+        label: _RuleEditorText.authRefreshBody,
+        helper: _RuleEditorText.authRefreshBodyHelper,
+        minLines: 1,
+        maxLines: 10,
+      ),
+    EditorTextField(
+      controller: authRefreshTokenPathController,
+      label: _RuleEditorText.authRefreshTokenPath,
+      helper: _RuleEditorText.authRefreshTokenPathHelper,
+    ),
         const EditorSubheader(label: _RuleEditorText.groupToken),
         EditorTextField(
           controller: authTokenPathController,
@@ -1019,6 +1135,21 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
     if (url.isEmpty) {
       throw const FormatException('登录接口地址不能为空');
     }
+    final refreshUrl = authRefreshURLController.text.trim();
+    final refresh = refreshUrl.isEmpty
+        ? null
+        : ApiRequestConfig(
+            method: authRefreshMethod,
+            url: refreshUrl,
+            headers: _parseJsonMap(authRefreshHeadersController, '刷新请求头'),
+            query: _parseJsonMap(authRefreshQueryController, '刷新查询参数'),
+            bodyType: authRefreshBodyType,
+            body: _parseBody(
+              authRefreshBodyController,
+              authRefreshBodyType,
+              '刷新请求体',
+            ),
+          );
     return ApiAuthConfig(
       enabled: true,
       login: ApiRequestConfig(
@@ -1027,13 +1158,17 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
         headers: _parseJsonMap(authLoginHeadersController, '登录请求头'),
         query: _parseJsonMap(authLoginQueryController, '登录查询参数'),
         bodyType: authLoginBodyType,
-        body: widget.plugin.grpc != null && authLoginBodyType == ApiBodyType.protobuf
+        body:
+            widget.plugin.grpc != null &&
+                authLoginBodyType == ApiBodyType.protobuf
             ? widget.plugin.auth?.login.body ?? <String, dynamic>{}
             : _parseBody(authLoginBodyController, authLoginBodyType, '登录请求体'),
       ),
+      refresh: refresh,
       tokenPath: authTokenPathController.text.trim().isEmpty
           ? ApiAuthConfig.defaultTokenPath
           : authTokenPathController.text.trim(),
+      refreshTokenPath: authRefreshTokenPathController.text.trim(),
       headerName: authTokenHeaderController.text.trim().isEmpty
           ? ApiAuthConfig.defaultHeaderName
           : authTokenHeaderController.text.trim(),
@@ -1135,10 +1270,8 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
           onChanged: (value) => setState(() => captchaType = value),
           description: (value) => switch (value) {
             CaptchaType.imageCaptcha => _RuleEditorText.captchaTypeImageDesc,
-            CaptchaType.autoClickButton =>
-              _RuleEditorText.captchaTypeAutoClickDesc,
-            CaptchaType.customJavaScript =>
-              _RuleEditorText.captchaTypeScriptDesc,
+        CaptchaType.autoClickButton => _RuleEditorText.captchaTypeAutoClickDesc,
+        CaptchaType.customJavaScript => _RuleEditorText.captchaTypeScriptDesc,
             _ => _RuleEditorText.captchaTypeUnknownDesc,
           },
         ),
@@ -1464,8 +1597,7 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
                       label: _RuleEditorText.chapterMethod,
                       value: playApiMethod,
                       segments: _methodSegments,
-                      onChanged: (value) =>
-                          setState(() => playApiMethod = value),
+                  onChanged: (value) => setState(() => playApiMethod = value),
                     ),
                     EditorTextField(
                       controller: playApiURLController,
@@ -1488,8 +1620,7 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
                       label: _RuleEditorText.playApiBodyType,
                       value: playApiBodyType,
                       segments: _requestBodyTypeSegments,
-                      onChanged: (value) =>
-                          setState(() => playApiBodyType = value),
+                  onChanged: (value) => setState(() => playApiBodyType = value),
                     ),
                     if (playApiBodyType != ApiBodyType.none)
                       EditorTextField(
@@ -1601,7 +1732,10 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
     if (config.request.url.isEmpty) {
       throw const FormatException('搜索请求地址不能为空');
     }
-    if ((widget.plugin.grpc != null && config.request.bodyType == ApiBodyType.protobuf) || (widget.plugin.protobufHttp != null && config.request.bodyType == ApiBodyType.protobufHttp)) {
+    if ((widget.plugin.grpc != null &&
+            config.request.bodyType == ApiBodyType.protobuf) ||
+        (widget.plugin.protobufHttp != null &&
+            config.request.bodyType == ApiBodyType.protobufHttp)) {
       return config;
     }
     const ApiRuleStrategy()
@@ -1747,9 +1881,11 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
     if (!mounted) return;
     setState(() => _editorError = error.toString());
     if (_formScroll.hasClients) {
-      _formScroll.animateTo(0,
+      _formScroll.animateTo(
+        0,
           duration: const Duration(milliseconds: 250),
-          curve: Curves.easeOutCubic);
+        curve: Curves.easeOutCubic,
+      );
     }
   }
 }
