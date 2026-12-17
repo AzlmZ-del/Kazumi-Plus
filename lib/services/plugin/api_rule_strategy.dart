@@ -154,22 +154,36 @@ class ApiRuleStrategy {
     Map<String, Object?> variables,
   ) {
     final uri = Uri.tryParse(config.url);
-    if (config.method.toUpperCase() != 'POST' || uri == null ||
-        !const ['http', 'https'].contains(uri.scheme) || uri.host.isEmpty ||
-        uri.userInfo.isNotEmpty || uri.hasQuery || uri.hasFragment ||
-        config.url.contains(RegExp(r'\s')) || config.query.isNotEmpty) {
-      throw const ApiRuleFormatException('protobuf HTTP 请求须为无查询参数的 HTTP(S) POST');
+    if (config.method.toUpperCase() != 'POST' ||
+        uri == null ||
+        !const ['http', 'https'].contains(uri.scheme) ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty ||
+        uri.hasQuery ||
+        uri.hasFragment ||
+        config.url.contains(RegExp(r'\s')) ||
+        config.query.isNotEmpty) {
+      throw const ApiRuleFormatException(
+        'protobuf HTTP 请求须为无查询参数的 HTTP(S) POST',
+      );
     }
-    if (config.protoMethod.isEmpty || config.module == null || config.action == null ||
-        config.module! < 0 || config.action! < 0 || config.body is! Map) {
+    if (config.protoMethod.isEmpty ||
+        config.module == null ||
+        config.action == null ||
+        config.module! < 0 ||
+        config.action! < 0 ||
+        config.body is! Map) {
       throw const ApiRuleFormatException('protobuf HTTP 请求缺少描述符方法、模块、动作或字段对象');
     }
     return PreparedRuleRequest(
-      method: 'POST', url: config.url,
+      method: 'POST',
+      url: config.url,
       headers: _renderMap(config.headers, variables),
       bodyType: ApiBodyType.protobufHttp,
       body: _renderValue(config.body, variables),
-      protoMethod: config.protoMethod, module: config.module, action: config.action,
+      protoMethod: config.protoMethod,
+      module: config.module,
+      action: config.action,
       followRedirects: false,
     );
   }
@@ -312,6 +326,10 @@ class ApiRuleStrategy {
       rootVariables[entry.key] = value;
     }
     final diagnostics = <String>[];
+    if (config.playVariables.isNotEmpty &&
+        config.format == ApiChapterFormat.delimited) {
+      throw const ApiRuleFormatException('playVariables 需要嵌套 JSON 原始选集节点');
+    }
     final roads = config.format == ApiChapterFormat.delimited
         ? _parseDelimited(
             document,
@@ -374,6 +392,7 @@ class ApiRuleStrategy {
         );
         final urls = <String>[];
         final names = <String>[];
+        final episodeVariables = <Map<String, Object?>>[];
         for (
           var episodeIndex = 0;
           episodeIndex < episodeNodes.length;
@@ -407,6 +426,11 @@ class ApiRuleStrategy {
             }
             urls.add(pageUrl);
             names.add(episodeName);
+            episodeVariables.add(
+              config.play == null
+                  ? const <String, Object?>{}
+                  : _readPlayVariables(episodeNode, roadNode, config),
+            );
           } on ApiRuleFormatException {
             rethrow;
           } catch (error) {
@@ -423,6 +447,9 @@ class ApiRuleStrategy {
         final orderedNames = episodesSelector.reverse
             ? names.reversed.toList()
             : names;
+        final orderedPlayVariables = episodesSelector.reverse
+            ? episodeVariables.reversed.toList()
+            : episodeVariables;
         roads.add(
           Road(
             name: roadName.isEmpty ? '播放线路${roads.length + 1}' : roadName,
@@ -431,6 +458,7 @@ class ApiRuleStrategy {
               for (var i = 0; i < orderedNames.length; i++)
                 orderedNames[i].isEmpty ? '第${i + 1}集' : orderedNames[i],
             ],
+            episodeVariables: orderedPlayVariables,
           ),
         );
       } on ApiRuleFormatException {
@@ -536,6 +564,32 @@ class ApiRuleStrategy {
     return roads;
   }
 
+  Map<String, Object?> _readPlayVariables(
+    Object? episode,
+    Object? road,
+    ApiChapterConfig config,
+  ) {
+    if (config.playVariables.isEmpty) return const <String, Object?>{};
+    final scope = <String, Object?>{'episode': episode, 'road': road};
+    final values = <String, Object?>{};
+    for (final entry in config.playVariables.entries) {
+      final matches = RestrictedJsonPath.read(scope, entry.value);
+      if (matches.isEmpty) {
+        throw ApiRuleFormatException(
+          '播放请求变量 ${entry.key} 未匹配到值: ${entry.value}',
+        );
+      }
+      final value = matches.first;
+      if (value == null || value is Map || value is List) {
+        throw ApiRuleFormatException(
+          '播放请求变量 ${entry.key} 必须是非空 JSON 标量值: ${entry.value}',
+        );
+      }
+      values[entry.key] = value;
+    }
+    return values;
+  }
+
   String _resolveEpisodeUrl(
     ApiChapterConfig config,
     Map<String, Object?> rootVariables, {
@@ -590,24 +644,24 @@ class ApiRuleStrategy {
   /// the common case: the chapter rule's `episodePage` template produced it.
   PreparedRuleRequest preparePlayRequest(
     ApiPlayConfig config,
-    String episodeUrl,
-  ) {
+    String episodeUrl, {
+    Map<String, Object?> playVariables = const <String, Object?>{},
+  }) {
+    final variables = <String, Object?>{
+      ...playVariables,
+      'episodeUrl': episodeUrl,
+    };
     if (config.request.bodyType == ApiBodyType.protobufHttp) {
-      return _prepareProtobufHttpRequest(config.request, <String, Object?>{
-        'episodeUrl': episodeUrl,
-      });
+      return _prepareProtobufHttpRequest(config.request, variables);
     }
     if (config.request.bodyType == ApiBodyType.protobuf) {
-      return _prepareGrpcRequest(config.request, <String, Object?>{
-        'episodeUrl': episodeUrl,
-      });
+      return _prepareGrpcRequest(config.request, variables);
     }
     final method = config.request.method.toUpperCase();
     if (method != 'GET' && method != 'POST') {
       throw ApiRuleFormatException('播放接口仅支持 GET/POST，当前为 $method');
     }
     final template = config.request.url.trim();
-    final variables = <String, Object?>{'episodeUrl': episodeUrl};
     final url = template.isEmpty
         ? episodeUrl
         : _renderTemplate(template, variables, encode: true);
@@ -662,6 +716,17 @@ class ApiRuleStrategy {
   void validateChapterConfig(ApiChapterConfig config) {
     for (final path in config.variables.values) {
       RestrictedJsonPath.validate(path);
+    }
+    for (final entry in config.playVariables.entries) {
+      if (!RegExp(r'^[A-Za-z_][A-Za-z0-9_]*$').hasMatch(entry.key) ||
+          entry.key == 'episodeUrl') {
+        throw ApiRuleFormatException('无效的播放请求变量名: ${entry.key}');
+      }
+      RestrictedJsonPath.validate(entry.value);
+    }
+    if (config.playVariables.isNotEmpty &&
+        config.format != ApiChapterFormat.nested) {
+      throw const ApiRuleFormatException('playVariables 仅支持嵌套 JSON 章节格式');
     }
     final play = config.play;
     if (play != null) {

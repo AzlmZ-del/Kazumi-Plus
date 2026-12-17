@@ -282,6 +282,10 @@ class ApiChapterConfig {
   /// variables to [episodePage].
   Map<String, String> variables;
 
+  /// Typed values extracted for each episode and exposed to [play.request].
+  /// Paths are evaluated against `{episode, road}` so integer IDs retain type.
+  Map<String, String> playVariables;
+
   /// Optional final playback page template used instead of a response URL.
   ApiEpisodePageConfig? episodePage;
 
@@ -303,10 +307,12 @@ class ApiChapterConfig {
     this.episodeSeparator = '#',
     this.fieldSeparator = r'$',
     Map<String, String>? variables,
+    Map<String, String>? playVariables,
     this.episodePage,
     this.play,
   })  : request = request ?? ApiRequestConfig(),
-        variables = variables ?? <String, String>{};
+        variables = variables ?? <String, String>{},
+        playVariables = playVariables ?? <String, String>{};
 
   factory ApiChapterConfig.fromJson(Map<String, dynamic> json) {
     final rawVariables = _asStringMap(json['variables']);
@@ -324,6 +330,9 @@ class ApiChapterConfig {
       episodeSeparator: json['episodeSeparator'] as String? ?? '#',
       fieldSeparator: json['fieldSeparator'] as String? ?? r'$',
       variables: rawVariables.map(
+        (key, value) => MapEntry(key, value.toString()),
+      ),
+      playVariables: _asStringMap(json['playVariables']).map(
         (key, value) => MapEntry(key, value.toString()),
       ),
       episodePage: json['episodePage'] is Map
@@ -368,6 +377,7 @@ class ApiChapterConfig {
           'fieldSeparator': fieldSeparator,
         },
         if (variables.isNotEmpty) 'variables': variables,
+        if (playVariables.isNotEmpty) 'playVariables': playVariables,
         if (episodePage != null) 'episodePage': episodePage!.toJson(),
         if (play != null) 'play': play!.toJson(),
       };

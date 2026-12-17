@@ -360,6 +360,9 @@ abstract class _VideoPageController with Store implements Disposable {
       roadIndex: targetRoad,
       displayTitle: displayTitle,
       pageUrl: roadData.data[index],
+      playVariables: roadData.episodeVariables.length == roadData.data.length
+          ? roadData.episodeVariables[index]
+          : const <String, Object?>{},
     );
   }
 
@@ -532,7 +535,10 @@ abstract class _VideoPageController with Store implements Disposable {
   }) async {
     final String videoUrl;
     try {
-      videoUrl = await currentPlugin.resolvePlayUrl(url);
+      videoUrl = await currentPlugin.resolvePlayUrl(
+        url,
+        playVariables: resolvedEpisode.playVariables,
+      );
     } catch (e) {
       if (session.isStale) return;
       KazumiLogger().e(
@@ -975,6 +981,7 @@ class EpisodeRef {
     required this.roadIndex,
     required this.displayTitle,
     required this.pageUrl,
+    this.playVariables = const <String, Object?>{},
     required this.sortNumber,
     required this.historyEpisodeNumber,
     required this.danmakuEpisodeNumber,
@@ -986,6 +993,7 @@ class EpisodeRef {
   final int roadIndex;
   final String displayTitle;
   final String pageUrl;
+  final Map<String, Object?> playVariables;
 
   /// Episode sort number.
   /// - Online: parsed from [displayTitle] via [extractEpisodeNumber];
@@ -1002,6 +1010,7 @@ class EpisodeRef {
     required int roadIndex,
     required String displayTitle,
     required String pageUrl,
+    Map<String, Object?> playVariables = const <String, Object?>{},
   }) {
     final parsedEpisodeNumber = extractEpisodeNumber(displayTitle);
     return EpisodeRef(
@@ -1009,6 +1018,7 @@ class EpisodeRef {
       roadIndex: roadIndex,
       displayTitle: displayTitle,
       pageUrl: pageUrl,
+      playVariables: playVariables,
       sortNumber: parsedEpisodeNumber > 0 ? parsedEpisodeNumber : null,
       historyEpisodeNumber: listIndex,
       danmakuEpisodeNumber: parsedEpisodeNumber > 0

@@ -65,6 +65,10 @@ class _Source implements Plugin {
                 ? '新集'
                 : '第${index + 1}集',
         ],
+        episodeVariables: [
+          for (var index = 0; index < firstRoad.length; index++)
+            <String, Object?>{'contentKey': 100 + index},
+        ],
       ),
       Road(name: '线路B', data: ['/other'], identifier: ['另一线路集']),
     ];
@@ -117,9 +121,13 @@ class _Downloads implements DownloadController {
     required String episodeName,
     required int road,
     required String episodePageUrl,
+    Map<String, Object?> playVariables = const <String, Object?>{},
   }) async {
     expect(bangumiId, 7);
     expect(pluginName, 'source');
+    if (episodePageUrl == '/new') {
+      expect(playVariables, {'contentKey': 101});
+    }
     added.add(episodePageUrl);
   }
 

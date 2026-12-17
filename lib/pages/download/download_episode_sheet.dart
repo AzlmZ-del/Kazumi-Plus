@@ -322,6 +322,9 @@ class _DownloadEpisodeSheetState extends State<DownloadEpisodeSheet> {
           episodeName: road.identifier[episodeNumber - 1],
           road: selectedRoad,
           episodePageUrl: url,
+          playVariables: road.episodeVariables.length == road.data.length
+              ? road.episodeVariables[episodeNumber - 1]
+              : const <String, Object?>{},
         );
         _selectedEpisodes.remove(episodeNumber);
         added++;

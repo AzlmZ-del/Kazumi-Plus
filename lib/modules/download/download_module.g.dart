@@ -84,13 +84,16 @@ class DownloadEpisodeAdapter extends TypeAdapter<DownloadEpisode> {
       danDanBangumiID: fields[15] == null ? 0 : (fields[15] as num).toInt(),
       storageSlot: (fields[16] as num?)?.toInt(),
       downloadFileStem: fields[17] == null ? '' : fields[17] as String,
+      playVariables: fields[18] == null
+          ? <String, Object?>{}
+          : Map<String, Object?>.from(fields[18] as Map),
     );
   }
 
   @override
   void write(BinaryWriter writer, DownloadEpisode obj) {
     writer
-      ..writeByte(18)
+      ..writeByte(19)
       ..writeByte(0)
       ..write(obj.episodeNumber)
       ..writeByte(1)
@@ -126,7 +129,9 @@ class DownloadEpisodeAdapter extends TypeAdapter<DownloadEpisode> {
       ..writeByte(16)
       ..write(obj.storageSlot)
       ..writeByte(17)
-      ..write(obj.downloadFileStem);
+      ..write(obj.downloadFileStem)
+      ..writeByte(18)
+      ..write(obj.playVariables);
   }
 
   @override

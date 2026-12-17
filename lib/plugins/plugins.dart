@@ -308,11 +308,13 @@ class Plugin {
   /// declare a play API.
   Future<String> resolvePlayUrl(
     String episodeUrl, {
+    Map<String, Object?> playVariables = const <String, Object?>{},
     RuleCancelToken? cancelToken,
   }) {
     return _ruleEngine.resolvePlayUrl(
       _executionConfig,
       episodeUrl,
+      playVariables: playVariables,
       cancelToken: cancelToken,
     );
   }

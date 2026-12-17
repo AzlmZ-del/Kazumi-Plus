@@ -127,21 +127,23 @@ abstract final class _RuleEditorText {
   static const roadListPath = '播放线路列表路径（JSONPath，留空表示单线路）';
   static const roadNamePath = '线路名称路径（JSONPath，相对线路）';
   static const episodeListPath = '剧集列表路径（JSONPath，相对线路）';
-  static const episodeListPathHelper =
-      '按数组顺序取剧集；站点若把最新集排在最前，在路径最前面加 - 反序。';
+  static const episodeListPathHelper = '按数组顺序取剧集；站点若把最新集排在最前，在路径最前面加 - 反序。';
   static const episodeNamePath = '剧集名称路径（JSONPath，相对剧集）';
   static const playbackEntryPath = '播放入口地址路径（JSONPath，使用播放页地址模板时可留空）';
   static const playbackEntryPathHelper = '从剧集对象读取交给 WebView 的地址，可以是播放页面或媒体直链。';
   static const roadNamesPath = '线路名称串路径（JSONPath）';
   static const roadEpisodesPath = '线路剧集串路径（JSONPath）';
-  static const roadEpisodesPathHelper =
-      '每条线路内按顺序取剧集；站点若把最新集排在最前，在路径最前面加 - 反序。';
+  static const roadEpisodesPathHelper = '每条线路内按顺序取剧集；站点若把最新集排在最前，在路径最前面加 - 反序。';
   static const roadSeparator = '线路分隔符';
   static const episodeSeparator = '剧集分隔符';
   static const fieldSeparator = '名称与地址分隔符';
   static const responseVariables = '响应变量（JSON：变量名 → JSONPath）';
+  static const playVariables = '播放请求变量（JSON：变量名 → JSONPath）';
+  static const playVariablesHelper =
+      '从当前剧集和线路的原始 JSON 节点提取标量；路径以 {episode, road} 为根。请求模板中的 @变量名 会保留原始 JSON 类型。';
   static const playPageUrl = '播放页地址模板（URL，可选）';
-  static const playPageUrlHelper = '可用变量：@source、@episodeUrl、'
+  static const playPageUrlHelper =
+      '可用变量：@source、@episodeUrl、'
       '@roadIndex/@episodeIndex（从 0 起）、@roadNumber/@episodeNumber（从 1 起）'
       '及响应变量。';
   static const playPageQuery = '播放页查询参数（JSON）';
@@ -258,15 +260,19 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
       TextEditingController();
   final TextEditingController chapterApiVariablesController =
       TextEditingController();
+  final TextEditingController chapterApiPlayVariablesController =
+      TextEditingController();
   final TextEditingController chapterApiPageURLController =
       TextEditingController();
   final TextEditingController chapterApiPageQueryController =
       TextEditingController();
   final TextEditingController playApiURLController = TextEditingController();
-  final TextEditingController playApiHeadersController = TextEditingController();
+  final TextEditingController playApiHeadersController =
+      TextEditingController();
   final TextEditingController playApiQueryController = TextEditingController();
   final TextEditingController playApiBodyController = TextEditingController();
-  final TextEditingController playApiUrlPathController = TextEditingController();
+  final TextEditingController playApiUrlPathController =
+      TextEditingController();
   String playApiMethod = 'GET';
   String playApiBodyType = ApiBodyType.none;
   bool _playApiEnabled = false;
@@ -425,24 +431,31 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
         plugin.chapterApiConfig.episodeSeparator;
     chapterApiFieldSeparatorController.text =
         plugin.chapterApiConfig.fieldSeparator;
-    chapterApiVariablesController.text =
-        _prettyJson(plugin.chapterApiConfig.variables);
+    chapterApiVariablesController.text = _prettyJson(
+      plugin.chapterApiConfig.variables,
+    );
+    chapterApiPlayVariablesController.text = _prettyJson(
+      plugin.chapterApiConfig.playVariables,
+    );
     chapterApiPageURLController.text =
         plugin.chapterApiConfig.episodePage?.url ?? '';
-    chapterApiPageQueryController.text =
-        _prettyJson(plugin.chapterApiConfig.episodePage?.query ??
-            const <String, dynamic>{});
+    chapterApiPageQueryController.text = _prettyJson(
+      plugin.chapterApiConfig.episodePage?.query ?? const <String, dynamic>{},
+    );
     final play = plugin.chapterApiConfig.play;
     _playApiEnabled = play != null;
     playApiMethod = play?.request.method ?? 'GET';
     playApiBodyType = play?.request.bodyType ?? ApiBodyType.none;
     playApiURLController.text = play?.request.url ?? '';
-    playApiHeadersController.text =
-        _prettyJson(play?.request.headers ?? const <String, dynamic>{});
-    playApiQueryController.text =
-        _prettyJson(play?.request.query ?? const <String, dynamic>{});
+    playApiHeadersController.text = _prettyJson(
+      play?.request.headers ?? const <String, dynamic>{},
+    );
+    playApiQueryController.text = _prettyJson(
+      play?.request.query ?? const <String, dynamic>{},
+    );
     playApiBodyController.text = _prettyJson(play?.request.body);
-    playApiUrlPathController.text = play?.urlPath ?? ApiPlayConfig.defaultUrlPath;
+    playApiUrlPathController.text =
+        play?.urlPath ?? ApiPlayConfig.defaultUrlPath;
     _muliSources = plugin.muliSources;
     _useWebview = plugin.useWebview;
     _useNativePlayer = plugin.useNativePlayer;
@@ -516,6 +529,7 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
     chapterApiEpisodeSeparatorController.dispose();
     chapterApiFieldSeparatorController.dispose();
     chapterApiVariablesController.dispose();
+    chapterApiPlayVariablesController.dispose();
     chapterApiPageURLController.dispose();
     chapterApiPageQueryController.dispose();
     playApiURLController.dispose();
@@ -1407,6 +1421,14 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
           minLines: 1,
           maxLines: 10,
         ),
+    if (_playApiEnabled)
+      EditorTextField(
+        controller: chapterApiPlayVariablesController,
+        label: _RuleEditorText.playVariables,
+        helper: _RuleEditorText.playVariablesHelper,
+        minLines: 1,
+        maxLines: 10,
+      ),
         EditorTextField(
           controller: chapterApiPageURLController,
           label: _RuleEditorText.playPageUrl,
@@ -1590,9 +1612,10 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
 
   ApiChapterConfig _buildChapterApiConfig() {
     final pageUrl = chapterApiPageURLController.text.trim();
-    final variablesRaw = _parseJsonMap(
-      chapterApiVariablesController,
-      '选集响应变量',
+    final variablesRaw = _parseJsonMap(chapterApiVariablesController, '选集响应变量');
+    final playVariablesRaw = _parseJsonMap(
+      chapterApiPlayVariablesController,
+      '播放请求变量',
     );
     final config = ApiChapterConfig(
       request: ApiRequestConfig(
@@ -1620,14 +1643,14 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
       variables: variablesRaw.map(
         (key, value) => MapEntry(key, value.toString()),
       ),
+      playVariables: playVariablesRaw.map(
+        (key, value) => MapEntry(key, value.toString()),
+      ),
       episodePage: pageUrl.isEmpty
           ? null
           : ApiEpisodePageConfig(
               url: pageUrl,
-              query: _parseJsonMap(
-                chapterApiPageQueryController,
-                '播放页查询参数',
-              ),
+              query: _parseJsonMap(chapterApiPageQueryController, '播放页查询参数'),
             ),
       // Turning the switch off drops the block entirely; there is no separate
       // enabled flag in the rule format, so an absent block means "webview".
@@ -1637,12 +1660,15 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
     if (config.request.url.isEmpty) {
       throw const FormatException('选集请求地址不能为空');
     }
-    if ((widget.plugin.grpc != null && config.request.bodyType == ApiBodyType.protobuf) || (widget.plugin.protobufHttp != null && config.request.bodyType == ApiBodyType.protobufHttp)) {
+    const strategy = ApiRuleStrategy();
+    strategy.validateChapterConfig(config);
+    if ((widget.plugin.grpc != null &&
+            config.request.bodyType == ApiBodyType.protobuf) ||
+        (widget.plugin.protobufHttp != null &&
+            config.request.bodyType == ApiBodyType.protobufHttp)) {
       return config;
     }
-    const ApiRuleStrategy()
-      ..prepareRequest(config.request, const {'source': 'test'})
-      ..validateChapterConfig(config);
+    strategy.prepareRequest(config.request, const {'source': 'test'});
     return config;
   }
 
@@ -1658,18 +1684,30 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
         headers: _parseJsonMap(playApiHeadersController, '播放请求头'),
         query: _parseJsonMap(playApiQueryController, '播放查询参数'),
         bodyType: playApiBodyType,
-        protoMethod: widget.plugin.chapterApiConfig.play?.request.protoMethod ?? '',
+        protoMethod:
+            widget.plugin.chapterApiConfig.play?.request.protoMethod ?? '',
         module: widget.plugin.chapterApiConfig.play?.request.module,
         action: widget.plugin.chapterApiConfig.play?.request.action,
         body: _parseBody(playApiBodyController, playApiBodyType, '播放请求体'),
       ),
       urlPath: urlPath,
     );
-    if ((widget.plugin.grpc != null && config.request.bodyType == ApiBodyType.protobuf) || (widget.plugin.protobufHttp != null && config.request.bodyType == ApiBodyType.protobufHttp)) {
+    if ((widget.plugin.grpc != null &&
+            config.request.bodyType == ApiBodyType.protobuf) ||
+        (widget.plugin.protobufHttp != null &&
+            config.request.bodyType == ApiBodyType.protobufHttp)) {
       return config;
     }
+    final declaredPlayVariables = _parseJsonMap(
+      chapterApiPlayVariablesController,
+      '播放请求变量',
+    );
     const ApiRuleStrategy()
-      ..preparePlayRequest(config, 'https://example.com/episode')
+      ..preparePlayRequest(
+        config,
+        'https://example.com/episode',
+        playVariables: {for (final name in declaredPlayVariables.keys) name: 1},
+      )
       ..validatePlayConfig(config);
     return config;
   }

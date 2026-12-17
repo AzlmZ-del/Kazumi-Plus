@@ -97,6 +97,7 @@ void main() {
         DateTime(2026),
       );
 
+      const playVariables = <String, Object?>{'contentKey': 203787};
       Future<void> add(String url, int number) => controller.startDownload(
         bangumiId: 1,
         bangumiName: 'Anime',
@@ -106,6 +107,7 @@ void main() {
         episodeName: '第${number.toString().padLeft(2, '0')}集',
         road: 1,
         episodePageUrl: url,
+        playVariables: playVariables,
       );
       await add('/season1/episode1', 1);
       await add('/season2/episode1', 1);
@@ -119,6 +121,7 @@ void main() {
         record.episodes.values.map((episode) => episode.taskNumber).toSet(),
         {1, 2},
       );
+      expect(record.episodes[2]!.playVariables, playVariables);
     },
   );
 }

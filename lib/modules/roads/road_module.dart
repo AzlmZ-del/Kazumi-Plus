@@ -1,16 +1,20 @@
-/// 一条播放线路：同一部番的一组分集来源。
+/// A playback road: a group of episode sources for the same anime.
 ///
-/// [data] 与 [identifier] 是平行数组，必须等长、下标一一对应。
-/// [data] 存每集的定位串——在线播放时是集号字符串，离线下载时是视频 URL，
-/// 具体含义由调用方按场景解释；[identifier] 是给人看的集名。
+/// [data] and [identifier] are parallel arrays and must have the same length
+/// with matching indices. [data] stores each episode's locator: an episode
+/// number string for online playback or a video URL for offline downloads,
+/// whose exact meaning is interpreted by the caller for the scenario.
+/// [identifier] is the human-readable episode name.
 class Road {
   String name;
   List<String> data;
   List<String> identifier;
+  List<Map<String, Object?>> episodeVariables;
 
   Road({
     required this.name,
     required this.data,
     required this.identifier,
-  });
+    List<Map<String, Object?>>? episodeVariables,
+  }) : episodeVariables = episodeVariables ?? <Map<String, Object?>>[];
 }

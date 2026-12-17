@@ -55,8 +55,9 @@ Plugin _plugin({ApiPlayConfig? play, ApiEpisodePageConfig? episodePage}) {
       sourcePath: r'$.vodId',
     ),
     chapterApiConfig: ApiChapterConfig(
-      request:
-          ApiRequestConfig(url: 'https://www.huazidm.com/api/videos/@source'),
+      request: ApiRequestConfig(
+        url: 'https://www.huazidm.com/api/videos/@source',
+      ),
       roadsPath: r'$.data.playSources[*]',
       roadNamePath: r'$.sourceName',
       episodesPath: r'$.episodes[*]',
@@ -83,8 +84,11 @@ Plugin _protobufHttpPlugin() {
     'responseContext': 'fixture-response',
   };
   final plugin = Plugin.fromJson(input);
-  final requests = [plugin.searchApiConfig.request, plugin.chapterApiConfig.request,
-    plugin.chapterApiConfig.play!.request];
+  final requests = [
+    plugin.searchApiConfig.request,
+    plugin.chapterApiConfig.request,
+    plugin.chapterApiConfig.play!.request,
+  ];
   final bodies = <Map<String, dynamic>>[
     {'kw': '@keyword', 'page': 1},
     {'id': '@source', 'isSearch': true},
@@ -103,14 +107,14 @@ Plugin _protobufHttpPlugin() {
 }
 
 ApiPlayConfig _playConfig() => ApiPlayConfig(
-      request: ApiRequestConfig(
-        method: 'POST',
-        url: 'https://www.huazidm.com/api/play/resolve',
-        bodyType: ApiBodyType.json,
-        body: <String, dynamic>{'url': '@episodeUrl'},
-      ),
-      urlPath: r'$.playUrl',
-    );
+  request: ApiRequestConfig(
+    method: 'POST',
+    url: 'https://www.huazidm.com/api/play/resolve',
+    bodyType: ApiBodyType.json,
+    body: <String, dynamic>{'url': '@episodeUrl'},
+  ),
+  urlPath: r'$.playUrl',
+);
 
 Future<void> _pump(
   WidgetTester tester, {
@@ -128,7 +132,9 @@ Future<void> _pump(
   await tester.pumpWidget(
     MaterialApp(
       home: PluginEditorPage(
-        plugin: plugin ?? (_plugin(play: play, episodePage: episodePage)..auth = auth),
+        plugin:
+            plugin ??
+            (_plugin(play: play, episodePage: episodePage)..auth = auth),
         controller: controller ?? PluginsController(),
       ),
     ),
@@ -148,16 +154,13 @@ Future<Plugin> _saveRule(
   WidgetTester tester, {
   ApiPlayConfig? play,
   ApiAuthConfig? auth,
+  Map<String, String> playVariables = const {},
 }) async {
   final controller = PluginsController();
   await tester.runAsync(() => controller.init());
-  await _pump(
-    tester,
-    section: '选集',
-    play: play,
-    auth: auth,
-    controller: controller,
-  );
+  final plugin = _plugin(play: play)..auth = auth;
+  plugin.chapterApiConfig.playVariables.addAll(playVariables);
+  await _pump(tester, section: '选集', plugin: plugin, controller: controller);
 
   // Real file writes need to finish outside the widget test's fake clock.
   await tester.runAsync(() async {
@@ -170,8 +173,8 @@ Future<Plugin> _saveRule(
 }
 
 Finder _field(String label) => find.byWidgetPredicate(
-      (widget) => widget is EditorTextField && widget.label == label,
-    );
+  (widget) => widget is EditorTextField && widget.label == label,
+);
 
 EditorTextField _editorField(WidgetTester tester, String label) =>
     tester.widget<EditorTextField>(_field(label));
@@ -206,17 +209,14 @@ int _visualRows(WidgetTester tester, String label) {
   return boxes.map((box) => box.top.round()).toSet().length;
 }
 
-Future<void> _type(
-  WidgetTester tester,
-  String label,
-  String text,
-) async {
+Future<void> _type(WidgetTester tester, String label, String text) async {
   _editorField(tester, label).controller.text = text;
   await tester.pumpAndSettle();
 }
 
 /// One logical line that is far wider than the phone.
-const wideLine = '{"X-App-Name": "cyc_web", "X-Time-Zone": "Asia/Shanghai", '
+const wideLine =
+    '{"X-App-Name": "cyc_web", "X-Time-Zone": "Asia/Shanghai", '
     '"Accept": "application/json, text/plain, */*"}';
 
 void main() {
@@ -328,12 +328,18 @@ void main() {
     await _type(tester, '搜索请求头（JSON）', '{}');
     final oneLine = _heightOf(tester, '搜索请求头（JSON）');
 
-    await _type(tester, '搜索请求头（JSON）',
-        '{\n${List.generate(8, (i) => '"k$i": $i').join(',\n')}\n}');
+    await _type(
+      tester,
+      '搜索请求头（JSON）',
+      '{\n${List.generate(8, (i) => '"k$i": $i').join(',\n')}\n}',
+    );
     final tenLines = _heightOf(tester, '搜索请求头（JSON）');
 
-    await _type(tester, '搜索请求头（JSON）',
-        '{\n${List.generate(40, (i) => '"k$i": $i').join(',\n')}\n}');
+    await _type(
+      tester,
+      '搜索请求头（JSON）',
+      '{\n${List.generate(40, (i) => '"k$i": $i').join(',\n')}\n}',
+    );
     final manyLines = _heightOf(tester, '搜索请求头（JSON）');
 
     expect(tenLines, greaterThan(oneLine));
@@ -417,8 +423,10 @@ void main() {
   ) async {
     await _pump(tester, section: '选集');
 
-    expect(tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
-        isFalse);
+    expect(
+      tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
+      isFalse,
+    );
     expect(_field('媒体地址路径（JSONPath）'), findsNothing);
   });
 
@@ -426,8 +434,10 @@ void main() {
     await _pump(tester, section: '选集', play: _playConfig());
 
     expect(tester.takeException(), isNull);
-    expect(tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
-        isTrue);
+    expect(
+      tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
+      isTrue,
+    );
     expect(
       _textOf(tester, '播放接口地址（URL，可选）'),
       'https://www.huazidm.com/api/play/resolve',
@@ -445,60 +455,103 @@ void main() {
   });
 
   for (final edit in ['none', 'ordinary field', 'request bodies']) {
-    testWidgets('saving loaded protobuf HTTP rule preserves protocol after $edit', (tester) async {
-      final loaded = _protobufHttpPlugin();
-      final originalRequests = [loaded.searchApiConfig.request.toJson(),
-        loaded.chapterApiConfig.request.toJson(),
-        loaded.chapterApiConfig.play!.request.toJson()];
-      final controller = PluginsController();
-      await tester.runAsync(() => controller.init());
-      await _pump(tester, plugin: loaded, controller: controller);
-      expect(tester.takeException(), isNull);
-      expect(jsonDecode(_textOf(tester, '搜索请求体（JSON）')), loaded.searchApiConfig.request.body);
-      if (edit == 'request bodies') {
-        await _type(tester, '搜索请求体（JSON）', '{"kw":"@keyword","page":2}');
-      }
-      await tester.tap(find.text('选集'));
-      await tester.pumpAndSettle();
-      expect(tester.takeException(), isNull);
-      expect(jsonDecode(_textOf(tester, '选集请求体（JSON）')), loaded.chapterApiConfig.request.body);
-      expect(jsonDecode(_textOf(tester, '播放请求体（JSON）')), loaded.chapterApiConfig.play!.request.body);
-      if (edit == 'request bodies') {
-        await _type(tester, '选集请求体（JSON）', '{"id":"@source","isSearch":false}');
-        await _type(tester, '播放请求体（JSON）', '{"apiId":2,"url":"@episodeUrl"}');
-      }
-      if (edit == 'ordinary field') {
-        await tester.tap(find.text('基本'));
+    testWidgets(
+      'saving loaded protobuf HTTP rule preserves protocol after $edit',
+      (tester) async {
+        final loaded = _protobufHttpPlugin();
+        final originalRequests = [
+          loaded.searchApiConfig.request.toJson(),
+          loaded.chapterApiConfig.request.toJson(),
+          loaded.chapterApiConfig.play!.request.toJson(),
+        ];
+        final controller = PluginsController();
+        await tester.runAsync(() => controller.init());
+        await _pump(tester, plugin: loaded, controller: controller);
+        expect(tester.takeException(), isNull);
+        expect(
+          jsonDecode(_textOf(tester, '搜索请求体（JSON）')),
+          loaded.searchApiConfig.request.body,
+        );
+        if (edit == 'request bodies') {
+          await _type(tester, '搜索请求体（JSON）', '{"kw":"@keyword","page":2}');
+        }
+        await tester.tap(find.text('选集'));
         await tester.pumpAndSettle();
-        await _type(tester, '规则版本', '2.0');
-      }
-      await tester.runAsync(() async {
-        await tester.tap(find.text('保存'));
+        expect(tester.takeException(), isNull);
+        expect(
+          jsonDecode(_textOf(tester, '选集请求体（JSON）')),
+          loaded.chapterApiConfig.request.body,
+        );
+        expect(
+          jsonDecode(_textOf(tester, '播放请求体（JSON）')),
+          loaded.chapterApiConfig.play!.request.body,
+        );
+        if (edit == 'request bodies') {
+          await _type(
+            tester,
+            '选集请求体（JSON）',
+            '{"id":"@source","isSearch":false}',
+          );
+          await _type(tester, '播放请求体（JSON）', '{"apiId":2,"url":"@episodeUrl"}');
+        }
+        if (edit == 'ordinary field') {
+          await tester.tap(find.text('基本'));
+          await tester.pumpAndSettle();
+          await _type(tester, '规则版本', '2.0');
+        }
+        await tester.runAsync(() async {
+          await tester.tap(find.text('保存'));
+          await tester.pump();
+          await Future<void>.delayed(const Duration(milliseconds: 300));
+        });
         await tester.pump();
-        await Future<void>.delayed(const Duration(milliseconds: 300));
-      });
-      await tester.pump();
-      expect(tester.takeException(), isNull);
-      final saved = controller.pluginList.single;
-      expect(saved.protobufHttp!.toJson(), loaded.protobufHttp!.toJson());
-      expect(saved.api, '10');
-      if (edit == 'ordinary field') expect(saved.version, '2.0');
-      final savedRequests = [saved.searchApiConfig.request.toJson(),
-        saved.chapterApiConfig.request.toJson(), saved.chapterApiConfig.play!.request.toJson()];
-      final expectedBodies = [{'kw': '@keyword', 'page': 2},
-        {'id': '@source', 'isSearch': false}, {'apiId': 2, 'url': '@episodeUrl'}];
-      for (var i = 0; i < savedRequests.length; i++) {
-        expect(savedRequests[i], {...originalRequests[i],
-          if (edit == 'request bodies') 'body': expectedBodies[i]});
-      }
-    });
+        expect(tester.takeException(), isNull);
+        final saved = controller.pluginList.single;
+        expect(saved.protobufHttp!.toJson(), loaded.protobufHttp!.toJson());
+        expect(saved.api, '10');
+        if (edit == 'ordinary field') expect(saved.version, '2.0');
+        final savedRequests = [
+          saved.searchApiConfig.request.toJson(),
+          saved.chapterApiConfig.request.toJson(),
+          saved.chapterApiConfig.play!.request.toJson(),
+        ];
+        final expectedBodies = [
+          {'kw': '@keyword', 'page': 2},
+          {'id': '@source', 'isSearch': false},
+          {'apiId': 2, 'url': '@episodeUrl'},
+        ];
+        for (var i = 0; i < savedRequests.length; i++) {
+          expect(savedRequests[i], {
+            ...originalRequests[i],
+            if (edit == 'request bodies') 'body': expectedBodies[i],
+          });
+        }
+      },
+    );
   }
+
+  testWidgets('protobuf HTTP rules validate play variable paths before save', (
+    tester,
+  ) async {
+    final plugin = _protobufHttpPlugin()
+      ..chapterApiConfig.playVariables = {'contentKey': 'not-a-json-path'};
+    final controller = PluginsController();
+    await tester.runAsync(() => controller.init());
+    await _pump(tester, section: '选集', plugin: plugin, controller: controller);
+    await tester.ensureVisible(find.text('保存'));
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('JSONPath 必须以'), findsOneWidget);
+  });
 
   testWidgets('saving preserves the separator after Bearer', (tester) async {
     final saved = await _saveRule(
       tester,
       auth: ApiAuthConfig(
-        login: ApiRequestConfig(method: 'POST', url: 'https://example.com/login'),
+        login: ApiRequestConfig(
+          method: 'POST',
+          url: 'https://example.com/login',
+        ),
         tokenPrefix: 'Bearer ',
       ),
     );
@@ -518,5 +571,35 @@ void main() {
     expect(play.request.url, 'https://www.huazidm.com/api/play/resolve');
     expect(play.request.body, <String, dynamic>{'url': '@episodeUrl'});
     expect(play.urlPath, r'$.playUrl');
+  });
+
+  testWidgets('saving keeps typed play variables and request template', (
+    tester,
+  ) async {
+    final saved = await _saveRule(
+      tester,
+      play: ApiPlayConfig(
+        request: ApiRequestConfig(
+          method: 'POST',
+          url: 'https://www.huazidm.com/api/play/issue',
+          bodyType: ApiBodyType.json,
+          body: {'content': '@contentKey', 'stream': '@streamKey'},
+        ),
+        urlPath: r'$.url',
+      ),
+      playVariables: {
+        'contentKey': r'$.episode.media.numericKey',
+        'streamKey': r'$.road.key',
+      },
+    );
+    final chapter = saved.chapterApiConfig;
+    expect(chapter.playVariables, {
+      'contentKey': r'$.episode.media.numericKey',
+      'streamKey': r'$.road.key',
+    });
+    expect(chapter.play!.request.body, {
+      'content': '@contentKey',
+      'stream': '@streamKey',
+    });
   });
 }

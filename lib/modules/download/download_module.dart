@@ -93,6 +93,9 @@ class DownloadEpisode {
   @HiveField(17, defaultValue: '')
   String downloadFileStem;
 
+  @HiveField(18, defaultValue: <String, Object?>{})
+  Map<String, Object?> playVariables;
+
   int get taskNumber => storageSlot ?? episodeNumber;
 
   DownloadEpisode(
@@ -114,6 +117,7 @@ class DownloadEpisode {
     this.danDanBangumiID = 0,
     this.storageSlot,
     this.downloadFileStem = '',
+    this.playVariables = const <String, Object?>{},
   });
 }
 

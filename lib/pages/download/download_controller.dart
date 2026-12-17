@@ -384,6 +384,7 @@ abstract class _DownloadController with Store {
       episode.totalBytes,
       episode.episodePageUrl,
       storageSlot: episode.storageSlot,
+      playVariables: Map<String, Object?>.from(episode.playVariables),
       danmakuData: episode.danmakuData,
       danDanBangumiID: episode.danDanBangumiID,
       downloadFileStem: episode.downloadFileStem,
@@ -549,6 +550,7 @@ abstract class _DownloadController with Store {
     required String episodeName,
     required int road,
     required String episodePageUrl,
+    Map<String, Object?> playVariables = const <String, Object?>{},
   }) {
     return _addDownloadQueue.run(() async {
       final recordKey = '${pluginName}_$bangumiId';
@@ -600,6 +602,7 @@ abstract class _DownloadController with Store {
         0,
         episodePageUrl,
         storageSlot: slot == episodeNumber ? null : slot,
+        playVariables: Map<String, Object?>.from(playVariables),
       );
       final directoryName = downloadBangumiDirectoryName(
         record.bangumiName,
@@ -641,6 +644,7 @@ abstract class _DownloadController with Store {
           pluginName: pluginName,
           episodeNumber: slot,
           episodePageUrl: episodePageUrl,
+          playVariables: episode.playVariables,
         ),
       );
       _processResolveQueue();
@@ -713,6 +717,7 @@ abstract class _DownloadController with Store {
           }
           m3u8Url = await plugin.resolvePlayUrl(
             plugin.buildPlayResourceUrl(request.episodePageUrl),
+            playVariables: request.playVariables,
           );
         } catch (e) {
           if (lease.isCancelled) {
@@ -1230,6 +1235,7 @@ abstract class _DownloadController with Store {
           pluginName: pluginName,
           episodeNumber: episodeNumber,
           episodePageUrl: episode.episodePageUrl,
+          playVariables: episode.playVariables,
         ),
       );
       _processResolveQueue();
@@ -1369,6 +1375,7 @@ abstract class _DownloadController with Store {
           pluginName: pluginName,
           episodeNumber: episodeNumber,
           episodePageUrl: episode.episodePageUrl,
+          playVariables: episode.playVariables,
         ),
       );
       _processResolveQueue();
@@ -1419,6 +1426,7 @@ class _ResolveRequest {
   final String pluginName;
   final int episodeNumber;
   final String episodePageUrl;
+  final Map<String, Object?> playVariables;
 
   _ResolveRequest({
     required this.recordKey,
@@ -1426,6 +1434,7 @@ class _ResolveRequest {
     required this.pluginName,
     required this.episodeNumber,
     required this.episodePageUrl,
+    required this.playVariables,
   });
 }
 

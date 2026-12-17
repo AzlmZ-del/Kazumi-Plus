@@ -261,6 +261,7 @@ class RuleEngine {
   Future<String> resolvePlayUrl(
     RuleExecutionConfig config,
     String episodeUrl, {
+    Map<String, Object?> playVariables = const <String, Object?>{},
     CancelToken? cancelToken,
   }) async {
     final play = config.play;
@@ -274,7 +275,11 @@ class RuleEngine {
     if (directMedia) return episodeUrl;
     late final PreparedRuleRequest request;
     try {
-      request = _apiStrategy.preparePlayRequest(play, episodeUrl);
+      request = _apiStrategy.preparePlayRequest(
+        play,
+        episodeUrl,
+        playVariables: playVariables,
+      );
     } catch (error, stackTrace) {
       _logFailure(config, 'play request preparation', error, stackTrace);
       throw ChapterErrorException(config.pluginName, cause: error);
