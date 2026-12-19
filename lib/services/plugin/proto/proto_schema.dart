@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'descriptor.pb.dart';
+import 'proto_descriptor.dart';
 
 /// Dynamic protobuf messages described by a standard FileDescriptorSet.
 /// This codec is site-independent: the schema supplies all field numbers and
@@ -18,13 +18,13 @@ class ProtoSchema {
   }) {
     if (cacheKey.isNotEmpty && _cache[cacheKey] != null)
       return _cache[cacheKey]!;
-    final FileDescriptorSet files;
+    final ProtoDescriptorSet files;
     try {
-      files = FileDescriptorSet.fromBuffer(bytes);
+      files = ProtoDescriptorSet.parse(bytes);
     } catch (error) {
       throw FormatException('描述符集无效: $error');
     }
-    if (files.file.isEmpty) throw const FormatException('描述符集不包含 proto 文件');
+    if (files.files.isEmpty) throw const FormatException('描述符集不包含 proto 文件');
     final schema = _SchemaBuilder().build(files);
     if (cacheKey.isNotEmpty) _cache[cacheKey] = schema;
     return schema;
@@ -74,6 +74,27 @@ class ProtoSchema {
   }
 }
 
+abstract final class _FieldType {
+  static const double = 1;
+  static const float = 2;
+  static const int64 = 3;
+  static const uint64 = 4;
+  static const int32 = 5;
+  static const fixed64 = 6;
+  static const fixed32 = 7;
+  static const bool = 8;
+  static const string = 9;
+  static const group = 10;
+  static const message = 11;
+  static const bytes = 12;
+  static const uint32 = 13;
+  static const enumType = 14;
+  static const sfixed32 = 15;
+  static const sfixed64 = 16;
+  static const sint32 = 17;
+  static const sint64 = 18;
+}
+
 class _RpcMethod {
   const _RpcMethod(this.input, this.output);
   final _MessageDef input;
@@ -81,9 +102,8 @@ class _RpcMethod {
 }
 
 class _MessageDef {
-  _MessageDef(this.name, this.descriptor, this.types);
+  _MessageDef(this.name, this.types);
   final String name;
-  final DescriptorProto descriptor;
   final _TypeIndex types;
   final Map<String, _FieldDef> byName = {};
   final Map<int, _FieldDef> byNumber = {};
@@ -146,26 +166,12 @@ class _MessageDef {
 class _FieldDef {
   _FieldDef(this.parent, this.field);
   final _MessageDef parent;
-  final FieldDescriptorProto field;
+  final ProtoFieldDescriptor field;
   String get name => field.name;
   int get number => field.number;
-  bool get repeated => field.label == FieldDescriptorProto_Label.LABEL_REPEATED;
-  bool get isMessage => field.type == FieldDescriptorProto_Type.TYPE_MESSAGE;
-  bool get is64Bit => const {
-    FieldDescriptorProto_Type.TYPE_INT64,
-    FieldDescriptorProto_Type.TYPE_UINT64,
-    FieldDescriptorProto_Type.TYPE_SINT64,
-    FieldDescriptorProto_Type.TYPE_FIXED64,
-    FieldDescriptorProto_Type.TYPE_SFIXED64,
-  }.contains(field.type);
-  bool get isUnsigned => const {
-    FieldDescriptorProto_Type.TYPE_UINT64,
-    FieldDescriptorProto_Type.TYPE_FIXED64,
-    FieldDescriptorProto_Type.TYPE_UINT32,
-    FieldDescriptorProto_Type.TYPE_FIXED32,
-  }.contains(field.type);
-  bool get explicitPresence =>
-      isMessage || (field.hasProto3Optional() && field.proto3Optional);
+  bool get repeated => field.label == 3;
+  bool get isMessage => field.type == _FieldType.message;
+  bool get explicitPresence => isMessage || field.proto3Optional;
   _MessageDef get messageType =>
       parent.types.messages[_normalize(field.typeName)] ??
       (throw FormatException('未解析消息类型 ${field.typeName}'));
@@ -173,24 +179,20 @@ class _FieldDef {
       name.startsWith('.') ? name.substring(1) : name;
 
   bool get packable =>
-      !isMessage &&
-      !const {
-        FieldDescriptorProto_Type.TYPE_STRING,
-        FieldDescriptorProto_Type.TYPE_BYTES,
-      }.contains(field.type);
+      !isMessage && !{_FieldType.string, _FieldType.bytes}.contains(field.type);
   bool packed(int wire) => wire == 2 && repeated && packable;
   bool accepts(int wire) {
-    if (field.type == FieldDescriptorProto_Type.TYPE_MESSAGE ||
-        field.type == FieldDescriptorProto_Type.TYPE_STRING ||
-        field.type == FieldDescriptorProto_Type.TYPE_BYTES)
+    if (field.type == _FieldType.message ||
+        field.type == _FieldType.string ||
+        field.type == _FieldType.bytes)
       return wire == 2;
-    if (field.type == FieldDescriptorProto_Type.TYPE_DOUBLE ||
-        field.type == FieldDescriptorProto_Type.TYPE_FIXED64 ||
-        field.type == FieldDescriptorProto_Type.TYPE_SFIXED64)
+    if (field.type == _FieldType.double ||
+        field.type == _FieldType.fixed64 ||
+        field.type == _FieldType.sfixed64)
       return wire == 1;
-    if (field.type == FieldDescriptorProto_Type.TYPE_FLOAT ||
-        field.type == FieldDescriptorProto_Type.TYPE_FIXED32 ||
-        field.type == FieldDescriptorProto_Type.TYPE_SFIXED32)
+    if (field.type == _FieldType.float ||
+        field.type == _FieldType.fixed32 ||
+        field.type == _FieldType.sfixed32)
       return wire == 5;
     return wire == 0 || (wire == 2 && repeated && packable);
   }
@@ -203,21 +205,15 @@ class _FieldDef {
       ? 5
       : 2;
 
-  Object? get defaultJson {
-    final numeric =
-        !isMessage && field.type != FieldDescriptorProto_Type.TYPE_BOOL;
-    if (!numeric)
-      return switch (field.type) {
-        FieldDescriptorProto_Type.TYPE_BOOL => false,
-        FieldDescriptorProto_Type.TYPE_STRING => '',
-        FieldDescriptorProto_Type.TYPE_BYTES => <int>[],
-        _ => null,
-      };
-    if (field.type == FieldDescriptorProto_Type.TYPE_FLOAT ||
-        field.type == FieldDescriptorProto_Type.TYPE_DOUBLE)
-      return 0.0;
-    return 0;
-  }
+  Object? get defaultJson => switch (field.type) {
+    _FieldType.message => null,
+    _FieldType.string => '',
+    _FieldType.bytes => <int>[],
+    _FieldType.bool => false,
+    _FieldType.float => 0.0,
+    _FieldType.double => 0.0,
+    _ => 0,
+  };
 
   List<int> encode(Object value) {
     final out = BytesBuilder(copy: false);
@@ -244,24 +240,22 @@ class _FieldDef {
       return _delimited(number, nested.takeBytes());
     }
     switch (type) {
-      case FieldDescriptorProto_Type.TYPE_BOOL:
+      case _FieldType.bool:
         if (value is! bool) throw FormatException('${parent.name}.$name 需要布尔值');
         return _varintField(number, BigInt.from(value ? 1 : 0));
-      case FieldDescriptorProto_Type.TYPE_STRING:
+      case _FieldType.string:
         if (value is! String)
           throw FormatException('${parent.name}.$name 需要字符串');
         return _delimited(number, utf8.encode(value));
-      case FieldDescriptorProto_Type.TYPE_BYTES:
+      case _FieldType.bytes:
         if (value is String) return _delimited(number, utf8.encode(value));
         if (value is List<int>) return _delimited(number, value);
         throw FormatException('${parent.name}.$name 需要 bytes 或字符串');
-      case FieldDescriptorProto_Type.TYPE_FLOAT:
-      case FieldDescriptorProto_Type.TYPE_DOUBLE:
+      case _FieldType.float:
+      case _FieldType.double:
         if (value is! num) throw FormatException('${parent.name}.$name 需要数字');
-        final b = ByteData(
-          type == FieldDescriptorProto_Type.TYPE_FLOAT ? 4 : 8,
-        );
-        if (type == FieldDescriptorProto_Type.TYPE_FLOAT) {
+        final b = ByteData(type == _FieldType.float ? 4 : 8);
+        if (type == _FieldType.float) {
           b.setFloat32(0, value.toDouble(), Endian.little);
           out.add(_tag(number, 5));
         } else {
@@ -270,10 +264,10 @@ class _FieldDef {
         }
         out.add(b.buffer.asUint8List());
         return out.takeBytes();
-      case FieldDescriptorProto_Type.TYPE_FIXED32:
-      case FieldDescriptorProto_Type.TYPE_SFIXED32:
+      case _FieldType.fixed32:
+      case _FieldType.sfixed32:
         final big = _integer(value);
-        if (type == FieldDescriptorProto_Type.TYPE_FIXED32) {
+        if (type == _FieldType.fixed32) {
           if (big.isNegative || big > BigInt.from(0xffffffff))
             throw FormatException('${parent.name}.$name 超出 uint32 范围');
         } else if (big < BigInt.from(-2147483648) ||
@@ -286,10 +280,10 @@ class _FieldDef {
           out.addByte((bits >> (i * 8) & BigInt.from(0xff)).toInt());
         }
         return out.takeBytes();
-      case FieldDescriptorProto_Type.TYPE_FIXED64:
-      case FieldDescriptorProto_Type.TYPE_SFIXED64:
+      case _FieldType.fixed64:
+      case _FieldType.sfixed64:
         final big = _integer(value);
-        final unsigned = type == FieldDescriptorProto_Type.TYPE_FIXED64;
+        final unsigned = type == _FieldType.fixed64;
         if (big <
                 (unsigned ? BigInt.zero : BigInt.from(-9223372036854775808)) ||
             big >
@@ -315,37 +309,37 @@ class _FieldDef {
     }
   }
 
-  BigInt _varintValue(BigInt n, FieldDescriptorProto_Type type) {
+  BigInt _varintValue(BigInt n, int type) {
     switch (type) {
-      case FieldDescriptorProto_Type.TYPE_INT32:
+      case _FieldType.int32:
         if (n < BigInt.from(-2147483648) || n > BigInt.from(2147483647))
           throw FormatException('${parent.name}.$name 超出 int32 范围');
         return n.toSigned(64).toUnsigned(64);
-      case FieldDescriptorProto_Type.TYPE_INT64:
+      case _FieldType.int64:
         if (n < BigInt.from(-9223372036854775808) ||
             n > BigInt.from(9223372036854775807))
           throw FormatException('${parent.name}.$name 超出 int64 范围');
         return n.toSigned(64).toUnsigned(64);
-      case FieldDescriptorProto_Type.TYPE_UINT32:
+      case _FieldType.uint32:
         if (n.isNegative || n > BigInt.from(0xffffffff))
           throw FormatException('${parent.name}.$name 超出 uint32 范围');
         return n;
-      case FieldDescriptorProto_Type.TYPE_UINT64:
+      case _FieldType.uint64:
         if (n.isNegative || n > BigInt.parse('18446744073709551615'))
           throw FormatException('${parent.name}.$name 超出 uint64 范围');
         return n;
-      case FieldDescriptorProto_Type.TYPE_SINT32:
+      case _FieldType.sint32:
         if (n < BigInt.from(-2147483648) || n > BigInt.from(2147483647))
           throw FormatException('${parent.name}.$name 超出 sint32 范围');
         final z = (n << 1) ^ (n >> 31);
         return z & BigInt.from(0xffffffff);
-      case FieldDescriptorProto_Type.TYPE_SINT64:
+      case _FieldType.sint64:
         if (n < BigInt.from(-9223372036854775808) ||
             n > BigInt.from(9223372036854775807))
           throw FormatException('${parent.name}.$name 超出 sint64 范围');
         final z = (n << 1) ^ (n >> 63);
         return z & BigInt.parse('18446744073709551615');
-      case FieldDescriptorProto_Type.TYPE_ENUM:
+      case _FieldType.enumType:
         if (n < BigInt.from(-2147483648) || n > BigInt.from(4294967295))
           throw FormatException('${parent.name}.$name 超出 enum 范围');
         return n.toSigned(64).toUnsigned(64);
@@ -364,14 +358,14 @@ class _FieldDef {
   Object? decode(_WireReader input, int wire) {
     final type = field.type;
     switch (type) {
-      case FieldDescriptorProto_Type.TYPE_MESSAGE:
+      case _FieldType.message:
         return messageType.decode(
           _WireReader(input.bytes()),
           '${parent.name}.$name',
         );
-      case FieldDescriptorProto_Type.TYPE_BOOL:
+      case _FieldType.bool:
         return input.uint64() != BigInt.zero;
-      case FieldDescriptorProto_Type.TYPE_STRING:
+      case _FieldType.string:
         try {
           return utf8.decode(input.bytes());
         } on FormatException {
@@ -379,35 +373,35 @@ class _FieldDef {
             '无效的 protobuf UTF-8 字符串 at ${parent.name}.$name',
           );
         }
-      case FieldDescriptorProto_Type.TYPE_BYTES:
+      case _FieldType.bytes:
         return input.bytes();
-      case FieldDescriptorProto_Type.TYPE_FLOAT:
+      case _FieldType.float:
         final v = input.float32();
         return v.isFinite ? v : null;
-      case FieldDescriptorProto_Type.TYPE_DOUBLE:
+      case _FieldType.double:
         final v = input.float64();
         return v.isFinite ? v : null;
-      case FieldDescriptorProto_Type.TYPE_FIXED32:
+      case _FieldType.fixed32:
         return input.uint32();
-      case FieldDescriptorProto_Type.TYPE_SFIXED32:
+      case _FieldType.sfixed32:
         return input.int32();
-      case FieldDescriptorProto_Type.TYPE_FIXED64:
+      case _FieldType.fixed64:
         return _json64(input.uint64());
-      case FieldDescriptorProto_Type.TYPE_SFIXED64:
+      case _FieldType.sfixed64:
         return _json64(_signed64(input.uint64()));
-      case FieldDescriptorProto_Type.TYPE_INT32:
-      case FieldDescriptorProto_Type.TYPE_ENUM:
+      case _FieldType.int32:
+      case _FieldType.enumType:
         return input.int32();
-      case FieldDescriptorProto_Type.TYPE_UINT32:
+      case _FieldType.uint32:
         return input.uint32();
-      case FieldDescriptorProto_Type.TYPE_SINT32:
+      case _FieldType.sint32:
         final raw = input.uint64() & BigInt.from(0xffffffff);
         return (raw >> 1 ^ -(raw & BigInt.one)).toSigned(32).toInt();
-      case FieldDescriptorProto_Type.TYPE_INT64:
+      case _FieldType.int64:
         return _json64(_signed64(input.uint64()));
-      case FieldDescriptorProto_Type.TYPE_UINT64:
+      case _FieldType.uint64:
         return _json64(input.uint64());
-      case FieldDescriptorProto_Type.TYPE_SINT64:
+      case _FieldType.sint64:
         return _json64(_signed64(input.uint64()));
       default:
         throw FormatException(
@@ -452,28 +446,25 @@ class _FieldDef {
 
 class _TypeIndex {
   final Map<String, _MessageDef> messages = {};
-  final Map<String, Map<int, String>> enums = {};
+  final Set<String> enumNames = {};
   _MessageDef resolve(String path, _SchemaBuilder builder) {
     final cached = messages[path];
     if (cached != null) return cached;
     final source = builder.descriptors[path];
     if (source == null) throw FormatException('描述符缺少消息类型 $path');
-    if (source.options.mapEntry)
-      throw FormatException('暂不支持 protobuf map 类型 $path');
-    final message = _MessageDef(path, source, this);
+    if (source.mapEntry) throw FormatException('暂不支持 protobuf map 类型 $path');
+    final message = _MessageDef(path, this);
     messages[path] = message;
-    for (final field in source.field) {
-      if (field.hasOneofIndex() &&
-          !(field.hasProto3Optional() && field.proto3Optional))
+    for (final field in source.fields) {
+      if (field.hasOneofIndex && !field.proto3Optional)
         throw FormatException('暂不支持 protobuf oneof 字段 $path.${field.name}');
-      if (field.type == FieldDescriptorProto_Type.TYPE_GROUP)
+      if (field.type == _FieldType.group)
         throw FormatException('暂不支持 protobuf group 字段 $path.${field.name}');
       final def = _FieldDef(message, field);
-      if (field.type == FieldDescriptorProto_Type.TYPE_MESSAGE) {
+      if (field.type == _FieldType.message) {
         resolve(_FieldDef._normalize(field.typeName), builder);
-      }
-      if (field.type == FieldDescriptorProto_Type.TYPE_ENUM &&
-          !enums.containsKey(_FieldDef._normalize(field.typeName)))
+      } else if (field.type == _FieldType.enumType &&
+          !enumNames.contains(_FieldDef._normalize(field.typeName)))
         throw FormatException('缺少 protobuf 枚举 ${field.typeName}');
       if (message.byNumber.containsKey(def.number))
         throw FormatException('protobuf 字段编号重复 $path.${def.name}');
@@ -485,38 +476,38 @@ class _TypeIndex {
 }
 
 class _SchemaBuilder {
-  final Map<String, DescriptorProto> descriptors = {};
-  final Map<String, Map<int, String>> enumDescriptors = {};
-  ProtoSchema build(FileDescriptorSet set) {
+  final Map<String, ProtoMessageDescriptor> descriptors = {};
+  final Set<String> enumDescriptors = {};
+
+  ProtoSchema build(ProtoDescriptorSet set) {
     final rawMethods = <String, _RawMethod>{};
-    for (final file in set.file) {
+    for (final file in set.files) {
       final prefix = file.package.isEmpty ? '' : '${file.package}.';
-      void add(String path, DescriptorProto message) {
+      void add(String path, ProtoMessageDescriptor message) {
         descriptors[path] = message;
-        for (final e in message.enumType)
-          enumDescriptors['$path.${e.name}'] = {
-            for (final v in e.value) v.number: v.name,
-          };
-        for (final nested in message.nestedType)
+        for (final name in message.enums) {
+          enumDescriptors.add('$path.$name');
+        }
+        for (final nested in message.nested)
           add('$path.${nested.name}', nested);
       }
 
-      for (final e in file.enumType)
-        enumDescriptors['$prefix${e.name}'] = {
-          for (final v in e.value) v.number: v.name,
-        };
-      for (final m in file.messageType) add('$prefix${m.name}', m);
-      for (final s in file.service) {
-        for (final method in s.method) {
+      for (final name in file.enums) {
+        enumDescriptors.add('$prefix$name');
+      }
+      for (final message in file.messages)
+        add('$prefix${message.name}', message);
+      for (final service in file.services) {
+        for (final method in service.methods) {
           if (method.clientStreaming || method.serverStreaming) continue;
-          rawMethods['$prefix${s.name}.${method.name}'] = _RawMethod(
+          rawMethods['$prefix${service.name}.${method.name}'] = _RawMethod(
             method.inputType,
             method.outputType,
           );
         }
       }
     }
-    final types = _TypeIndex()..enums.addAll(enumDescriptors);
+    final types = _TypeIndex()..enumNames.addAll(enumDescriptors);
     for (final path in [...descriptors.keys]) types.resolve(path, this);
     final methods = <String, _RpcMethod>{};
     for (final entry in rawMethods.entries) {
@@ -553,7 +544,8 @@ class _WireReader {
       if (shift == 63 && (byte & 0xfe) != 0)
         throw const FormatException('protobuf varint 超出 64 位');
       value |= BigInt.from(byte & 0x7f) << shift;
-      if ((byte & 0x80) == 0) return value & BigInt.parse('18446744073709551615');
+      if ((byte & 0x80) == 0)
+        return value & BigInt.parse('18446744073709551615');
     }
     throw const FormatException('过长的 protobuf varint');
   }
@@ -561,17 +553,6 @@ class _WireReader {
   int uint32() => (uint64() & BigInt.from(0xffffffff)).toInt();
   int int32() =>
       (uint64() & BigInt.from(0xffffffff)).toUnsigned(32).toSigned(32).toInt();
-  int fixed32() => _fixedValue(4, false);
-  int sfixed32() => _fixedValue(4, true);
-  int _fixedValue(int width, bool signed) {
-    final b = _fixedBytes(width);
-    var value = 0;
-    for (var i = width - 1; i >= 0; i--) value = (value << 8) | b[i];
-    return signed && width == 4 && value >= 0x80000000
-        ? value - 0x100000000
-        : value;
-  }
-
   double float32() => _floatFromBytes(_fixedBytes(4), false);
   double float64() => _floatFromBytes(_fixedBytes(8), true);
   double _floatFromBytes(List<int> b, bool isDouble) {

@@ -391,6 +391,17 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
       ),
   ];
 
+  List<ButtonSegment<String>> get _authBodyTypeSegments => [
+    ..._bodyTypeSegments,
+    if (widget.plugin.grpc != null)
+      const ButtonSegment(value: ApiBodyType.protobuf, label: Text('protobuf')),
+  ];
+
+  bool _isNativeRequest(String bodyType) =>
+      (widget.plugin.grpc != null && bodyType == ApiBodyType.protobuf) ||
+      (widget.plugin.protobufHttp != null &&
+          bodyType == ApiBodyType.protobufHttp);
+
   @override
   void initState() {
     super.initState();
@@ -1044,14 +1055,7 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
         EditorSegmentedField<String>(
           label: _RuleEditorText.authLoginBodyType,
           value: authLoginBodyType,
-          segments: [
-            ..._bodyTypeSegments,
-            if (widget.plugin.grpc != null)
-              const ButtonSegment(
-                value: ApiBodyType.protobuf,
-                label: Text('protobuf'),
-              ),
-          ],
+          segments: _authBodyTypeSegments,
           onChanged: (value) => setState(() => authLoginBodyType = value),
         ),
         if (authLoginBodyType != ApiBodyType.none)
@@ -1158,11 +1162,7 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
         headers: _parseJsonMap(authLoginHeadersController, '登录请求头'),
         query: _parseJsonMap(authLoginQueryController, '登录查询参数'),
         bodyType: authLoginBodyType,
-        body:
-            widget.plugin.grpc != null &&
-                authLoginBodyType == ApiBodyType.protobuf
-            ? widget.plugin.auth?.login.body ?? <String, dynamic>{}
-            : _parseBody(authLoginBodyController, authLoginBodyType, '登录请求体'),
+        body: _parseBody(authLoginBodyController, authLoginBodyType, '登录请求体'),
       ),
       refresh: refresh,
       tokenPath: authTokenPathController.text.trim().isEmpty
@@ -1732,12 +1732,7 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
     if (config.request.url.isEmpty) {
       throw const FormatException('搜索请求地址不能为空');
     }
-    if ((widget.plugin.grpc != null &&
-            config.request.bodyType == ApiBodyType.protobuf) ||
-        (widget.plugin.protobufHttp != null &&
-            config.request.bodyType == ApiBodyType.protobufHttp)) {
-      return config;
-    }
+    if (_isNativeRequest(config.request.bodyType)) return config;
     const ApiRuleStrategy()
       ..prepareRequest(config.request, const {'keyword': 'test'})
       ..validateSearchConfig(config);
@@ -1796,12 +1791,7 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
     }
     const strategy = ApiRuleStrategy();
     strategy.validateChapterConfig(config);
-    if ((widget.plugin.grpc != null &&
-            config.request.bodyType == ApiBodyType.protobuf) ||
-        (widget.plugin.protobufHttp != null &&
-            config.request.bodyType == ApiBodyType.protobufHttp)) {
-      return config;
-    }
+    if (_isNativeRequest(config.request.bodyType)) return config;
     strategy.prepareRequest(config.request, const {'source': 'test'});
     return config;
   }
@@ -1826,12 +1816,7 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
       ),
       urlPath: urlPath,
     );
-    if ((widget.plugin.grpc != null &&
-            config.request.bodyType == ApiBodyType.protobuf) ||
-        (widget.plugin.protobufHttp != null &&
-            config.request.bodyType == ApiBodyType.protobufHttp)) {
-      return config;
-    }
+    if (_isNativeRequest(config.request.bodyType)) return config;
     final declaredPlayVariables = _parseJsonMap(
       chapterApiPlayVariablesController,
       '播放请求变量',

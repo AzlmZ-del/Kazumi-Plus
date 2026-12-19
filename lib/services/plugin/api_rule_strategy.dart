@@ -107,24 +107,14 @@ class ApiRuleStrategy {
   /// from the rule's local credential store immediately before sending.
   static const String grpcTokenPlaceholder = '\uE000kazumi-grpc-token\uE000';
 
-  dynamic decodeResponse(String raw) {
-    try {
-      return jsonDecode(raw);
-    } on FormatException catch (error) {
-      throw ApiRuleFormatException('API 响应不是有效 JSON: ${error.message}');
-    }
-  }
+  dynamic decodeResponse(String raw) => decodeApiDocument(raw);
 
   PreparedRuleRequest prepareRequest(
     ApiRequestConfig config,
     Map<String, Object?> variables,
   ) {
-    if (config.bodyType == ApiBodyType.protobufHttp) {
-      return _prepareProtobufHttpRequest(config, variables);
-    }
-    if (config.bodyType == ApiBodyType.protobuf) {
-      return _prepareGrpcRequest(config, variables);
-    }
+    final protobuf = _prepareProtobufRequest(config, variables);
+    if (protobuf != null) return protobuf;
     final method = config.method.toUpperCase();
     if (method != 'GET' && method != 'POST') {
       throw ApiRuleFormatException('仅支持 GET/POST，当前为 $method');
@@ -148,6 +138,15 @@ class ApiRuleStrategy {
       includeCookies: true,
     );
   }
+
+  PreparedRuleRequest? _prepareProtobufRequest(
+    ApiRequestConfig config,
+    Map<String, Object?> variables,
+  ) => switch (config.bodyType) {
+    ApiBodyType.protobufHttp => _prepareProtobufHttpRequest(config, variables),
+    ApiBodyType.protobuf => _prepareGrpcRequest(config, variables),
+    _ => null,
+  };
 
   PreparedRuleRequest _prepareProtobufHttpRequest(
     ApiRequestConfig config,
@@ -651,12 +650,8 @@ class ApiRuleStrategy {
       ...playVariables,
       'episodeUrl': episodeUrl,
     };
-    if (config.request.bodyType == ApiBodyType.protobufHttp) {
-      return _prepareProtobufHttpRequest(config.request, variables);
-    }
-    if (config.request.bodyType == ApiBodyType.protobuf) {
-      return _prepareGrpcRequest(config.request, variables);
-    }
+    final protobuf = _prepareProtobufRequest(config.request, variables);
+    if (protobuf != null) return protobuf;
     final method = config.request.method.toUpperCase();
     if (method != 'GET' && method != 'POST') {
       throw ApiRuleFormatException('播放接口仅支持 GET/POST，当前为 $method');

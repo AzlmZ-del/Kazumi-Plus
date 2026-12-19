@@ -12,11 +12,12 @@ import 'package:kazumi/services/logging/logger.dart';
 import 'package:kazumi/services/plugin/api_rule_strategy.dart';
 import 'package:kazumi/services/plugin/plugin_cookie_manager.dart';
 import 'package:kazumi/services/plugin/plugin_credentials_store.dart';
-import 'package:kazumi/services/plugin/proto/proto_schema.dart';
+import 'package:kazumi/services/plugin/proto/proto_schema.dart'
+    show ProtoSchema;
+import 'package:kazumi/services/plugin/protobuf_rule_module.dart'
+    show ProtobufGrpcCaller, ProtobufModuleException, ProtobufRuleModule;
 import 'package:kazumi/services/plugin/rule_engine_models.dart';
 import 'package:kazumi/services/plugin/rule_grpc.dart';
-import 'package:kazumi/services/plugin/rule_protobuf_http_transport.dart';
-import 'package:kazumi/services/plugin/rule_grpc_transport.dart';
 import 'package:kazumi/services/plugin/xpath_rule_strategy.dart';
 
 abstract interface class RuleRequestExecutor {
@@ -54,15 +55,16 @@ class RuleEngine {
        _apiStrategy = apiStrategy,
        _xpathStrategy = xpathStrategy,
        _logFailures = logFailures,
-       _grpcCaller = grpcCaller ?? sendRuleGrpc,
-       _schemaLoader = schemaLoader ?? loadRuleProtoSchema;
+       _protobuf = ProtobufRuleModule(
+         grpcCaller: grpcCaller,
+         schemaLoader: schemaLoader,
+       );
 
   final RuleRequestExecutor _requestExecutor;
   final ApiRuleStrategy _apiStrategy;
   final XPathRuleStrategy _xpathStrategy;
   final bool _logFailures;
-  final GrpcCaller _grpcCaller;
-  final ProtoSchema Function(ApiGrpcConfig config) _schemaLoader;
+  final ProtobufRuleModule _protobuf;
 
   Future<RuleSearchTrace> search(
     RuleExecutionConfig config,
@@ -258,16 +260,7 @@ class RuleEngine {
         throw RuleAuthRequiredException(config.pluginName);
       return token;
     }
-    try {
-      return await _login(config, cancelToken: cancelToken);
-    } on RuleAuthRequiredException {
-      rethrow;
-    } on RuleAuthFailedException {
-      rethrow;
-    } finally {
-      // References the store for lint; the executor validates credentials.
-      store.hasCredentials(config.pluginName);
-    }
+    return _login(config, cancelToken: cancelToken);
   }
 
   /// Resolves [episodeUrl] through the rule's playback API.
@@ -388,9 +381,11 @@ class RuleEngine {
       }
       final grpcConfig = config.grpc!;
       final endpoint = Uri.parse(prepared.url);
-      final document = _schemaLoader(
+      final document = _protobuf.decodeGrpcResponse(
         grpcConfig,
-      ).decodeResponse(endpoint.path, result.body);
+        endpoint.path,
+        result.body,
+      );
       final value = RestrictedJsonPath.readFirst(document, auth.tokenPath);
       final token = value?.toString() ?? '';
       if (token.trim().isEmpty) {
@@ -489,18 +484,17 @@ class RuleEngine {
             );
           }
         }
-        final schema = _schemaLoader(grpcConfig);
         final payload = request.body;
         if (payload is! Map)
           throw const ApiRuleFormatException('gRPC 请求体必须是命名字段对象');
-        final message = schema.encodeRequest(
-          endpoint.path,
-          Map<String, Object?>.from(payload),
-        );
-        return _grpcCaller(
+        return _protobuf.sendGrpc(
           endpoint: endpoint,
           method: endpoint.path,
-          body: message,
+          body: _protobuf.encodeGrpcRequest(
+            grpcConfig,
+            endpoint.path,
+            Map<String, Object?>.from(payload),
+          ),
           metadata: headers,
           certificateSha256: pin,
           tlsServerName: serverName,
@@ -577,7 +571,7 @@ class RuleEngine {
     final path = Uri.tryParse(request.url)?.path;
     if (path == null) throw const ApiRuleFormatException('gRPC 上游地址无效');
     return jsonEncode(
-      _schemaLoader(config.grpc!).decodeResponse(path, result.body),
+      _protobuf.decodeGrpcResponse(config.grpc!, path, result.body),
     );
   }
 
@@ -590,44 +584,29 @@ class RuleEngine {
     if (options == null) {
       throw const ApiRuleFormatException('规则缺少 protobuf HTTP 会话配置');
     }
-    final endpoint = Uri.parse(request.url);
-    final handshake = Uri.parse(options.handshakeUrl);
-    if (handshake.origin != endpoint.origin ||
-        handshake.hasQuery ||
-        handshake.hasFragment ||
-        handshake.userInfo.isNotEmpty) {
-      throw const ApiRuleFormatException('protobuf 握手须使用相同上游地址');
+    try {
+      final body = request.body;
+      if (body is! Map) {
+        throw const ApiRuleFormatException('protobuf HTTP 请求体必须是命名字段对象');
+      }
+      return await _protobuf.sendProtobufHttp(
+        endpoint: Uri.parse(request.url),
+        protoMethod: request.protoMethod,
+        fields: Map<String, Object?>.from(body),
+        responseMethod: request.protoMethod,
+        module: request.module!,
+        action: request.action!,
+        metadata: {
+          for (final entry in request.headers.entries)
+            entry.key: entry.value.toString(),
+        },
+        config: options,
+        directConnection: config.directConnection,
+        cancelToken: cancelToken,
+      );
+    } on ProtobufModuleException catch (error) {
+      throw ApiRuleFormatException(error.message);
     }
-    final schema = ProtoSchema.fromDescriptorSet(
-      base64Decode(options.descriptor),
-      cacheKey: options.descriptor,
-    );
-    final payload = schema.encodeRequest(
-      request.protoMethod,
-      Map<String, Object?>.from(request.body as Map),
-    );
-    final response = await sendRuleProtobufHttp(
-      endpoint: endpoint,
-      module: request.module!,
-      action: request.action!,
-      body: payload,
-      session: ProtobufHttpSessionOptions(
-        handshakeEndpoint: handshake,
-        appVersion: options.appVersion,
-        serverPublicKeys: options.serverPublicKeys,
-        handshakeContext: options.handshakeContext,
-        sessionContext: options.sessionContext,
-        requestContext: options.requestContext,
-        responseContext: options.responseContext,
-      ),
-      directConnection: config.directConnection,
-      cancelToken: cancelToken,
-      metadata: {
-        for (final entry in request.headers.entries)
-          entry.key: entry.value.toString(),
-      },
-    );
-    return jsonEncode(schema.decodeResponse(request.protoMethod, response));
   }
 
   static bool _isDirectHttpsMedia(String resource) {
@@ -784,6 +763,8 @@ class RuleEngine {
 
 /// Sends a prepared request and returns the raw response body.
 /// Injectable for testing the production executor without network access.
+typedef GrpcCaller = ProtobufGrpcCaller;
+
 typedef RuleTextSender =
     Future<String> Function(
       PreparedRuleRequest request,
@@ -791,19 +772,6 @@ typedef RuleTextSender =
       CancelToken? cancelToken,
       RuleExecutionConfig config,
     );
-
-/// Native unary invocation with the original endpoint and encoded protobuf request.
-typedef GrpcCaller =
-    Future<RuleGrpcResult> Function({
-      required Uri endpoint,
-      required String method,
-      required List<int> body,
-      required Map<String, String> metadata,
-      required String certificateSha256,
-      required String tlsServerName,
-      required Duration timeout,
-      Future<void>? cancelSignal,
-    });
 
 /// Executes rule requests with login and token handling from the `auth` config.
 class DefaultRuleRequestExecutor
@@ -814,13 +782,14 @@ class DefaultRuleRequestExecutor
     ProtoSchema Function(ApiGrpcConfig config)? schemaLoader,
     DateTime Function()? now,
   }) : _textSender = textSender ?? _sendViaClient,
-       _grpcCaller = grpcCaller ?? sendRuleGrpc,
-       _schemaLoader = schemaLoader ?? loadRuleProtoSchema,
+       _protobuf = ProtobufRuleModule(
+         grpcCaller: grpcCaller,
+         schemaLoader: schemaLoader,
+       ),
        _now = now ?? DateTime.now;
 
   final RuleTextSender _textSender;
-  final GrpcCaller _grpcCaller;
-  final ProtoSchema Function(ApiGrpcConfig config) _schemaLoader;
+  final ProtobufRuleModule _protobuf;
   final DateTime Function() _now;
   final Map<String, _RefreshFlight> _refreshFlights = {};
   final Map<String, DateTime> _refreshBlockedUntil = {};
@@ -1134,11 +1103,11 @@ class DefaultRuleRequestExecutor
             cause: const ApiRuleFormatException('刷新请求头不能引用访问令牌'),
           );
         }
-        final schema = _schemaLoader(grpcConfig);
-        final result = await _grpcCaller(
+        final result = await _protobuf.sendGrpc(
           endpoint: endpoint,
           method: endpoint.path,
-          body: schema.encodeRequest(
+          body: _protobuf.encodeGrpcRequest(
+            grpcConfig,
             endpoint.path,
             Map<String, Object?>.from(request.body as Map),
           ),
@@ -1157,9 +1126,11 @@ class DefaultRuleRequestExecutor
             cause: ApiRuleFormatException(safeGrpcMessage(result.message)),
           );
         }
-        final decoded = _schemaLoader(
+        final decoded = _protobuf.decodeGrpcResponse(
           grpcConfig,
-        ).decodeResponse(endpoint.path, result.body);
+          endpoint.path,
+          result.body,
+        );
         documentJson = jsonEncode(decoded);
       } else if (request.isProtobufHttp) {
         throw RuleAuthFailedException(

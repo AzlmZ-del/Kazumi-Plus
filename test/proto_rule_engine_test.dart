@@ -11,26 +11,9 @@ import 'package:kazumi/request/config/api_endpoints.dart';
 import 'package:kazumi/services/plugin/api_rule_engine.dart';
 import 'package:kazumi/services/plugin/plugin_credentials_store.dart';
 import 'package:kazumi/services/plugin/proto/proto_schema.dart';
-import 'package:kazumi/services/plugin/proto/descriptor.pb.dart' as descriptor;
-import 'package:kazumi/services/plugin/rule_engine.dart';
-import 'package:kazumi/services/plugin/rule_engine_models.dart';
 import 'package:kazumi/services/plugin/rule_grpc.dart';
 
-/// An independent standard schema for these tests, bundled like any rule schema.
-///
-/// syntax = "proto3";
-/// package fixture.v1;
-/// enum Choice { ZERO = 0; ONE = 1; }
-/// message Type { int32 value = 1; string label = 2; }
-/// message Outer { Type reply = 1; }
-/// message Payload {
-///   string text = 1; int32 n = 2; int64 big = 3; repeated string items = 4;
-///   Type child = 5; bool flag = 6; bytes data = 7; Choice choice = 8;
-///   uint32 u32 = 9; sint32 s32 = 10; sint64 s64 = 11; fixed32 f32 = 12;
-///   sfixed32 sf32 = 13; fixed64 f64 = 14; sfixed64 sf64 = 15; float flt = 16;
-///   double dbl = 17; repeated int32 nums = 18; repeated double doubles = 19;
-/// }
-/// service Echo { rpc Call(Payload) returns (Outer); }
+/// Builds a rule using the bundled omofun descriptor as a generic schema fixture.
 Map<String, dynamic> _fixture() {
   final descriptor = File(
     'test/fixtures/protos/omofun-app.pb',
@@ -133,53 +116,61 @@ List<int> _testPlayWire(String url) => [
   ..._testLengthField(5, _testLengthField(1, utf8.encode(url))),
 ];
 
+List<int> _fieldDescriptor(
+  String name,
+  int number,
+  int type, {
+  String typeName = '',
+}) => [
+  ..._testLengthField(1, utf8.encode(name)),
+  ..._testIntField(3, number),
+  ..._testIntField(4, 1),
+  ..._testIntField(5, type),
+  if (typeName.isNotEmpty) ..._testLengthField(6, utf8.encode(typeName)),
+];
+
+List<int> _messageDescriptor(String name, List<List<int>> fields) => [
+  ..._testLengthField(1, utf8.encode(name)),
+  for (final field in fields) ..._testLengthField(2, field),
+];
+
+List<int> _methodDescriptor(String name, String input, String output) => [
+  ..._testLengthField(1, utf8.encode(name)),
+  ..._testLengthField(2, utf8.encode(input)),
+  ..._testLengthField(3, utf8.encode(output)),
+];
+
 List<int> _descriptorWithRefresh() {
-  final set = descriptor.FileDescriptorSet.fromBuffer(
-    File('test/fixtures/protos/omofun-app.pb').readAsBytesSync(),
-  );
-  final userFile = set.file.firstWhere((file) => file.package == 'user.v1');
-  descriptor.FieldDescriptorProto field(
-    String name,
-    int number,
-    descriptor.FieldDescriptorProto_Type type, {
-    String typeName = '',
-  }) => descriptor.FieldDescriptorProto()
-    ..name = name
-    ..number = number
-    ..label = descriptor.FieldDescriptorProto_Label.LABEL_OPTIONAL
-    ..type = type
-    ..typeName = typeName;
-  userFile.messageType.addAll([
-    descriptor.DescriptorProto()
-      ..name = 'RefreshTokenRequest'
-      ..field.add(
-        field(
-          'refresh_token',
-          1,
-          descriptor.FieldDescriptorProto_Type.TYPE_STRING,
-        ),
+  final original = File('test/fixtures/protos/omofun-app.pb').readAsBytesSync();
+  return [
+    ...original,
+    ..._testLengthField(1, [
+      ..._testLengthField(2, utf8.encode('user.v1')),
+      ..._testLengthField(
+        4,
+        _messageDescriptor('RefreshTokenRequest', [
+          _fieldDescriptor('refresh_token', 1, 9),
+        ]),
       ),
-    descriptor.DescriptorProto()
-      ..name = 'RefreshTokenResponse'
-      ..field.add(
-        field(
-          'tokens',
-          1,
-          descriptor.FieldDescriptorProto_Type.TYPE_MESSAGE,
-          typeName: '.user.v1.AuthTokens',
-        ),
+      ..._testLengthField(
+        4,
+        _messageDescriptor('RefreshTokenResponse', [
+          _fieldDescriptor('tokens', 1, 11, typeName: '.user.v1.AuthTokens'),
+        ]),
       ),
-  ]);
-  userFile.service
-      .firstWhere((service) => service.name == 'UserService')
-      .method
-      .add(
-        descriptor.MethodDescriptorProto()
-          ..name = 'RefreshToken'
-          ..inputType = '.user.v1.RefreshTokenRequest'
-          ..outputType = '.user.v1.RefreshTokenResponse',
-      );
-  return set.writeToBuffer();
+      ..._testLengthField(6, [
+        ..._testLengthField(1, utf8.encode('UserService')),
+        ..._testLengthField(
+          2,
+          _methodDescriptor(
+            'RefreshToken',
+            '.user.v1.RefreshTokenRequest',
+            '.user.v1.RefreshTokenResponse',
+          ),
+        ),
+      ]),
+    ]),
+  ];
 }
 
 List<int> _testRefreshWire({required String access, required String refresh}) =>
@@ -227,32 +218,23 @@ void main() {
   test(
     'uint64 accepts its full unsigned range without native int overflow',
     () {
-      final message = descriptor.DescriptorProto()
-        ..name = 'Unsigned'
-        ..field.add(
-          descriptor.FieldDescriptorProto()
-            ..name = 'value'
-            ..number = 1
-            ..label = descriptor.FieldDescriptorProto_Label.LABEL_OPTIONAL
-            ..type = descriptor.FieldDescriptorProto_Type.TYPE_UINT64,
-        );
-      final file = descriptor.FileDescriptorProto()
-        ..name = 'unsigned.proto'
-        ..package = 'range'
-        ..syntax = 'proto3'
-        ..messageType.add(message)
-        ..service.add(
-          descriptor.ServiceDescriptorProto()
-            ..name = 'Echo'
-            ..method.add(
-              descriptor.MethodDescriptorProto()
-                ..name = 'Call'
-                ..inputType = '.range.Unsigned'
-                ..outputType = '.range.Unsigned',
+      final set = [
+        ..._testLengthField(1, [
+          ..._testLengthField(2, utf8.encode('range')),
+          ..._testLengthField(
+            4,
+            _messageDescriptor('Unsigned', [_fieldDescriptor('value', 1, 4)]),
+          ),
+          ..._testLengthField(6, [
+            ..._testLengthField(1, utf8.encode('Echo')),
+            ..._testLengthField(
+              2,
+              _methodDescriptor('Call', '.range.Unsigned', '.range.Unsigned'),
             ),
-        );
-      final set = descriptor.FileDescriptorSet()..file.add(file);
-      final codec = ProtoSchema.fromDescriptorSet(set.writeToBuffer());
+          ]),
+        ]),
+      ];
+      final codec = ProtoSchema.fromDescriptorSet(set);
       const method = '/range.Echo/Call';
       expect(codec.encodeRequest(method, {'value': 1}), [8, 1]);
       final maxWire = [8, ...List.filled(9, 255), 1];
@@ -272,6 +254,19 @@ void main() {
       }
     },
   );
+
+  test('Mifun HTTP protobuf descriptor encodes its generic search fields', () {
+    final mifun = ProtoSchema.fromDescriptorSet(
+      base64Decode(File('test/fixtures/protos/mifun-app.pb.b64').readAsStringSync()),
+    );
+    final wire = mifun.encodeRequest('/mifun.v1.Vod/Search', {
+      'kw': 'test',
+      'page': 1,
+      'limit': 21,
+      'filters': {'vodOrderBy': 'vod_hits_week', 'observed_filter_19': 1},
+    });
+    expect(wire, isNotEmpty);
+  });
 
   test('standard protobuf schema drives named request and response codecs', () {
     final search = schema.encodeRequest(
@@ -343,6 +338,16 @@ void main() {
       ),
       throwsFormatException,
     );
+    final emptySearch = schema.decodeResponse(
+      '/content.v1.ContentService/SearchVods',
+      const [],
+    );
+    expect(emptySearch, {
+      'total': 0,
+      'vods': [],
+      'next_cursor': '',
+      'has_more': false,
+    });
     expect(ApiEndpoints.apiLevel, 10);
     expect(ruleJson['api'], '10');
     expect(plugin.requiresNewerClient, isFalse);
@@ -932,9 +937,6 @@ void main() {
 
       // Transport/configuration errors are not mislabeled as wrong passwords.
       rejectLogin = false;
-      acceptButNoTokens = true;
-      // Missing payload is specifically an incomplete success reply, below.
-
       // A malformed/incomplete success envelope is never mistaken for a token.
       acceptButNoTokens = true;
       await expectLater(

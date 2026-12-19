@@ -94,7 +94,8 @@ class _AccountCard extends StatelessWidget {
   final PluginCredentialsStore store;
   final VoidCallback onChanged;
 
-  bool get _configured => plugin.auth?.usesSavedToken == true
+  bool get _usesSavedToken => plugin.auth?.usesSavedToken == true;
+  bool get _configured => _usesSavedToken
       ? store.hasToken(plugin.name)
       : store.hasCredentials(plugin.name);
 
@@ -121,7 +122,6 @@ class _AccountCard extends StatelessWidget {
         pluginName: plugin.name,
         initialUsername: store.usernameFor(plugin.name) ?? '',
         passwordOptional: hadPassword,
-        hasStoredPassword: hadPassword,
         initialPassword: hadPassword
             ? (store.passwordFor(plugin.name) ?? '')
             : '',
@@ -203,12 +203,10 @@ class _AccountCard extends StatelessWidget {
                   const SizedBox(height: 2),
                   Text(
                     _configured
-                        ? (plugin.auth?.usesSavedToken == true
+                        ? (_usesSavedToken
                               ? '已保存访问令牌'
                               : '已保存账号 ${store.usernameFor(plugin.name) ?? ''}')
-                        : (plugin.auth?.usesSavedToken == true
-                              ? '需要访问令牌'
-                              : '需要登录'),
+                        : (_usesSavedToken ? '需要访问令牌' : '需要登录'),
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(
                       color: _configured
                           ? colors.onSurfaceVariant
@@ -220,20 +218,18 @@ class _AccountCard extends StatelessWidget {
             ),
             if (_configured)
               IconButton(
-                tooltip: plugin.auth?.usesSavedToken == true ? '清除令牌' : '清除账号',
+                tooltip: _usesSavedToken ? '清除令牌' : '清除账号',
                 onPressed: () => unawaited(_clear(context)),
                 icon: const Icon(Icons.delete_outline_rounded),
               ),
             TextButton(
               onPressed: () => unawaited(
-                plugin.auth?.usesSavedToken == true
-                    ? _editToken(context)
-                    : _edit(context),
+                _usesSavedToken ? _editToken(context) : _edit(context),
               ),
               child: Text(
                 _configured
-                    ? (plugin.auth?.usesSavedToken == true ? '更新令牌' : '修改')
-                    : (plugin.auth?.usesSavedToken == true ? '设置令牌' : '设置账号'),
+                    ? (_usesSavedToken ? '更新令牌' : '修改')
+                    : (_usesSavedToken ? '设置令牌' : '设置账号'),
               ),
             ),
           ],
@@ -368,7 +364,6 @@ class _AccountDialog extends StatefulWidget {
     required this.initialUsername,
     this.initialPassword = '',
     this.passwordOptional = false,
-    this.hasStoredPassword = false,
   });
 
   final String pluginName;
@@ -376,10 +371,6 @@ class _AccountDialog extends StatefulWidget {
 
   /// When true, the password field may be left empty to keep the stored password.
   final bool passwordOptional;
-
-  /// Whether a password is already stored; when true, the stored password is
-  /// prefilled so the user can confirm what is saved.
-  final bool hasStoredPassword;
 
   /// The stored password used for prefilling, or an empty string if none is stored.
   final String initialPassword;
