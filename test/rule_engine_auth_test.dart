@@ -600,6 +600,55 @@ void main() {
       statusCode: 401,
     );
 
+    test('refresh token can be sent in an explicit request header', () async {
+      await _saveCredentials();
+      final oldToken = _jwt(DateTime.utc(2026, 12, 17, 11), marker: 'old');
+      final newToken = _jwt(DateTime.utc(2026, 12, 17, 13), marker: 'new');
+      final sender = _ScriptedSender([
+        '{"data":{"token":"$oldToken"}}',
+        unauthorized,
+        '{"data":{"token":"$newToken"}}',
+        'ok',
+      ]);
+      final auth = ApiAuthConfig(
+        login: ApiRequestConfig(
+          method: 'POST',
+          url: 'https://example.org/api/auth/login',
+          bodyType: ApiBodyType.json,
+          body: {'username': '@username', 'password': '@password'},
+        ),
+        refresh: ApiRequestConfig(
+          method: 'POST',
+          url: 'https://example.org/api/auth/refresh',
+          headers: {'Authorization': '@refreshToken'},
+          bodyType: ApiBodyType.none,
+        ),
+        tokenPath: r'$.data.token',
+        refreshTokenPath: r'$.data.token',
+      );
+      final executor = DefaultRuleRequestExecutor(textSender: sender.call);
+
+      expect(
+        await executor.execute(
+          _request('https://example.org/api/search'),
+          _config(auth: auth),
+        ),
+        'ok',
+      );
+
+      final refreshRequest = sender.sent[2];
+      expect(refreshRequest.request.method, 'POST');
+      expect(refreshRequest.request.bodyType, ApiBodyType.none);
+      expect(refreshRequest.request.body, isNull);
+      expect(refreshRequest.headers['authorization'], oldToken);
+      expect(sender.sent.last.headers['authorization'], newToken);
+      expect(PluginCredentialsStore.instance.tokenFor('test-rule'), newToken);
+      expect(
+        PluginCredentialsStore.instance.refreshTokenFor('test-rule'),
+        newToken,
+      );
+    });
+
     test('login stores access and refresh tokens for later renewal', () async {
       await _saveCredentials();
       final sender = _ScriptedSender([

@@ -1051,9 +1051,8 @@ class DefaultRuleRequestExecutor
       _validateAuthUrl(refresh.url.trim());
       final tokenPattern = RegExp(r'@refreshToken');
       if (tokenPattern.hasMatch(refresh.url) ||
-          tokenPattern.hasMatch(refresh.query.toString()) ||
-          tokenPattern.hasMatch(refresh.headers.toString())) {
-        throw const ApiRuleFormatException('刷新令牌只能放在请求体中');
+          tokenPattern.hasMatch(refresh.query.toString())) {
+        throw const ApiRuleFormatException('刷新令牌不能放在 URL 或查询参数中');
       }
       request = const ApiRuleStrategy().prepareRequest(
         refresh,
