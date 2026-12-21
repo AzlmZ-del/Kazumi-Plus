@@ -1066,49 +1066,6 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
             minLines: 1,
             maxLines: 10,
           ),
-    const EditorSubheader(label: '令牌刷新（可选）'),
-    EditorSegmentedField<String>(
-      label: '刷新请求方法',
-      value: authRefreshMethod,
-      segments: _methodSegments,
-      onChanged: (value) => setState(() => authRefreshMethod = value),
-    ),
-    EditorTextField(
-      controller: authRefreshURLController,
-      label: _RuleEditorText.authRefreshUrl,
-      helper: _RuleEditorText.authRefreshUrlHelper,
-    ),
-    EditorTextField(
-      controller: authRefreshHeadersController,
-      label: _RuleEditorText.authRefreshHeaders,
-      minLines: 1,
-      maxLines: 10,
-    ),
-    EditorTextField(
-      controller: authRefreshQueryController,
-      label: _RuleEditorText.authRefreshQuery,
-      minLines: 1,
-      maxLines: 10,
-    ),
-    EditorSegmentedField<String>(
-      label: _RuleEditorText.authRefreshBodyType,
-      value: authRefreshBodyType,
-      segments: _bodyTypeSegments,
-      onChanged: (value) => setState(() => authRefreshBodyType = value),
-    ),
-    if (authRefreshBodyType != ApiBodyType.none)
-      EditorTextField(
-        controller: authRefreshBodyController,
-        label: _RuleEditorText.authRefreshBody,
-        helper: _RuleEditorText.authRefreshBodyHelper,
-        minLines: 1,
-        maxLines: 10,
-      ),
-    EditorTextField(
-      controller: authRefreshTokenPathController,
-      label: _RuleEditorText.authRefreshTokenPath,
-      helper: _RuleEditorText.authRefreshTokenPathHelper,
-    ),
         const EditorSubheader(label: _RuleEditorText.groupToken),
         EditorTextField(
           controller: authTokenPathController,
@@ -1123,6 +1080,49 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
           controller: authTokenPrefixController,
           label: _RuleEditorText.authTokenPrefix,
           helper: _RuleEditorText.authTokenPrefixHelper,
+        ),
+        const EditorSubheader(label: '令牌刷新（可选）'),
+        EditorSegmentedField<String>(
+          label: '刷新请求方法',
+          value: authRefreshMethod,
+          segments: _methodSegments,
+          onChanged: (value) => setState(() => authRefreshMethod = value),
+        ),
+        EditorTextField(
+          controller: authRefreshURLController,
+          label: _RuleEditorText.authRefreshUrl,
+          helper: _RuleEditorText.authRefreshUrlHelper,
+        ),
+        EditorTextField(
+          controller: authRefreshHeadersController,
+          label: _RuleEditorText.authRefreshHeaders,
+          minLines: 1,
+          maxLines: 10,
+        ),
+        EditorTextField(
+          controller: authRefreshQueryController,
+          label: _RuleEditorText.authRefreshQuery,
+          minLines: 1,
+          maxLines: 10,
+        ),
+        EditorSegmentedField<String>(
+          label: _RuleEditorText.authRefreshBodyType,
+          value: authRefreshBodyType,
+          segments: _bodyTypeSegments,
+          onChanged: (value) => setState(() => authRefreshBodyType = value),
+        ),
+        if (authRefreshBodyType != ApiBodyType.none)
+          EditorTextField(
+            controller: authRefreshBodyController,
+            label: _RuleEditorText.authRefreshBody,
+            helper: _RuleEditorText.authRefreshBodyHelper,
+            minLines: 1,
+            maxLines: 10,
+          ),
+        EditorTextField(
+          controller: authRefreshTokenPathController,
+          label: _RuleEditorText.authRefreshTokenPath,
+          helper: _RuleEditorText.authRefreshTokenPathHelper,
         ),
       ];
 
