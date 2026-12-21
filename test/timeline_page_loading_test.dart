@@ -248,6 +248,32 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('retained incomplete snapshot stays visible while reloading', (
+    tester,
+  ) async {
+    final fixture = _Fixture()..labels = (_) async => null;
+    await _mount(tester, fixture);
+    await tester.pumpAndSettle();
+    expect(find.text('番剧1'), findsOneWidget);
+    expect(fixture.controller.snapshot, isNotNull);
+    expect(fixture.snapshots.cached(fixture.now), isNull);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    final response = Completer<List<List<BangumiItem>>>();
+    fixture.calendar = (_) => response.future;
+    await _mount(tester, fixture);
+
+    expect(find.byType(LoadingIndicator), findsNothing);
+    expect(find.text('番剧1'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    response.complete(fixture.days([2]));
+    await tester.pumpAndSettle();
+    expect(find.text('番剧1'), findsNothing);
+    expect(find.text('番剧2'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('fresh preloaded cache appears without another request', (
     tester,
   ) async {

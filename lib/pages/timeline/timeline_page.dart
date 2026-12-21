@@ -78,7 +78,14 @@ class _TimelinePageState extends State<TimelinePage>
     final selected = date ?? _controller.selectedDate;
     final origin = _controller.snapshots.source;
     if (!mounted) return;
-    final cached = _controller.snapshots.cached(selected);
+    final retained = _controller.snapshot;
+    final cached =
+        _controller.snapshots.cached(selected) ??
+        (retained != null &&
+                retained.source == origin &&
+                isSameSeason(retained.season, selected)
+            ? retained
+            : null);
     setState(() {
       if (_published?.source != origin ||
           (_published != null && !isSameSeason(_published!.season, selected))) {
