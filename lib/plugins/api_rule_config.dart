@@ -239,21 +239,30 @@ class ApiPlayConfig {
   /// JSONPath of the media URL inside the response.
   String urlPath;
 
+  /// Typed values extracted from each episode and road for [request].
+  Map<String, String> variables;
+
   ApiPlayConfig({
     ApiRequestConfig? request,
     this.urlPath = defaultUrlPath,
-  }) : request = request ?? ApiRequestConfig();
+    Map<String, String>? variables,
+  }) : request = request ?? ApiRequestConfig(),
+       variables = variables ?? <String, String>{};
 
   factory ApiPlayConfig.fromJson(Map<String, dynamic> json) {
     return ApiPlayConfig(
       request: ApiRequestConfig.fromJson(_asStringMap(json['request'])),
       urlPath: json['urlPath'] as String? ?? defaultUrlPath,
+      variables: _asStringMap(json['variables']).map(
+        (key, value) => MapEntry(key, value.toString()),
+      ),
     );
   }
 
   Map<String, dynamic> toJson() => {
         'request': request.toJson(),
         'urlPath': urlPath,
+        if (variables.isNotEmpty) 'variables': variables,
       };
 }
 
@@ -282,10 +291,6 @@ class ApiChapterConfig {
   /// variables to [episodePage].
   Map<String, String> variables;
 
-  /// Typed values extracted for each episode and exposed to [play.request].
-  /// Paths are evaluated against `{episode, road}` so integer IDs retain type.
-  Map<String, String> playVariables;
-
   /// Optional final playback page template used instead of a response URL.
   ApiEpisodePageConfig? episodePage;
 
@@ -307,15 +312,22 @@ class ApiChapterConfig {
     this.episodeSeparator = '#',
     this.fieldSeparator = r'$',
     Map<String, String>? variables,
-    Map<String, String>? playVariables,
     this.episodePage,
     this.play,
   })  : request = request ?? ApiRequestConfig(),
-        variables = variables ?? <String, String>{},
-        playVariables = playVariables ?? <String, String>{};
+        variables = variables ?? <String, String>{};
 
   factory ApiChapterConfig.fromJson(Map<String, dynamic> json) {
     final rawVariables = _asStringMap(json['variables']);
+    final play = json['play'];
+    final playConfig = play is Map
+        ? ApiPlayConfig.fromJson(_asStringMap(play))
+        : null;
+    if (playConfig != null && playConfig.variables.isEmpty) {
+      playConfig.variables = _asStringMap(json['playVariables']).map(
+        (key, value) => MapEntry(key, value.toString()),
+      );
+    }
     return ApiChapterConfig(
       request: ApiRequestConfig.fromJson(_asStringMap(json['request'])),
       format: ApiChapterFormat.normalize(json['format']),
@@ -332,15 +344,10 @@ class ApiChapterConfig {
       variables: rawVariables.map(
         (key, value) => MapEntry(key, value.toString()),
       ),
-      playVariables: _asStringMap(json['playVariables']).map(
-        (key, value) => MapEntry(key, value.toString()),
-      ),
       episodePage: json['episodePage'] is Map
           ? ApiEpisodePageConfig.fromJson(_asStringMap(json['episodePage']))
           : null,
-      play: json['play'] is Map
-          ? ApiPlayConfig.fromJson(_asStringMap(json['play']))
-          : null,
+      play: playConfig,
     );
   }
 
@@ -377,7 +384,6 @@ class ApiChapterConfig {
           'fieldSeparator': fieldSeparator,
         },
         if (variables.isNotEmpty) 'variables': variables,
-        if (playVariables.isNotEmpty) 'playVariables': playVariables,
         if (episodePage != null) 'episodePage': episodePage!.toJson(),
         if (play != null) 'play': play!.toJson(),
       };

@@ -475,7 +475,7 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
       plugin.chapterApiConfig.variables,
     );
     chapterApiPlayVariablesController.text = _prettyJson(
-      plugin.chapterApiConfig.playVariables,
+      plugin.chapterApiConfig.play?.variables ?? const <String, String>{},
     );
     chapterApiPageURLController.text =
         plugin.chapterApiConfig.episodePage?.url ?? '';
@@ -1554,14 +1554,6 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
           minLines: 1,
           maxLines: 10,
         ),
-    if (_playApiEnabled)
-      EditorTextField(
-        controller: chapterApiPlayVariablesController,
-        label: _RuleEditorText.playVariables,
-        helper: _RuleEditorText.playVariablesHelper,
-        minLines: 1,
-        maxLines: 10,
-      ),
         EditorTextField(
           controller: chapterApiPageURLController,
           label: _RuleEditorText.playPageUrl,
@@ -1630,6 +1622,13 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
                         minLines: 1,
                         maxLines: 10,
                       ),
+                    EditorTextField(
+                      controller: chapterApiPlayVariablesController,
+                      label: _RuleEditorText.playVariables,
+                      helper: _RuleEditorText.playVariablesHelper,
+                      minLines: 1,
+                      maxLines: 10,
+                    ),
                     EditorTextField(
                       controller: playApiUrlPathController,
                       label: _RuleEditorText.playApiUrlPath,
@@ -1742,10 +1741,6 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
   ApiChapterConfig _buildChapterApiConfig() {
     final pageUrl = chapterApiPageURLController.text.trim();
     final variablesRaw = _parseJsonMap(chapterApiVariablesController, '选集响应变量');
-    final playVariablesRaw = _parseJsonMap(
-      chapterApiPlayVariablesController,
-      '播放请求变量',
-    );
     final config = ApiChapterConfig(
       request: ApiRequestConfig(
         method: chapterApiMethod,
@@ -1770,9 +1765,6 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
       episodeSeparator: chapterApiEpisodeSeparatorController.text,
       fieldSeparator: chapterApiFieldSeparatorController.text,
       variables: variablesRaw.map(
-        (key, value) => MapEntry(key, value.toString()),
-      ),
-      playVariables: playVariablesRaw.map(
         (key, value) => MapEntry(key, value.toString()),
       ),
       episodePage: pageUrl.isEmpty
@@ -1815,17 +1807,17 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
         body: _parseBody(playApiBodyController, playApiBodyType, '播放请求体'),
       ),
       urlPath: urlPath,
+      variables: _parseJsonMap(
+        chapterApiPlayVariablesController,
+        '播放请求变量',
+      ).map((key, value) => MapEntry(key, value.toString())),
     );
     if (_isNativeRequest(config.request.bodyType)) return config;
-    final declaredPlayVariables = _parseJsonMap(
-      chapterApiPlayVariablesController,
-      '播放请求变量',
-    );
     const ApiRuleStrategy()
       ..preparePlayRequest(
         config,
         'https://example.com/episode',
-        playVariables: {for (final name in declaredPlayVariables.keys) name: 1},
+        playVariables: {for (final name in config.variables.keys) name: 1},
       )
       ..validatePlayConfig(config);
     return config;

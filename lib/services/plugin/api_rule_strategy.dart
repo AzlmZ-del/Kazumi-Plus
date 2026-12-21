@@ -325,10 +325,6 @@ class ApiRuleStrategy {
       rootVariables[entry.key] = value;
     }
     final diagnostics = <String>[];
-    if (config.playVariables.isNotEmpty &&
-        config.format == ApiChapterFormat.delimited) {
-      throw const ApiRuleFormatException('playVariables 需要嵌套 JSON 原始选集节点');
-    }
     final roads = config.format == ApiChapterFormat.delimited
         ? _parseDelimited(
             document,
@@ -428,7 +424,11 @@ class ApiRuleStrategy {
             episodeVariables.add(
               config.play == null
                   ? const <String, Object?>{}
-                  : _readPlayVariables(episodeNode, roadNode, config),
+                  : _readPlayVariables(
+                      episodeNode,
+                      roadNode,
+                      config.play!.variables,
+                    ),
             );
           } on ApiRuleFormatException {
             rethrow;
@@ -566,12 +566,12 @@ class ApiRuleStrategy {
   Map<String, Object?> _readPlayVariables(
     Object? episode,
     Object? road,
-    ApiChapterConfig config,
+    Map<String, String> playVariables,
   ) {
-    if (config.playVariables.isEmpty) return const <String, Object?>{};
+    if (playVariables.isEmpty) return const <String, Object?>{};
     final scope = <String, Object?>{'episode': episode, 'road': road};
     final values = <String, Object?>{};
-    for (final entry in config.playVariables.entries) {
+    for (final entry in playVariables.entries) {
       final matches = RestrictedJsonPath.read(scope, entry.value);
       if (matches.isEmpty) {
         throw ApiRuleFormatException(
@@ -712,19 +712,19 @@ class ApiRuleStrategy {
     for (final path in config.variables.values) {
       RestrictedJsonPath.validate(path);
     }
-    for (final entry in config.playVariables.entries) {
-      if (!RegExp(r'^[A-Za-z_][A-Za-z0-9_]*$').hasMatch(entry.key) ||
-          entry.key == 'episodeUrl') {
-        throw ApiRuleFormatException('无效的播放请求变量名: ${entry.key}');
-      }
-      RestrictedJsonPath.validate(entry.value);
-    }
-    if (config.playVariables.isNotEmpty &&
-        config.format != ApiChapterFormat.nested) {
-      throw const ApiRuleFormatException('playVariables 仅支持嵌套 JSON 章节格式');
-    }
     final play = config.play;
     if (play != null) {
+      for (final entry in play.variables.entries) {
+        if (!RegExp(r'^[A-Za-z_][A-Za-z0-9_]*$').hasMatch(entry.key) ||
+            entry.key == 'episodeUrl') {
+          throw ApiRuleFormatException('无效的播放请求变量名: ${entry.key}');
+        }
+        RestrictedJsonPath.validate(entry.value);
+      }
+      if (play.variables.isNotEmpty &&
+          config.format != ApiChapterFormat.nested) {
+        throw const ApiRuleFormatException('play.variables 仅支持嵌套 JSON 章节格式');
+      }
       validatePlayConfig(play);
     }
     if (config.format == ApiChapterFormat.delimited) {

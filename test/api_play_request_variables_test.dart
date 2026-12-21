@@ -28,13 +28,13 @@ void main() {
     episodePage: ApiEpisodePageConfig(
       url: 'https://service.example/title/@source/item/@episodeUrl',
     ),
-    playVariables: {
-      'contentKey': r'$.episode.media.numericKey',
-      'streamKey': r'$.road.key',
-      'mediaKind': r'$.episode.media.kind',
-      'premium': r'$.episode.isPremium',
-    },
     play: ApiPlayConfig(
+      variables: {
+        'contentKey': r'$.episode.media.numericKey',
+        'streamKey': r'$.road.key',
+        'mediaKind': r'$.episode.media.kind',
+        'premium': r'$.episode.isPremium',
+      },
       request: ApiRequestConfig(
         method: 'POST',
         url: 'https://service.example/resolve',
@@ -164,7 +164,7 @@ void main() {
     'missing, nonscalar, reserved or undeclared variables fail explicitly',
     () {
       final missing = config()
-        ..playVariables = {'contentKey': r'$.episode.missing'};
+        ..play!.variables = {'contentKey': r'$.episode.missing'};
       expect(
         () => strategy.parseChapters(
           detail,
@@ -174,7 +174,8 @@ void main() {
         ),
         throwsA(isA<ApiRuleFormatException>()),
       );
-      final nonscalar = config()..playVariables = {'contentKey': r'$.episode'};
+      final nonscalar = config()
+        ..play!.variables = {'contentKey': r'$.episode'};
       expect(
         () => strategy.parseChapters(
           detail,
@@ -186,7 +187,7 @@ void main() {
       );
       expect(
         () => strategy.validateChapterConfig(
-          config()..playVariables = {'episodeUrl': r'$.episode.key'},
+          config()..play!.variables = {'episodeUrl': r'$.episode.key'},
         ),
         throwsA(isA<ApiRuleFormatException>()),
       );
@@ -197,7 +198,30 @@ void main() {
     },
   );
 
-  test('playVariables and typed body survive plugin serialization', () {
+  test('legacy playVariables migrate into play.variables', () {
+    final chapter = config().toJson();
+    final play = chapter.remove('play') as Map<String, dynamic>;
+    chapter['play'] = {
+      ...play,
+      'variables': <String, String>{},
+    };
+    chapter['playVariables'] = {
+      'contentKey': r'$.episode.media.numericKey',
+    };
+    final restored = ApiChapterConfig.fromJson(chapter);
+    final serialized = restored.toJson();
+
+    expect(restored.play!.variables, {
+      'contentKey': r'$.episode.media.numericKey',
+    });
+    expect(serialized.containsKey('playVariables'), isFalse);
+    expect(
+      (serialized['play'] as Map<String, dynamic>)['variables'],
+      {'contentKey': r'$.episode.media.numericKey'},
+    );
+  });
+
+  test('play variables and typed body survive plugin serialization', () {
     final input = {
       'api': '9',
       'name': 'fixture',
@@ -215,7 +239,7 @@ void main() {
       'chapterApiConfig': config().toJson(),
     };
     final restored = Plugin.fromJson(Plugin.fromJson(input).toJson());
-    expect(restored.chapterApiConfig.playVariables, {
+    expect(restored.chapterApiConfig.play!.variables, {
       'contentKey': r'$.episode.media.numericKey',
       'streamKey': r'$.road.key',
       'mediaKind': r'$.episode.media.kind',

@@ -154,12 +154,10 @@ Future<Plugin> _saveRule(
   WidgetTester tester, {
   ApiPlayConfig? play,
   ApiAuthConfig? auth,
-  Map<String, String> playVariables = const {},
 }) async {
   final controller = PluginsController();
   await tester.runAsync(() => controller.init());
   final plugin = _plugin(play: play)..auth = auth;
-  plugin.chapterApiConfig.playVariables.addAll(playVariables);
   await _pump(tester, section: '选集', plugin: plugin, controller: controller);
 
   // Real file writes need to finish outside the widget test's fake clock.
@@ -534,7 +532,8 @@ void main() {
     tester,
   ) async {
     final plugin = _protobufHttpPlugin()
-      ..chapterApiConfig.playVariables = {'contentKey': 'not-a-json-path'};
+      ..chapterApiConfig.play = _playConfig()
+      ..chapterApiConfig.play!.variables = {'contentKey': 'not-a-json-path'};
     final controller = PluginsController();
     await tester.runAsync(() => controller.init());
     await _pump(tester, section: '选集', plugin: plugin, controller: controller);
@@ -658,14 +657,14 @@ void main() {
           body: {'content': '@contentKey', 'stream': '@streamKey'},
         ),
         urlPath: r'$.url',
+        variables: {
+          'contentKey': r'$.episode.media.numericKey',
+          'streamKey': r'$.road.key',
+        },
       ),
-      playVariables: {
-        'contentKey': r'$.episode.media.numericKey',
-        'streamKey': r'$.road.key',
-      },
     );
     final chapter = saved.chapterApiConfig;
-    expect(chapter.playVariables, {
+    expect(chapter.play!.variables, {
       'contentKey': r'$.episode.media.numericKey',
       'streamKey': r'$.road.key',
     });
