@@ -23,6 +23,10 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   test('stored shader values preserve compatibility and reject unknown values', () {
     expect(SuperResolutionMode.fromStorageValue(-1), SuperResolutionMode.off);
+    expect(
+      SuperResolutionMode.fromStorageValue(4),
+      SuperResolutionMode.sharpen,
+    );
     for (final mode in SuperResolutionMode.values) {
       expect(SuperResolutionMode.fromStorageValue(mode.storageValue), mode);
     }
@@ -59,6 +63,26 @@ void main() {
       'Anime4K_Restore_CNN_M_Compute.glsl', 'Anime4K_Restore_CNN_S_Compute.glsl',
     ]));
   });
+
+  test(
+    'restore-only mode uses only the bundled S shader for every shader type',
+    () {
+      final chains = {
+        'Anime4K_Restore_CNN_S.glsl': mpvAnime4KShadersSharpen,
+        'Anime4K_Restore_CNN_S_Compute.glsl': mpvAnime4KShadersSharpenCompute,
+        'Anime4K_Restore_CNN_S_Compute_Mobile.glsl':
+            mpvAnime4KShadersSharpenComputeMobile,
+      };
+      for (final entry in chains.entries) {
+        expect(entry.value, [entry.key]);
+        final file = File('assets/shaders/${entry.key}');
+        expect(file.existsSync(), isTrue, reason: entry.key);
+        if (entry.key.contains('_Compute')) {
+          expect(file.readAsStringSync(), contains('//!COMPUTE'));
+        }
+      }
+    },
+  );
 
   test('refreshes stale shader assets and leaves current files untouched', () async {
     final root = await Directory.systemTemp.createTemp('kazumi-shader-assets-');
