@@ -649,6 +649,44 @@ void main() {
       );
     });
 
+    test('refresh-only auth renews imported tokens without credentials', () async {
+      final store = PluginCredentialsStore.instance;
+      await store.saveTokens(
+        'test-rule',
+        token: _jwt(DateTime.utc(2026, 12, 17, 11), marker: 'expired'),
+        refreshToken: 'refresh-only-1',
+      );
+      final refreshAuth = ApiAuthConfig(
+        login: ApiRequestConfig(),
+        refresh: _refreshAuth().refresh,
+        tokenPath: r'$.access_token',
+        refreshAccessTokenPath: r'$.data.token',
+        refreshTokenPath: r'$.data.refresh_token',
+      );
+      final renewedToken = _jwt(
+        DateTime.utc(2026, 12, 17, 13),
+        marker: 'renewed',
+      );
+      final sender = _ScriptedSender([
+        '{"data":{"token":"$renewedToken","refresh_token":"refresh-only-2"}}',
+        'ok',
+      ]);
+      final executor = DefaultRuleRequestExecutor(textSender: sender.call);
+
+      expect(
+        await executor.execute(
+          _request('https://example.org/api/search'),
+          _config(auth: refreshAuth),
+        ),
+        'ok',
+      );
+      expect(sender.sent, hasLength(2));
+      expect(sender.sent.first.request.url, 'https://example.org/auth/refresh');
+      expect(sender.sent.last.headers['authorization'], renewedToken);
+      expect(store.tokenFor('test-rule'), renewedToken);
+      expect(store.refreshTokenFor('test-rule'), 'refresh-only-2');
+    });
+
     test('login stores access and refresh tokens for later renewal', () async {
       await _saveCredentials();
       final sender = _ScriptedSender([

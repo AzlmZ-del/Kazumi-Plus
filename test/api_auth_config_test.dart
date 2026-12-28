@@ -95,6 +95,22 @@ void main() {
       expect(roundTrip.refresh?.body, {'refresh_token': '@refreshToken'});
     });
 
+    test('supports a refresh-only config and refresh access token path', () {
+      final config = ApiAuthConfig.fromJson(const {
+        'login': {'url': ''},
+        'refresh': {'url': 'https://example.com/refresh'},
+        'refreshAccessTokenPath': r'$.data.token',
+      });
+
+      expect(config.usesSavedToken, isTrue);
+      expect(config.canRefresh, isTrue);
+      expect(config.refreshAccessTokenPath, r'$.data.token');
+      expect(
+        ApiAuthConfig.fromJson(config.toJson()).refreshAccessTokenPath,
+        r'$.data.token',
+      );
+    });
+
     test(
       'refresh-only defaults normalize POST JSON without changing legacy output',
       () {

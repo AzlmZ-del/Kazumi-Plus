@@ -254,7 +254,8 @@ class RuleEngine {
       throw ApiRuleFormatException('该规则未声明登录流程');
     }
     final store = PluginCredentialsStore.instance;
-    if (config.auth!.usesSavedToken) {
+    final auth = config.auth!;
+    if (auth.usesSavedToken || auth.login.url.trim().isEmpty) {
       final token = store.tokenFor(config.pluginName)?.trim();
       if (token == null || token.isEmpty)
         throw RuleAuthRequiredException(config.pluginName);
@@ -511,9 +512,21 @@ class RuleEngine {
       var token = store.tokenFor(config.pluginName)?.trim();
       final hadCachedToken = token != null && token.isNotEmpty;
       if (!hadCachedToken) {
-        if (auth.usesSavedToken)
-          throw RuleAuthRequiredException(config.pluginName);
-        token = await _login(config, cancelToken: cancelToken);
+        if (auth.login.url.trim().isEmpty) {
+          if (!auth.canRefresh ||
+              store.refreshTokenFor(config.pluginName)?.trim().isEmpty != false) {
+            throw RuleAuthRequiredException(config.pluginName);
+          }
+          final refreshExecutor = _requestExecutor is RuleRefreshExecutor
+              ? _requestExecutor as RuleRefreshExecutor
+              : null;
+          if (refreshExecutor == null) {
+            throw RuleAuthRequiredException(config.pluginName);
+          }
+          token = await refreshExecutor.refresh(config, cancelToken: cancelToken);
+        } else {
+          token = await _login(config, cancelToken: cancelToken);
+        }
       }
       var result = await invoke(token);
       // gRPC UNAUTHENTICATED corresponds to an expired/rejected cached token.
@@ -523,7 +536,7 @@ class RuleEngine {
           hadCachedToken &&
           result.status == 16 &&
           cancelToken?.isCancelled != true &&
-          !auth.usesSavedToken) {
+          (!auth.usesSavedToken || auth.canRefresh)) {
         final refreshExecutor =
             auth.canRefresh && _requestExecutor is RuleRefreshExecutor
             ? _requestExecutor as RuleRefreshExecutor
@@ -532,7 +545,8 @@ class RuleEngine {
           try {
             await refreshExecutor.refresh(config, cancelToken: cancelToken);
           } on _RefreshRejected {
-            if (cancelToken?.isCancelled == true) {
+            if (cancelToken?.isCancelled == true ||
+                auth.login.url.trim().isEmpty) {
               throw RuleAuthFailedException(config.pluginName);
             }
             await _login(config, cancelToken: cancelToken);
@@ -844,7 +858,7 @@ class DefaultRuleRequestExecutor
       throw ApiRuleFormatException('该规则未声明登录流程');
     }
     final store = PluginCredentialsStore.instance;
-    if (config.auth!.usesSavedToken) {
+    if (config.auth!.usesSavedToken || config.auth!.login.url.trim().isEmpty) {
       final token = store.tokenFor(config.pluginName)?.trim();
       if (token == null || token.isEmpty)
         throw RuleAuthRequiredException(config.pluginName);
@@ -892,19 +906,25 @@ class DefaultRuleRequestExecutor
     _validateAuthUrl(request.url);
     final store = PluginCredentialsStore.instance;
     final auth = config.auth!;
-    if (auth.usesSavedToken) {
-      final saved = store.tokenFor(config.pluginName)?.trim();
-      if (saved == null || saved.isEmpty)
-        throw RuleAuthRequiredException(config.pluginName);
-      return _send(request, config, token: saved, cancelToken: cancelToken);
+    final hasLogin = auth.login.url.trim().isNotEmpty;
+    if (!hasLogin && !store.hasToken(config.pluginName) &&
+        !auth.canRefresh) {
+      throw RuleAuthRequiredException(config.pluginName);
     }
-    if (!store.hasCredentials(config.pluginName)) {
+    if (hasLogin && !store.hasCredentials(config.pluginName)) {
       throw RuleAuthRequiredException(config.pluginName);
     }
     var token = store.tokenFor(config.pluginName)?.trim();
     var refreshedBeforeSend = false;
     if (token == null || token.isEmpty) {
-      token = await _login(config, cancelToken: cancelToken);
+      if (!hasLogin && auth.canRefresh) {
+        token = await _renewSession(config, cancelToken: cancelToken);
+        refreshedBeforeSend = true;
+      } else if (hasLogin) {
+        token = await _login(config, cancelToken: cancelToken);
+      } else {
+        throw RuleAuthRequiredException(config.pluginName);
+      }
     } else if (auth.canRefresh &&
         cancelToken?.isCancelled != true &&
         _isTokenExpiring(token, _now())) {
@@ -1024,7 +1044,8 @@ class DefaultRuleRequestExecutor
         // Native login is owned by RuleEngine; let its gRPC path perform it.
         rethrow;
       }
-      if (!store.hasCredentials(config.pluginName)) {
+      if (auth.login.url.trim().isEmpty ||
+          !store.hasCredentials(config.pluginName)) {
         throw RuleAuthFailedException(config.pluginName, cause: error.cause);
       }
       if (cancelToken?.isCancelled == true) {
@@ -1145,10 +1166,11 @@ class DefaultRuleRequestExecutor
         );
       }
       final document = const ApiRuleStrategy().decodeResponse(documentJson);
+      final refreshAccessPath = auth.refreshAccessTokenPath.trim();
       final accessToken =
           RestrictedJsonPath.readFirst(
             document,
-            auth.tokenPath,
+            refreshAccessPath.isEmpty ? auth.tokenPath : refreshAccessPath,
           )?.toString().trim() ??
           '';
       if (accessToken.isEmpty) {

@@ -10,6 +10,7 @@ class ApiAuthConfig {
     ApiRequestConfig? login,
     this.refresh,
     this.tokenPath = defaultTokenPath,
+    this.refreshAccessTokenPath = '',
     this.refreshTokenPath = defaultRefreshTokenPath,
     this.headerName = defaultHeaderName,
     this.tokenPrefix = '',
@@ -33,7 +34,6 @@ class ApiAuthConfig {
   /// Whether this rule can renew an access token with a refresh request.
   bool get canRefresh =>
       enabled &&
-      !usesSavedToken &&
       refresh != null &&
       refresh!.url.trim().isNotEmpty;
 
@@ -44,8 +44,12 @@ class ApiAuthConfig {
   /// Optional request that exchanges `@refreshToken` for a new session.
   final ApiRequestConfig? refresh;
 
-  /// JSONPath over the login or refresh response that yields the access token.
+  /// JSONPath over the login response that yields the access token.
   final String tokenPath;
+
+  /// Optional JSONPath over the refresh response that yields the access token.
+  /// Empty keeps using [tokenPath], preserving existing rules.
+  final String refreshAccessTokenPath;
 
   /// JSONPath over the login or refresh response that yields the refresh token.
   final String refreshTokenPath;
@@ -63,6 +67,7 @@ class ApiAuthConfig {
     login: login,
     refresh: refresh,
     tokenPath: tokenPath,
+    refreshAccessTokenPath: refreshAccessTokenPath,
     refreshTokenPath: refreshTokenPath,
     headerName: headerName,
     tokenPrefix: tokenPrefix,
@@ -86,6 +91,8 @@ class ApiAuthConfig {
       login: loginConfig,
       refresh: refreshConfig,
       tokenPath: json['tokenPath'] as String? ?? defaultTokenPath,
+      refreshAccessTokenPath:
+          json['refreshAccessTokenPath'] as String? ?? '',
       refreshTokenPath:
           json['refreshTokenPath'] as String? ?? defaultRefreshTokenPath,
       headerName: json['headerName'] as String? ?? defaultHeaderName,
@@ -99,6 +106,8 @@ class ApiAuthConfig {
     'login': login.toJson(),
     if (refresh != null) 'refresh': refresh!.toJson(),
     'tokenPath': tokenPath,
+    if (refreshAccessTokenPath.isNotEmpty)
+      'refreshAccessTokenPath': refreshAccessTokenPath,
     if (refresh != null || refreshTokenPath != defaultRefreshTokenPath)
       'refreshTokenPath': refreshTokenPath,
     if (headerName != defaultHeaderName) 'headerName': headerName,

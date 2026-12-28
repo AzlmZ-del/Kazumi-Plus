@@ -10,6 +10,7 @@ import 'package:kazumi/plugins/anti_crawler_config.dart';
 import 'package:kazumi/plugins/api_rule_config.dart';
 import 'package:kazumi/plugins/plugins.dart';
 import 'package:kazumi/plugins/plugins_controller.dart';
+import 'package:kazumi/services/plugin/plugin_credentials_store.dart';
 import 'package:kazumi/services/storage/storage.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 
@@ -541,6 +542,175 @@ void main() {
     await tester.tap(find.text('保存'));
     await tester.pumpAndSettle();
     expect(find.textContaining('JSONPath 必须以'), findsOneWidget);
+  });
+
+  testWidgets('manual auth saves a paired token locally, not in the rule', (
+    tester,
+  ) async {
+    final controller = PluginsController();
+    await tester.runAsync(() => controller.init());
+    await _pump(tester, section: '登录', controller: controller);
+    await _enableSwitch(tester);
+    final manualMode = find.text('手动填写');
+    await tester.ensureVisible(manualMode);
+    await tester.tap(manualMode);
+    await tester.pumpAndSettle();
+    expect(find.byType(SegmentedButton<bool>), findsOneWidget);
+    expect(find.text('访问令牌（accessToken）'), findsOneWidget);
+    expect(find.text('刷新令牌（refreshToken）'), findsOneWidget);
+    expect(_field('令牌路径（JSONPath）'), findsNothing);
+    expect(find.text('请求头设置'), findsOneWidget);
+    expect(find.text('令牌刷新（必填）'), findsOneWidget);
+    expect(find.text('刷新响应读取位置'), findsOneWidget);
+    expect(_field('刷新接口地址（可选）'), findsNothing);
+    expect(_field('刷新接口地址（URL，必填）'), findsOneWidget);
+    expect(
+      _textOf(tester, '新访问令牌路径（JSONPath）'),
+      ApiAuthConfig.defaultTokenPath,
+    );
+    expect(_field('新刷新令牌路径（JSONPath，可选）'), findsOneWidget);
+    final accessField = find.ancestor(
+      of: find.text('访问令牌（accessToken）'),
+      matching: find.byType(TextField),
+    ).first;
+    final refreshField = find.ancestor(
+      of: find.text('刷新令牌（refreshToken）'),
+      matching: find.byType(TextField),
+    ).first;
+    await tester.ensureVisible(accessField);
+    await tester.enterText(accessField, 'access-fixture');
+    await tester.enterText(refreshField, 'refresh-fixture');
+    await _type(tester, '刷新请求头（JSON）', '{invalid');
+    await tester.runAsync(() async {
+      await tester.tap(find.text('保存令牌'));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    });
+    await tester.pump();
+    expect(
+      PluginCredentialsStore.instance.tokenFor('huazidm'),
+      'access-fixture',
+    );
+    expect(
+      PluginCredentialsStore.instance.refreshTokenFor('huazidm'),
+      'refresh-fixture',
+    );
+    expect(tester.widget<TextField>(accessField).controller!.text, isEmpty);
+    expect(tester.widget<TextField>(refreshField).controller!.text, isEmpty);
+    expect(find.text('令牌已保存到本机，刷新接口尚未验证'), findsOneWidget);
+    expect(
+      tester.widget<TextField>(accessField).decoration!.hintText,
+      '已保存；两个输入框同时留空可保留原值',
+    );
+    expect(
+      tester.widget<TextField>(refreshField).decoration!.hintText,
+      '已保存；更新时请同时填写两个令牌',
+    );
+    await _type(tester, '刷新请求头（JSON）', '{}');
+    await tester.runAsync(() async {
+      await tester.tap(find.text('保存').last);
+      await tester.pump();
+    });
+    await tester.pumpAndSettle();
+    expect(find.textContaining('手动填写令牌需要配置刷新接口'), findsOneWidget);
+    await _type(tester, '刷新接口地址（URL，必填）', 'https://example.org/refresh');
+    await tester.runAsync(() async {
+      await tester.tap(find.text('保存').last);
+      await tester.pump();
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+    });
+    await tester.pump();
+    expect(controller.pluginList.single.auth!.login.url, isEmpty);
+    expect(
+      jsonEncode(controller.pluginList.single.auth!.toJson()),
+      isNot(contains('access-fixture')),
+    );
+    expect(
+      jsonEncode(controller.pluginList.single.auth!.toJson()),
+      isNot(contains('refresh-fixture')),
+    );
+  });
+
+  for (final paths in [
+    (name: 'legacy fallback', initial: '', expected: r'$.session.access'),
+    (
+      name: 'explicit refresh path',
+      initial: r'$.renew.access',
+      expected: r'$.renew.access',
+    ),
+    (name: 'edited refresh path', initial: '', expected: r'$.updated.access'),
+  ]) {
+    testWidgets('manual auth preserves ${paths.name}', (tester) async {
+      final controller = PluginsController();
+      await tester.runAsync(() async {
+        await controller.init();
+        await PluginCredentialsStore.instance.saveTokens(
+          'huazidm',
+          token: 'path-access-fixture',
+          refreshToken: 'path-refresh-fixture',
+        );
+      });
+      await _pump(
+        tester,
+        section: '登录',
+        controller: controller,
+        auth: ApiAuthConfig(
+          refresh: ApiRequestConfig(
+            method: 'POST',
+            url: 'https://example.org/refresh',
+          ),
+          tokenPath: r'$.session.access',
+          refreshAccessTokenPath: paths.initial,
+          tokenPrefix: 'Bearer ',
+        ),
+      );
+      expect(_field('令牌路径（JSONPath）'), findsNothing);
+      expect(
+        _textOf(tester, '新访问令牌路径（JSONPath）'),
+        paths.initial.isEmpty ? r'$.session.access' : paths.initial,
+      );
+      expect(
+        find.text('本机已保存两个令牌；同时留空保留原值，更新时需成对填写。'),
+        findsOneWidget,
+      );
+      if (paths.name == 'edited refresh path') {
+        await _type(tester, '新访问令牌路径（JSONPath）', '');
+        await tester.tap(find.text('保存').last);
+        await tester.pumpAndSettle();
+        expect(find.textContaining('请填写新访问令牌路径'), findsOneWidget);
+      }
+      await _type(tester, '新访问令牌路径（JSONPath）', paths.expected);
+      await _type(tester, '新刷新令牌路径（JSONPath，可选）', '');
+      await tester.runAsync(() async {
+        await tester.tap(find.text('保存').last);
+        await tester.pump();
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+      });
+      await tester.pump();
+      final saved = controller.pluginList.single.auth!;
+      expect(saved.tokenPath, r'$.session.access');
+      expect(saved.refreshAccessTokenPath, paths.expected);
+      expect(saved.refreshTokenPath, '');
+      expect(saved.tokenPrefix, 'Bearer ');
+      expect(saved.login.url, isEmpty);
+    });
+  }
+
+  testWidgets('account auth retains login paths and optional refresh labels', (
+    tester,
+  ) async {
+    await _pump(
+      tester,
+      section: '登录',
+      auth: ApiAuthConfig(
+        login: ApiRequestConfig(url: 'https://example.org/login'),
+      ),
+    );
+    expect(_field('令牌路径（JSONPath）'), findsOneWidget);
+    expect(_field('刷新接口地址（可选）'), findsOneWidget);
+    expect(find.text('令牌刷新（可选）'), findsOneWidget);
+    expect(_field('刷新访问令牌路径（JSONPath）'), findsOneWidget);
+    expect(_field('刷新令牌路径（JSONPath）'), findsOneWidget);
+    expect(_field('新访问令牌路径（JSONPath）'), findsNothing);
   });
 
   testWidgets('saving preserves the separator after Bearer', (tester) async {

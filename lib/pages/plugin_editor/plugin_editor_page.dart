@@ -76,7 +76,16 @@ abstract final class _RuleEditorText {
   static const authLoginBody = '登录请求体（JSON）';
   static const authLoginBodyHelper = '可用变量：@username、@password。';
   static const authRefreshUrl = '刷新接口地址（可选）';
+  static const authManualRefreshUrl = '刷新接口地址（URL，必填）';
   static const authRefreshUrlHelper = '访问令牌到期或被拒绝时调用，留空则不自动刷新。';
+  static const authManualRefreshUrlHelper =
+      '使用本机保存的刷新令牌换取新令牌；保存规则前需完成此配置，保存令牌不代表接口已验证。';
+  static const authRefreshQueryHelper =
+      '@refreshToken 只能放在刷新请求头或请求体中，不能放在接口地址或查询参数中。';
+  static const authManualAccessPath = '新访问令牌路径（JSONPath）';
+  static const authManualRefreshPath = '新刷新令牌路径（JSONPath，可选）';
+  static const authManualRefreshPathHelper =
+      r'从刷新响应提取新的刷新令牌，如 $.refresh_token；留空或响应未返回时保留本机原值。';
   static const authRefreshHeaders = '刷新请求头（JSON）';
   static const authRefreshQuery = '刷新查询参数（JSON）';
   static const authRefreshBodyType = '刷新请求体类型';
@@ -85,6 +94,11 @@ abstract final class _RuleEditorText {
   static const authRefreshTokenPath = '刷新令牌路径（JSONPath）';
   static const authRefreshTokenPathHelper =
       r'从登录及刷新响应中读取新的刷新令牌，如 $.refresh_token；留空或响应未返回时保留现有令牌。';
+  static const authModeAccount = '账号密码';
+  static const authModeManual = '手动填写';
+  static const authAccessToken = '访问令牌（accessToken）';
+  static const authRefreshToken = '刷新令牌（refreshToken）';
+  static const authRefreshAccessTokenPath = '刷新访问令牌路径（JSONPath）';
   static const authTokenPath = '令牌路径（JSONPath）';
   static const authTokenPathHelper = '从登录响应中读取令牌的位置，如 \$.data.token。';
   static const authTokenHeader = '令牌请求头名称';
@@ -298,6 +312,13 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
       TextEditingController();
   final TextEditingController authRefreshTokenPathController =
       TextEditingController(text: ApiAuthConfig.defaultRefreshTokenPath);
+  final TextEditingController authRefreshAccessTokenPathController =
+      TextEditingController();
+  final TextEditingController accessTokenController = TextEditingController();
+  final TextEditingController refreshTokenController = TextEditingController();
+  bool manualAuth = false;
+  bool _accessTokenObscured = true;
+  bool _refreshTokenObscured = true;
   final TextEditingController authTokenPathController = TextEditingController(
     text: ApiAuthConfig.defaultTokenPath,
   );
@@ -505,6 +526,8 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
     directConnection = plugin.directConnection;
     final auth = plugin.auth;
     authEnabled = auth?.enabled ?? false;
+    manualAuth = auth != null && auth.login.url.trim().isEmpty &&
+        auth.refresh != null && auth.refresh!.url.trim().isNotEmpty;
     authLoginMethod = auth?.login.method ?? 'POST';
     authLoginBodyType = auth?.login.bodyType ?? ApiBodyType.json;
     authLoginURLController.text = auth?.login.url ?? '';
@@ -528,6 +551,11 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
     authRefreshBodyController.text = _prettyJson(refresh?.body);
     authRefreshTokenPathController.text =
         auth?.refreshTokenPath ?? ApiAuthConfig.defaultRefreshTokenPath;
+    final refreshAccessPath = auth?.refreshAccessTokenPath ?? '';
+    authRefreshAccessTokenPathController.text =
+        manualAuth && refreshAccessPath.trim().isEmpty
+        ? (auth?.tokenPath ?? ApiAuthConfig.defaultTokenPath)
+        : refreshAccessPath;
     authTokenPathController.text =
         auth?.tokenPath ?? ApiAuthConfig.defaultTokenPath;
     authTokenHeaderController.text =
@@ -601,6 +629,9 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
     authRefreshQueryController.dispose();
     authRefreshBodyController.dispose();
     authRefreshTokenPathController.dispose();
+    authRefreshAccessTokenPathController.dispose();
+    accessTokenController.dispose();
+    refreshTokenController.dispose();
     authTokenPathController.dispose();
     authTokenHeaderController.dispose();
     authTokenPrefixController.dispose();
@@ -637,20 +668,22 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
     }
     final username = accountController.text.trim();
     final password = passwordController.text;
-    if (username.isEmpty || password.isEmpty) {
+    if (!manualAuth && (username.isEmpty || password.isEmpty)) {
       setState(() => _loginResult = '请先填写账号与密码');
       return;
     }
-    Plugin? editedPlugin;
-    try {
-      editedPlugin = _buildEditedPlugin();
-    } catch (error) {
-      _showEditorError(error);
-      return;
-    }
-    if (editedPlugin.auth == null || !editedPlugin.authEnabled) {
-      setState(() => _loginResult = '还没有登录流程，先把上面的「启用登录」打开');
-      return;
+    late final Plugin editedPlugin;
+    if (!manualAuth) {
+      try {
+        editedPlugin = _buildEditedPlugin();
+      } catch (error) {
+        _showEditorError(error);
+        return;
+      }
+      if (editedPlugin.auth == null || !editedPlugin.authEnabled) {
+        setState(() => _loginResult = '还没有登录流程，先把上面的「启用登录」打开');
+        return;
+      }
     }
     setState(() {
       _loginChecking = true;
@@ -659,6 +692,31 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
     try {
       // The login endpoint reads the account from the store by rule name, so
       // persist first and log in afterwards.
+      if (manualAuth) {
+        final accessToken = accessTokenController.text.trim();
+        final refreshToken = refreshTokenController.text.trim();
+        if (accessToken.isEmpty && refreshToken.isEmpty &&
+            _accountStore.hasToken(ruleName) &&
+            (_accountStore.refreshTokenFor(ruleName)?.trim().isNotEmpty ?? false)) {
+          setState(() => _loginResult = '已保存令牌，留空不会覆盖');
+          return;
+        }
+        if (accessToken.isEmpty || refreshToken.isEmpty) {
+          setState(() => _loginResult = '请同时填写访问令牌与刷新令牌');
+          return;
+        }
+        await _accountStore.saveTokens(
+          ruleName,
+          token: accessToken,
+          refreshToken: refreshToken,
+        );
+        accessTokenController.clear();
+        refreshTokenController.clear();
+        if (mounted) {
+          setState(() => _loginResult = '令牌已保存到本机，刷新接口尚未验证');
+        }
+        return;
+      }
       await _accountStore.saveCredentials(
         ruleName,
         username: username,
@@ -682,7 +740,9 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
         );
       }
     } catch (error) {
-      if (mounted) setState(() => _loginResult = '登录失败：$error');
+      if (mounted) {
+        setState(() => _loginResult = '${manualAuth ? '保存失败' : '登录失败'}：$error');
+      }
     } finally {
       if (mounted) setState(() => _loginChecking = false);
     }
@@ -701,8 +761,29 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
       // login disabled, the filled-in account must survive rather than be lost
       // because "Click to log in" was never pressed.
       final accountName = nameController.text.trim();
+      if (manualAuth && authEnabled) {
+        final accessToken = accessTokenController.text.trim();
+        final refreshToken = refreshTokenController.text.trim();
+        final hasExistingPair = _accountStore.hasToken(accountName) &&
+            (_accountStore.refreshTokenFor(accountName)?.trim().isNotEmpty ??
+                false);
+        if (accessToken.isEmpty != refreshToken.isEmpty) {
+          throw const FormatException('请同时填写访问令牌与刷新令牌');
+        }
+        if (accessToken.isNotEmpty && refreshToken.isNotEmpty) {
+          await _accountStore.saveTokens(
+            accountName,
+            token: accessToken,
+            refreshToken: refreshToken,
+          );
+          accessTokenController.clear();
+          refreshTokenController.clear();
+        } else if (!hasExistingPair) {
+          throw const FormatException('请填写访问令牌与刷新令牌');
+        }
+      }
       final accountUser = accountController.text.trim();
-      if (accountName.isNotEmpty &&
+      if (!manualAuth && accountName.isNotEmpty &&
           accountUser.isNotEmpty &&
           passwordController.text.isNotEmpty) {
         await _accountStore.saveCredentials(
@@ -912,9 +993,61 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
   Widget _buildAccountFields() {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
+    final ruleName = nameController.text.trim();
+    final hasSavedPair =
+        _accountStore.hasToken(ruleName) &&
+        (_accountStore.refreshTokenFor(ruleName)?.trim().isNotEmpty ?? false);
     return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (manualAuth) ...[
+          TextField(
+            controller: accessTokenController,
+            autocorrect: false,
+            enableSuggestions: false,
+            obscureText: _accessTokenObscured,
+            decoration: ruleInputDecoration(
+              context,
+              label: _RuleEditorText.authAccessToken,
+              hint: hasSavedPair ? '已保存；两个输入框同时留空可保留原值' : null,
+              suffix: IconButton(
+                tooltip: _accessTokenObscured ? '显示令牌' : '隐藏令牌',
+                icon: Icon(
+                  _accessTokenObscured
+                      ? Icons.visibility_off_outlined
+                      : Icons.visibility_outlined,
+                ),
+                onPressed: () => setState(
+                  () => _accessTokenObscured = !_accessTokenObscured,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: refreshTokenController,
+            autocorrect: false,
+            enableSuggestions: false,
+            obscureText: _refreshTokenObscured,
+            decoration: ruleInputDecoration(
+              context,
+              label: _RuleEditorText.authRefreshToken,
+              hint: hasSavedPair ? '已保存；更新时请同时填写两个令牌' : null,
+              suffix: IconButton(
+                tooltip: _refreshTokenObscured ? '显示令牌' : '隐藏令牌',
+                icon: Icon(
+                  _refreshTokenObscured
+                      ? Icons.visibility_off_outlined
+                      : Icons.visibility_outlined,
+                ),
+                onPressed: () => setState(
+                  () => _refreshTokenObscured = !_refreshTokenObscured,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+        ] else ...[
           TextField(
             controller: accountController,
             autocorrect: false,
@@ -950,8 +1083,28 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
             ),
           ),
           const SizedBox(height: 16),
+        ],
         Row(
           children: [
+            Expanded(
+              child: Text(
+                _loginResult ??
+                    (manualAuth
+                        ? (hasSavedPair
+                              ? '本机已保存两个令牌；同时留空保留原值，更新时需成对填写。'
+                              : '令牌仅保存在本机，不写入规则；保存令牌不会测试刷新接口。')
+                        : '保存账号后点这里，用该规则自己的登录接口实际试一次。'),
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: _loginResult == null
+                      ? colors.onSurfaceVariant
+                      : (_loginResult!.contains('已保存') ||
+                                _loginResult!.startsWith('登录成功')
+                            ? colors.primary
+                            : colors.error),
+                ),
+              ),
+            ),
+            const SizedBox(width: 12),
             FilledButton.tonalIcon(
               style: FilledButton.styleFrom(minimumSize: const Size(132, 48)),
               onPressed: _loginChecking ? null : _checkLogin,
@@ -961,20 +1114,11 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
                       height: 20,
                       child: CircularProgressIndicator(strokeWidth: 2),
                     )
-                  : const Icon(Icons.login_rounded),
-              label: Text(_loginChecking ? '登录中' : '点击登录'),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Text(
-                _loginResult ?? '保存账号后点这里，用该规则自己的登录接口实际试一次。',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: _loginResult == null
-                      ? colors.onSurfaceVariant
-                      : (_loginResult!.startsWith('登录成功')
-                          ? colors.primary
-                          : colors.error),
-                ),
+                  : Icon(manualAuth ? Icons.save_rounded : Icons.login_rounded),
+              label: Text(
+                _loginChecking
+                    ? (manualAuth ? '保存中' : '登录中')
+                    : (manualAuth ? '保存令牌' : '点击登录'),
               ),
             ),
           ],
@@ -986,7 +1130,9 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
   Widget _buildAuthSectionCard() {
     return RuleSection(
       title: _RuleEditorText.sectionAuth,
-      description: _RuleEditorText.sectionAuthDesc,
+      description: manualAuth
+          ? '手动保存两个令牌，并配置刷新请求及响应读取位置'
+          : _RuleEditorText.sectionAuthDesc,
       icon: Icons.key_rounded,
       child: Column(
         spacing: 20,
@@ -1002,6 +1148,31 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
               _loginResult = null;
             }),
           ),
+          if (authEnabled)
+            SegmentedButton<bool>(
+              segments: const [
+                ButtonSegment<bool>(
+                  value: false,
+                  label: Text(_RuleEditorText.authModeAccount),
+                ),
+                ButtonSegment<bool>(
+                  value: true,
+                  label: Text(_RuleEditorText.authModeManual),
+                ),
+              ],
+              selected: {manualAuth},
+              onSelectionChanged: (selection) => setState(() {
+                manualAuth = selection.first;
+                if (manualAuth &&
+                    authRefreshAccessTokenPathController.text.trim().isEmpty) {
+                  final tokenPath = authTokenPathController.text.trim();
+                  authRefreshAccessTokenPathController.text = tokenPath.isEmpty
+                      ? ApiAuthConfig.defaultTokenPath
+                      : tokenPath;
+                }
+                _loginResult = null;
+              }),
+            ),
           // Accounts collapse together with the login switch: the section folds
           // away when disabled, but the data stays locally.
           EditorAnimatedSection(
@@ -1012,7 +1183,10 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
                     child: Column(
                       spacing: 20,
                       crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [_buildAccountFields(), ..._buildAuthFields()],
+                      children: [
+                        _buildAccountFields(),
+                        ..._buildAuthFields(),
+                      ],
                     ),
                   )
                 : Padding(
@@ -1029,6 +1203,7 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
   }
 
   List<Widget> _buildAuthFields() => [
+        if (!manualAuth) ...[
         const EditorSubheader(label: _RuleEditorText.groupLoginRequest),
         EditorSegmentedField<String>(
           label: _RuleEditorText.authLoginMethod,
@@ -1066,12 +1241,16 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
             minLines: 1,
             maxLines: 10,
           ),
-        const EditorSubheader(label: _RuleEditorText.groupToken),
-        EditorTextField(
-          controller: authTokenPathController,
-          label: _RuleEditorText.authTokenPath,
-          helper: _RuleEditorText.authTokenPathHelper,
+        ],
+        EditorSubheader(
+          label: manualAuth ? '请求头设置' : _RuleEditorText.groupToken,
         ),
+        if (!manualAuth)
+          EditorTextField(
+            controller: authTokenPathController,
+            label: _RuleEditorText.authTokenPath,
+            helper: _RuleEditorText.authTokenPathHelper,
+          ),
         EditorTextField(
           controller: authTokenHeaderController,
           label: _RuleEditorText.authTokenHeader,
@@ -1081,7 +1260,9 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
           label: _RuleEditorText.authTokenPrefix,
           helper: _RuleEditorText.authTokenPrefixHelper,
         ),
-        const EditorSubheader(label: '令牌刷新（可选）'),
+        EditorSubheader(
+          label: manualAuth ? '令牌刷新（必填）' : '令牌刷新（可选）',
+        ),
         EditorSegmentedField<String>(
           label: '刷新请求方法',
           value: authRefreshMethod,
@@ -1090,8 +1271,12 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
         ),
         EditorTextField(
           controller: authRefreshURLController,
-          label: _RuleEditorText.authRefreshUrl,
-          helper: _RuleEditorText.authRefreshUrlHelper,
+          label: manualAuth
+              ? _RuleEditorText.authManualRefreshUrl
+              : _RuleEditorText.authRefreshUrl,
+          helper: manualAuth
+              ? _RuleEditorText.authManualRefreshUrlHelper
+              : _RuleEditorText.authRefreshUrlHelper,
         ),
         EditorTextField(
           controller: authRefreshHeadersController,
@@ -1102,6 +1287,7 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
         EditorTextField(
           controller: authRefreshQueryController,
           label: _RuleEditorText.authRefreshQuery,
+          helper: _RuleEditorText.authRefreshQueryHelper,
           minLines: 1,
           maxLines: 10,
         ),
@@ -1119,10 +1305,24 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
             minLines: 1,
             maxLines: 10,
           ),
+        if (manualAuth) const EditorSubheader(label: '刷新响应读取位置'),
+        EditorTextField(
+          controller: authRefreshAccessTokenPathController,
+          label: manualAuth
+              ? _RuleEditorText.authManualAccessPath
+              : _RuleEditorText.authRefreshAccessTokenPath,
+          helper: manualAuth
+              ? r'从刷新响应提取新的访问令牌，如 $.data.token；这是 JSONPath，不是令牌值。'
+              : r'留空时沿用令牌路径；刷新响应可填写 $.data.token。',
+        ),
         EditorTextField(
           controller: authRefreshTokenPathController,
-          label: _RuleEditorText.authRefreshTokenPath,
-          helper: _RuleEditorText.authRefreshTokenPathHelper,
+          label: manualAuth
+              ? _RuleEditorText.authManualRefreshPath
+              : _RuleEditorText.authRefreshTokenPath,
+          helper: manualAuth
+              ? _RuleEditorText.authManualRefreshPathHelper
+              : _RuleEditorText.authRefreshTokenPathHelper,
         ),
       ];
 
@@ -1132,14 +1332,21 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
       // it can be reused when re-enabled.
       return widget.plugin.auth?.copyWith(enabled: false);
     }
-    final url = authLoginURLController.text.trim();
-    if (widget.plugin.auth?.usesSavedToken == true && url.isEmpty) {
+    final url = manualAuth ? '' : authLoginURLController.text.trim();
+    if (!manualAuth && widget.plugin.auth?.usesSavedToken == true && url.isEmpty) {
       return widget.plugin.auth!.copyWith(enabled: true);
     }
-    if (url.isEmpty) {
+    if (!manualAuth && url.isEmpty) {
       throw const FormatException('登录接口地址不能为空');
     }
     final refreshUrl = authRefreshURLController.text.trim();
+    if (manualAuth && refreshUrl.isEmpty) {
+      throw const FormatException('手动填写令牌需要配置刷新接口');
+    }
+    if (manualAuth &&
+        authRefreshAccessTokenPathController.text.trim().isEmpty) {
+      throw const FormatException('请填写新访问令牌路径');
+    }
     final refresh = refreshUrl.isEmpty
         ? null
         : ApiRequestConfig(
@@ -1156,18 +1363,26 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
           );
     return ApiAuthConfig(
       enabled: true,
-      login: ApiRequestConfig(
-        method: authLoginMethod,
-        url: url,
-        headers: _parseJsonMap(authLoginHeadersController, '登录请求头'),
-        query: _parseJsonMap(authLoginQueryController, '登录查询参数'),
-        bodyType: authLoginBodyType,
-        body: _parseBody(authLoginBodyController, authLoginBodyType, '登录请求体'),
-      ),
+      login: manualAuth
+          ? ApiRequestConfig()
+          : ApiRequestConfig(
+              method: authLoginMethod,
+              url: url,
+              headers: _parseJsonMap(authLoginHeadersController, '登录请求头'),
+              query: _parseJsonMap(authLoginQueryController, '登录查询参数'),
+              bodyType: authLoginBodyType,
+              body: _parseBody(
+                authLoginBodyController,
+                authLoginBodyType,
+                '登录请求体',
+              ),
+            ),
       refresh: refresh,
       tokenPath: authTokenPathController.text.trim().isEmpty
           ? ApiAuthConfig.defaultTokenPath
           : authTokenPathController.text.trim(),
+      refreshAccessTokenPath:
+          authRefreshAccessTokenPathController.text.trim(),
       refreshTokenPath: authRefreshTokenPathController.text.trim(),
       headerName: authTokenHeaderController.text.trim().isEmpty
           ? ApiAuthConfig.defaultHeaderName
