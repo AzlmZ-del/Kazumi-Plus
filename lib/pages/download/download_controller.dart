@@ -586,6 +586,14 @@ abstract class _DownloadController with Store {
         final urlKey = episodeUrlKey(episodePageUrl);
         for (final entry in record.episodes.entries) {
           if (episodeUrlKey(entry.value.episodePageUrl) == urlKey) {
+            final status = entry.value.status;
+            if (status == DownloadStatus.paused || status == DownloadStatus.failed) {
+              return retryDownload(
+                bangumiId: bangumiId,
+                pluginName: pluginName,
+                episodeNumber: entry.key,
+              );
+            }
             KazumiLogger().i(
               'DownloadController: episode URL already exists at position ${entry.key}, skipping',
             );
@@ -811,7 +819,7 @@ abstract class _DownloadController with Store {
       bool adBlockerEnabled =
           _repository.getForceAdBlocker() || plugin.adBlocker;
 
-      await _downloadManager.enqueue(
+      await _enqueue(
         DownloadRequest(
           recordKey: request.recordKey,
           bangumiId: request.bangumiId,
@@ -827,6 +835,12 @@ abstract class _DownloadController with Store {
     } finally {
       _releaseResolveLease(key, lease);
     }
+  }
+
+  /// Also publishes the pending status set while every slot is taken.
+  Future<void> _enqueue(DownloadRequest request) async {
+    await _downloadManager.enqueue(request);
+    _refreshRecord(request.recordKey);
   }
 
   void _releaseResolveLease(String key, VideoSourceResolverLease lease) {
@@ -1193,17 +1207,7 @@ abstract class _DownloadController with Store {
       return resumeAllDownloads(record.bangumiId, record.pluginName);
     }
     _cancelResolveRecord(record.key);
-    final current = _repository.getRecord(record.key);
-    if (current != null) {
-      for (final entry in current.episodes.entries) {
-        final episode = entry.value;
-        if (!DownloadStatus.isActive(episode.status)) continue;
-        _downloadManager.pause(current.key, entry.key);
-        episode.status = DownloadStatus.paused;
-        await _repository.updateEpisode(current.key, entry.key, episode);
-      }
-      _refreshRecord(current.key);
-    }
+    await _pauseRecords([?_repository.getRecord(record.key)]);
     _queueBackgroundNotificationUpdate();
   }
 
@@ -1211,6 +1215,7 @@ abstract class _DownloadController with Store {
     KazumiLogger().i('DownloadController: pausing all downloads');
 
     _cancelAllResolves();
+    await _pauseRecords(_repository.getAllRecords());
     for (final running in _remuxJobs.values.toList()) {
       try {
         await _remuxService.cancel(running.job);
@@ -1218,23 +1223,26 @@ abstract class _DownloadController with Store {
       await running.future;
     }
 
-    for (final record in records) {
-      for (final entry in record.episodes.entries) {
-        final episode = entry.value;
-        if (episode.status == DownloadStatus.downloading ||
-            episode.status == DownloadStatus.resolving ||
-            episode.status == DownloadStatus.pending) {
-          final recordKey = '${record.pluginName}_${record.bangumiId}';
-          _downloadManager.pause(recordKey, entry.key);
-          episode.status = DownloadStatus.paused;
-          await _repository.updateEpisode(recordKey, entry.key, episode);
-        }
-      }
-    }
-
-    refreshRecords();
-
     await _backgroundService.stopService();
+  }
+
+  Future<void> _pauseRecords(List<DownloadRecord> records) async {
+    final active = [
+      for (final record in records)
+        for (final MapEntry(key: number, value: episode)
+            in record.episodes.entries)
+          if (DownloadStatus.isActive(episode.status))
+            (record.key, number, episode),
+    ];
+    // Stop every task first, so that none starts in a slot another one frees.
+    for (final (recordKey, number, _) in active) {
+      _downloadManager.pause(recordKey, number);
+    }
+    for (final (recordKey, number, episode) in active) {
+      episode.status = DownloadStatus.paused;
+      await _repository.updateEpisode(recordKey, number, episode);
+    }
+    refreshRecords();
   }
 
   Future<void> retryDownload({
@@ -1268,7 +1276,7 @@ abstract class _DownloadController with Store {
       bool adBlockerEnabled =
           _repository.getForceAdBlocker() || plugin.adBlocker;
 
-      await _downloadManager.enqueue(
+      await _enqueue(
         DownloadRequest(
           recordKey: recordKey,
           bangumiId: bangumiId,
