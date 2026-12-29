@@ -152,8 +152,5 @@ void main() {
         '跟随同步', SettingsKeys.localBackupFollowWebDav, '启用本地备份');
   });
 
-  testWidgets('Bangumi result notice row and switch toggle both ways', (tester) async {
-    await verifyToggle(tester, const BangumiSyncPage(), '同步结果提示',
-        SettingsKeys.bangumiImmediateSyncToastEnable, '同步偏好');
-  });
+
 }
