@@ -77,10 +77,9 @@ void main() {
     await dir.delete(recursive: true);
   });
 
-  for (final (page, heading, cases) in [
+  for (final (page, cases) in [
     (
       const PlayerSettingsPage(),
-      '播放参数',
       [
         ('默认倍速', SettingsKeys.defaultPlaySpeed, 1.0, 2.34, 2.25, 2.25, 11),
         (
@@ -94,7 +93,7 @@ void main() {
         ),
         ('方向键跳转', SettingsKeys.arrowKeySkipTime, 5, 12.09, 12.0, 12, 15),
         (
-          '控制栏消失时间',
+          '控制栏停留时间',
           SettingsKeys.playerControllerLayerDisappearTime,
           3000,
           4.59,
@@ -106,7 +105,6 @@ void main() {
     ),
     (
       const DownloadSettingsPage(),
-      '并发设置',
       [
         ('同时下载集数', SettingsKeys.downloadParallelEpisodes, 1, 9.8, 10.0, 10, 9),
         ('分片并发数', SettingsKeys.downloadParallelSegments, 1, 15.8, 16.0, 16, 15),
@@ -185,7 +183,11 @@ void main() {
           find.descendant(of: tile, matching: find.byType(SmoothSteppedSlider)),
           findsOneWidget,
         );
-        final headingWidget = tester.widget(find.text(heading));
+        final section = find.ancestor(
+          of: tile,
+          matching: find.byType(SettingsSection),
+        );
+        final originalSection = tester.widget(section);
         final writes = <void>[];
         final subscription = GStorage.watchSettings([key]).listen(writes.add);
         addTearDown(subscription.cancel);
@@ -200,7 +202,7 @@ void main() {
         await tester.pump();
         expect(tester.widget<Slider>(slider).divisions, isNull);
         expect(tester.widget<Slider>(slider).value, drag);
-        expect(tester.widget(find.text(heading)), same(headingWidget));
+        expect(tester.widget(section), same(originalSection));
         expect(writes, isEmpty);
         expect(GStorage.getSetting(key), initial);
         await _release(tester, slider, drag);

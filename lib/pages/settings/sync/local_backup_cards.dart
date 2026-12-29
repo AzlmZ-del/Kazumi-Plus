@@ -458,7 +458,6 @@ class _LocalBackupSettingsCardState extends State<LocalBackupSettingsCard> {
 
   /// Builds one content toggle from the declaration table, shared by UI and service.
   Widget _buildItemTile(LocalBackupItem item) => SettingsTile.switchTile(
-    leading: item.icon,
     title: Text(item.title),
     description: Text(item.description),
     initialValue: _service.isSelected(item),
@@ -524,7 +523,6 @@ class _LocalBackupSettingsCardState extends State<LocalBackupSettingsCard> {
           if (enabled) ...[
             // Sits above the divider: it is a selector, not a content item.
             SettingsTile.switchTile(
-              leading: Icons.cloud_sync_rounded,
               title: const Text('跟随同步'),
               description: const Text('让备份选项跟随 WebDAV'),
               initialValue: followWebDav,

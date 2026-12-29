@@ -3,7 +3,6 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 
 import 'package:kazumi/bean/dialog/dialog_helper.dart';
-import 'package:kazumi/bean/settings/settings_detail_scaffold.dart';
 import 'package:kazumi/bean/settings/settings_list.dart';
 import 'package:kazumi/bean/widget/loading_indicator.dart';
 import 'package:kazumi/services/download/download_directory_service.dart';
@@ -139,128 +138,83 @@ class _DownloadSettingsPageState extends State<DownloadSettingsPage> {
 
   @override
   Widget build(BuildContext context) {
-    return SettingsDetailScaffold(
-      title: const Text('下载设置'),
-      body: SettingsList(
-        sections: [
-          SettingsSection(
-            title: Text('并发设置'),
-            tiles: [
-              ValueListenableBuilder<double>(
-                valueListenable: _parallelEpisodes,
-                builder: (context, value, _) => SettingsSliderTile(
-                  leading: Icons.video_library_rounded,
-                  title: const Text('同时下载集数'),
-                  description: const Text('并行下载的剧集数量'),
-                  value: value,
-                  min: 1,
-                  max: 10,
-                  divisions: 9,
-                  smoothSteps: true,
-                  valueLabel: '${value.round()} 集',
-                  valueLabelWidthReference: '10 集',
-                  onChanged: (value) => _parallelEpisodes.value = value,
-                  onChangeEnd: (value) => GStorage.putSetting(
-                    SettingsKeys.downloadParallelEpisodes,
-                    value.round(),
-                  ),
-                ),
+    return SettingsListPage(title: '下载', sections: [
+      SettingsSection(
+        tiles: [
+          ValueListenableBuilder<double>(
+            valueListenable: _parallelEpisodes,
+            builder: (context, value, _) => SettingsSliderTile(
+              title: const Text('同时下载集数'),
+              description: const Text('并行下载的剧集数量'),
+              value: value,
+              min: 1,
+              max: 10,
+              divisions: 9,
+              smoothSteps: true,
+              valueLabel: '${value.round()} 集',
+              valueLabelWidthReference: '10 集',
+              onChanged: (value) => _parallelEpisodes.value = value,
+              onChangeEnd: (value) => GStorage.putSetting(
+                SettingsKeys.downloadParallelEpisodes,
+                value.round(),
               ),
-              ValueListenableBuilder<double>(
-                valueListenable: _parallelSegments,
-                builder: (context, value, _) => SettingsSliderTile(
-                  leading: Icons.call_split_rounded,
-                  title: const Text('分片并发数'),
-                  description: const Text('每集同时下载的分片数量，点击数值可输入至 128'),
-                  value: value.clamp(1, 16).toDouble(),
-                  min: 1,
-                  max: 16,
-                  divisions: 15,
-                  smoothSteps: true,
-                  valueLabel: '${value.round()} 个',
-                  valueLabelWidthReference: '128 个',
-                  onValueLabelTap: _editParallelSegments,
-                  onChanged: (value) => _parallelSegments.value = value,
-                  onChangeEnd: (value) => GStorage.putSetting(
-                    SettingsKeys.downloadParallelSegments,
-                    value.round(),
-                  ),
-                ),
-              ),
-            ],
+            ),
           ),
-          SettingsSection(
-            title: Text('缓存设置'),
-            tiles: [
-              SettingsTile(
-                leading: Icons.folder_rounded,
-                title: Text('下载位置'),
-                description: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      _effectiveDownloadDirectory.isEmpty
-                          ? '正在读取默认位置...'
-                          : _effectiveDownloadDirectory,
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      _hasCustomDirectory
-                          ? '当前使用自定义下载位置，修改后仅对新下载生效'
-                          : '当前使用默认下载位置，修改后仅对新下载生效',
-                      style: TextStyle(
-                        color: Theme.of(context).textTheme.bodySmall?.color,
-                      ),
-                    ),
-                  ],
-                ),
-                trailing: isSelectingDirectory
-                    ? const SizedBox(
-                        width: 20,
-                        height: 20,
-                        child: LoadingIndicator(),
+          ValueListenableBuilder<double>(
+            valueListenable: _parallelSegments,
+            builder: (context, value, _) => SettingsSliderTile(
+              title: const Text('分片并发数'),
+              description: const Text('每集同时下载的分片数量，点击数值可输入至 128'),
+              value: value.clamp(1, 16).toDouble(),
+              min: 1,
+              max: 16,
+              divisions: 15,
+              smoothSteps: true,
+              valueLabel: '${value.round()} 个',
+              valueLabelWidthReference: '128 个',
+              onValueLabelTap: _editParallelSegments,
+              onChanged: (value) => _parallelSegments.value = value,
+              onChangeEnd: (value) => GStorage.putSetting(
+                SettingsKeys.downloadParallelSegments,
+                value.round(),
+              ),
+            ),
+          ),
+        ],
+        bottomInfo: const Text('并发过高可能被服务器限制，修改后对新下载生效'),
+      ),
+      SettingsSection(
+        title: const Text('保存'),
+        tiles: [
+          SettingsTile(
+            title: const Text('下载位置'),
+            description: Text(
+              _effectiveDownloadDirectory.isEmpty
+                  ? '正在读取默认位置…'
+                  : _effectiveDownloadDirectory,
+            ),
+            trailing: isSelectingDirectory
+                ? const LoadingIndicator(size: 24)
+                : _hasCustomDirectory
+                    ? IconButton(
+                        tooltip: '恢复默认',
+                        icon: const Icon(Icons.restore_rounded),
+                        onPressed: _resetDownloadDirectory,
                       )
-                    : _hasCustomDirectory
-                        ? IconButton(
-                            tooltip: '恢复默认',
-                            icon: const Icon(Icons.restore_rounded),
-                            onPressed: _resetDownloadDirectory,
-                          )
-                        : null,
-                onPressed: (_) => _selectDownloadDirectory(),
-              ),
-              SettingsTile.switchTile(
-                leading: Icons.subtitles_rounded,
-                onToggle: (value) {
-                  setState(() => downloadDanmaku = value ?? !downloadDanmaku);
-                  GStorage.putSetting(
-                      SettingsKeys.downloadDanmaku, downloadDanmaku);
-                },
-                title: Text('缓存弹幕'),
-                description: Text(
-                  '下载视频时同时缓存弹幕数据',
-                ),
-                initialValue: downloadDanmaku,
-              ),
-            ],
+                    : const Icon(Icons.chevron_right_rounded),
+            onPressed: (_) => _selectDownloadDirectory(),
           ),
-          SettingsSection(
-            title: Text('说明'),
-            tiles: [
-              SettingsTile(
-                leading: Icons.info_outline_rounded,
-                title: Text('关于并发设置'),
-                description: Text(
-                  '• 集数并发：同时下载多少集视频\n'
-                  '• 分片并发：每集内同时下载多少个视频片段\n'
-                  '• 较高的并发可提升速度，但可能被服务器限制\n'
-                  '• 修改后对新开始的下载生效',
-                ),
-              ),
-            ],
+          SettingsTile.switchTile(
+            onToggle: (value) {
+              setState(() => downloadDanmaku = value ?? !downloadDanmaku);
+              GStorage.putSetting(
+                  SettingsKeys.downloadDanmaku, downloadDanmaku);
+            },
+            title: const Text('同时缓存弹幕'),
+            initialValue: downloadDanmaku,
           ),
         ],
       ),
-    );
+    ]);
   }
 }

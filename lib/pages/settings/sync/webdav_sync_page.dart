@@ -311,7 +311,6 @@ class _WebDavSyncPageState extends State<WebDavSyncPage> {
         children: [
           const Divider(height: 1, indent: 16, endIndent: 16),
           SettingsTile.switchTile(
-            leading: Icons.history_rounded,
             title: const Text('观看记录'),
             description: const Text('自动同步播放进度与历史记录'),
             initialValue: history,
@@ -325,7 +324,6 @@ class _WebDavSyncPageState extends State<WebDavSyncPage> {
             },
           ),
           SettingsTile.switchTile(
-            leading: Icons.favorite_rounded,
             title: const Text('收藏列表'),
             description: const Text('同步所有追番分类与收藏状态'),
             initialValue: collect,
@@ -339,7 +337,6 @@ class _WebDavSyncPageState extends State<WebDavSyncPage> {
             },
           ),
           SettingsTile.switchTile(
-            leading: Icons.filter_alt_rounded,
             title: const Text('弹幕屏蔽词'),
             description: const Text('启动和修改规则后自动同步，包含关键词与正则表达式'),
             initialValue: shield,
@@ -353,7 +350,6 @@ class _WebDavSyncPageState extends State<WebDavSyncPage> {
             },
           ),
           SettingsTile.switchTile(
-            leading: Icons.key_rounded,
             title: const Text('用户凭据'),
             description: const Text('开启后可备份/恢复 Bangumi 与服务器账号信息（AES 加密存储）'),
             initialValue: credentials,

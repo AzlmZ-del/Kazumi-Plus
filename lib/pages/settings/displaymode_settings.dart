@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_displaymode/flutter_displaymode.dart';
 
 import 'package:kazumi/bean/settings/settings_list.dart';
-import 'package:kazumi/bean/settings/settings_detail_scaffold.dart';
 import 'package:kazumi/bean/widget/error_widget.dart';
 import 'package:kazumi/bean/widget/loading_indicator.dart';
 import 'package:kazumi/services/storage/storage.dart';
@@ -71,37 +70,35 @@ class _SetDisplayModeState extends State<SetDisplayMode> {
 
   @override
   Widget build(BuildContext context) {
-    return SettingsDetailScaffold(
-      title: const Text('屏幕帧率设置'),
-      body: _loading
-          ? const LoadingIndicator()
-          : _failed
-          ? GeneralErrorWidget(
-              title: '无法加载屏幕帧率设置',
-              errMsg: '请重试，或返回后重新打开此页面。',
-              onRetry: () => _load(),
-            )
-          : SettingsList(
-              sections: [
-                SettingsRadioSection<DisplayMode>(
-                  title: const Text('没有生效? 重启app试试'),
-                  groupValue: preferred,
-                  onChanged: (DisplayMode? newMode) {
-                    if (newMode != null) _load(selectedMode: newMode);
-                  },
-                  tiles: modes
-                      .map(
-                        (e) => SettingsTile<DisplayMode>.radioTile(
-                          radioValue: e,
-                          title: e == DisplayMode.auto
-                              ? const Text('自动')
-                              : Text('$e${e == active ? "  [系统]" : ""}'),
-                        ),
-                      )
-                      .toList(),
+    return SettingsListPage(
+      title: '屏幕帧率',
+      subtitle: '未生效时请重启应用',
+      sections: [
+        if (_loading)
+          const Center(child: LoadingIndicator())
+        else if (_failed)
+          GeneralErrorWidget(
+            title: '无法加载屏幕帧率设置',
+            errMsg: '请重试，或返回后重新打开此页面。',
+            onRetry: () => _load(),
+          )
+        else
+          SettingsRadioSection<DisplayMode>(
+            groupValue: preferred,
+            onChanged: (newMode) {
+              if (newMode != null) _load(selectedMode: newMode);
+            },
+            tiles: [
+              for (final mode in modes)
+                SettingsTile<DisplayMode>.radioTile(
+                  radioValue: mode,
+                  title: mode == DisplayMode.auto
+                      ? const Text('自动')
+                      : Text('$mode${mode == active ? "  [系统]" : ""}'),
                 ),
-              ],
-            ),
+            ],
+          ),
+      ],
     );
   }
 }

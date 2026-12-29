@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_modular/flutter_modular.dart';
 import 'package:kazumi/bean/dialog/dialog_helper.dart';
-import 'package:kazumi/bean/settings/settings_detail_scaffold.dart';
 import 'package:kazumi/bean/settings/settings_list.dart';
 import 'package:kazumi/services/network/metered_network_service.dart';
 import 'package:kazumi/services/player/low_memory_mode.dart';
@@ -13,9 +12,10 @@ class LowMemoryModeSettingsTile extends StatelessWidget {
   Widget build(BuildContext context) {
     return _ModeBuilder(builder: (context, mode, isMetered) {
       return SettingsTile(
-        leading: Icons.data_saver_on_rounded,
         title: const Text('低内存模式'),
-        description: Text(mode.statusDescription(isMetered)),
+        description: mode == LowMemoryMode.auto
+            ? Text(isMetered ? '已自动开启' : '已自动关闭')
+            : null,
         value: Text(mode.label),
         trailing: const Icon(Icons.chevron_right_rounded),
         onPressed: (_) => context.pushNamed('/settings/player/low-memory'),
@@ -51,39 +51,35 @@ class _LowMemoryModeSettingsPageState extends State<LowMemoryModeSettingsPage> {
 
   @override
   Widget build(BuildContext context) {
-    return SettingsDetailScaffold(
-      title: const Text('低内存模式'),
-      body: _ModeBuilder(builder: (context, mode, isMetered) {
-        return SettingsList(
-          sections: [
-            RadioGroup<LowMemoryMode>(
-              groupValue: mode,
-              onChanged: _selectMode,
-              child: SettingsSection(
-                title: Semantics(
-                  liveRegion: true,
-                  child: Text(mode.statusDescription(isMetered)),
-                ),
-                tiles: [
-                  for (final option in LowMemoryMode.values)
-                    SettingsTile<LowMemoryMode>.radioTile(
-                      title: Text(option == LowMemoryMode.auto
-                          ? '${option.label}（默认）'
-                          : option.label),
-                      description: Text(option.description),
-                      radioValue: option,
-                      enabled: !_saving,
-                    ),
-                ],
-                bottomInfo: Text(
-                  '减少缓存可降低内存占用和额外流量，网络不稳定时可能更容易缓冲。'
-                  '\n选择后立即生效并记住选择；跟随网络仅影响在线播放。',
-                ),
-              ),
+    return SettingsListPage(
+      title: '低内存模式',
+      sections: [
+        _ModeBuilder(builder: (context, mode, isMetered) {
+          return SettingsRadioSection<LowMemoryMode>(
+            groupValue: mode,
+            onChanged: _selectMode,
+            title: Semantics(
+              liveRegion: true,
+              child: Text(mode.statusDescription(isMetered)),
             ),
-          ],
-        );
-      }),
+            tiles: [
+              for (final option in LowMemoryMode.values)
+                SettingsTile<LowMemoryMode>.radioTile(
+                  title: Text(option == LowMemoryMode.auto
+                      ? '${option.label}（默认）'
+                      : option.label),
+                  description: Text(option.description),
+                  radioValue: option,
+                  enabled: !_saving,
+                ),
+            ],
+            bottomInfo: const Text(
+              '减少缓存可降低内存占用和额外流量，网络不稳定时可能更容易缓冲。'
+              '\n选择后立即生效并记住选择；跟随网络仅影响在线播放。',
+            ),
+          );
+        }),
+      ],
     );
   }
 }

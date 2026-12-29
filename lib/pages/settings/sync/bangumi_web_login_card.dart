@@ -513,7 +513,6 @@ class _BangumiWebLoginCardState extends State<BangumiWebLoginCard> {
                 tickMarkShape: const RoundSliderTickMarkShape(tickMarkRadius: 1),
               ),
               child: SettingsSliderTile(
-                leading: Icons.timer_outlined,
                 title: const Text('检测间隔'),
                 description: const Text('进页面时检查登录状态的间隔，超过就重新校验'),
                 value: hours,

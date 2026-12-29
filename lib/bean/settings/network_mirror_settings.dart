@@ -255,18 +255,16 @@ class _AccelerationModeDialogState<T extends AccelerationMode>
 }
 
 class NetworkMirrorSettings extends StatefulWidget {
-  const NetworkMirrorSettings({super.key, this.margin});
-
-  final EdgeInsetsGeometry? margin;
+  const NetworkMirrorSettings({super.key});
 
   @override
   State<NetworkMirrorSettings> createState() => _NetworkMirrorSettingsState();
 }
 
 class _NetworkMirrorSettingsState extends State<NetworkMirrorSettings> {
-  Future<void> _pick<T extends AccelerationMode>(
-    BuildContext context, {
+  SettingsTile _tile<T extends AccelerationMode>({
     required String title,
+    required String description,
     required T current,
     required List<T> modes,
     required SettingKey<String> setting,
@@ -275,17 +273,23 @@ class _NetworkMirrorSettingsState extends State<NetworkMirrorSettings> {
       bool force,
     })?
     probe,
-  }) async {
-    final changed = await selectAccelerationMode<T>(
-      context,
-      title: title,
-      current: current,
-      modes: modes,
-      setting: setting,
-      probe: probe,
-    );
-    if (changed && mounted) setState(() {});
-  }
+  }) => SettingsTile(
+    title: Text(title),
+    description: Text(description, maxLines: 1, overflow: TextOverflow.ellipsis),
+    value: Text(current.label),
+    trailing: const Icon(Icons.arrow_drop_down_rounded),
+    onPressed: (context) async {
+      final changed = await selectAccelerationMode<T>(
+        context,
+        title: title,
+        current: current,
+        modes: modes,
+        setting: setting,
+        probe: probe,
+      );
+      if (changed && mounted) setState(() {});
+    },
+  );
 
   static Future<void> _probeRulesMirror(
     void Function(AccelerationProbe result) onResult, {
@@ -298,97 +302,37 @@ class _NetworkMirrorSettingsState extends State<NetworkMirrorSettings> {
   }
 
   @override
-  Widget build(BuildContext context) {
-    final bangumiAcceleration = BangumiAcceleration.current;
-    final rulesMirror = RulesMirror.current;
-    final imageAcceleration = ImageAcceleration.current;
-    final imageQuality = ImageQuality.current;
-    return SettingsSection(
-      title: const Text('访问加速'),
-      margin: widget.margin,
-      tiles: [
-        SettingsTile(
-          leading: Icons.travel_explore_rounded,
-          title: const Text('番剧条目加速'),
-          description: const Text(
-            '番剧信息与评论',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-          value: SizedBox(
-            width: 60,
-            child: Text(bangumiAcceleration.label, textAlign: TextAlign.center),
-          ),
-          onPressed: (context) => _pick(
-            context,
-            title: '番剧条目加速',
-            current: bangumiAcceleration,
-            modes: BangumiAcceleration.values,
-            setting: SettingsKeys.bangumiAcceleration,
-          ),
-        ),
-        SettingsTile(
-          leading: Icons.extension_rounded,
-          title: const Text('规则仓库加速'),
-          description: const Text(
-            '规则列表与规则详情',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-          value: SizedBox(
-            width: 60,
-            child: Text(rulesMirror.label, textAlign: TextAlign.center),
-          ),
-          onPressed: (context) => _pick(
-            context,
-            title: '规则仓库加速',
-            current: rulesMirror,
-            modes: RulesMirror.values,
-            setting: SettingsKeys.rulesMirror,
-            probe: _probeRulesMirror,
-          ),
-        ),
-        SettingsTile(
-          leading: Icons.image_rounded,
-          title: const Text('图片加速'),
-          description: const Text(
-            '封面与头像',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-          value: SizedBox(
-            width: 60,
-            child: Text(imageAcceleration.label, textAlign: TextAlign.center),
-          ),
-          onPressed: (context) => _pick(
-            context,
-            title: '图片加速',
-            current: imageAcceleration,
-            modes: ImageAcceleration.values,
-            setting: SettingsKeys.imageAcceleration,
-          ),
-        ),
-        SettingsTile(
-          leading: Icons.hd_rounded,
-          title: const Text('封面质量'),
-          description: const Text(
-            '番剧封面分辨率',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-          value: SizedBox(
-            width: 60,
-            child: Text(imageQuality.label, textAlign: TextAlign.center),
-          ),
-          onPressed: (context) => _pick(
-            context,
-            title: '封面质量',
-            current: imageQuality,
-            modes: ImageQuality.values,
-            setting: SettingsKeys.imageQuality,
-          ),
-        ),
-      ],
-    );
-  }
+  Widget build(BuildContext context) => SettingsSection(
+    tiles: [
+      _tile(
+        title: '番剧条目加速',
+        description: '番剧信息与评论',
+        current: BangumiAcceleration.current,
+        modes: BangumiAcceleration.values,
+        setting: SettingsKeys.bangumiAcceleration,
+      ),
+      _tile(
+        title: '规则仓库加速',
+        description: '规则下载与更新',
+        current: RulesMirror.current,
+        modes: RulesMirror.values,
+        setting: SettingsKeys.rulesMirror,
+        probe: _probeRulesMirror,
+      ),
+      _tile(
+        title: '图片加速',
+        description: '封面与头像',
+        current: ImageAcceleration.current,
+        modes: ImageAcceleration.values,
+        setting: SettingsKeys.imageAcceleration,
+      ),
+      _tile(
+        title: '封面质量',
+        description: '番剧封面分辨率',
+        current: ImageQuality.current,
+        modes: ImageQuality.values,
+        setting: SettingsKeys.imageQuality,
+      ),
+    ],
+  );
 }

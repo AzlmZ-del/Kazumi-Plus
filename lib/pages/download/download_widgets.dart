@@ -68,12 +68,12 @@ class DownloadSummary {
 class DownloadSection<T> extends StatelessWidget {
   const DownloadSection({
     super.key,
-    required this.title,
+    this.title,
     required this.items,
     required this.itemBuilder,
   });
 
-  final String title;
+  final String? title;
   final List<T> items;
   final Widget Function(T item, {required bool first, required bool last})
       itemBuilder;
@@ -83,10 +83,12 @@ class DownloadSection<T> extends StatelessWidget {
         slivers: [
           if (items.isNotEmpty) ...[
             SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(32, 0, 32, 8),
-                child: SectionHeader(title: Text(title)),
-              ),
+              child: title == null
+                  ? const SizedBox(height: 8)
+                  : Padding(
+                      padding: const EdgeInsets.fromLTRB(32, 0, 32, 8),
+                      child: SectionHeader(title: Text(title!)),
+                    ),
             ),
             SliverPadding(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
