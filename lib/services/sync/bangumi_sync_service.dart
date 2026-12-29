@@ -15,19 +15,40 @@ import 'package:kazumi/request/apis/bangumi_api.dart';
 import 'package:kazumi/request/core/network_exception.dart';
 import 'package:kazumi/services/sync/bangumi_web_session.dart';
 import 'package:kazumi/utils/async_serial_queue.dart';
+import 'package:mobx/mobx.dart';
+
+part 'bangumi_sync_service.g.dart';
 
 enum BangumiCollectSyncResult { token, cookie, localOnly, failed }
 
-class BangumiSyncService extends ChangeNotifier {
+class BangumiSyncService extends _BangumiSyncService with _$BangumiSyncService {
+  BangumiSyncService._internal() : super(null, DateTime.now);
+
+  @visibleForTesting
+  BangumiSyncService.forTesting(BangumiWebSession? webSession, {DateTime Function()? now})
+      : super(webSession, now ?? DateTime.now);
+
+  static final BangumiSyncService _instance = BangumiSyncService._internal();
+  factory BangumiSyncService() => _instance;
+
+  static const describeError = _BangumiSyncService.describeError;
+}
+
+abstract class _BangumiSyncService extends ChangeNotifier with Store {
+  _BangumiSyncService(this._webSession, this._now);
+
+  @observable
   String _username = '';
   String get username => initialized ? _username : '';
 
+  @observable
   String? _verifiedToken;
   bool get initialized =>
       _verifiedToken != null && _verifiedToken == _configuredToken;
 
+  @readonly
   bool _isConnecting = false;
-  bool get isConnecting => _isConnecting;
+
   bool _checkingWeb = false;
   bool get isCheckingToken => _isConnecting && !_checkingWeb;
   bool get isCheckingWebSession => _isConnecting && _checkingWeb;
@@ -64,8 +85,8 @@ class BangumiSyncService extends ChangeNotifier {
     return (valid: result.valid, error: result.error);
   }
 
+  @readonly
   String? _lastError;
-  String? get lastError => _lastError;
 
   final _operations = AsyncSerialQueue();
   final BangumiWebSession? _webSession;
@@ -134,15 +155,6 @@ class BangumiSyncService extends ChangeNotifier {
 
   String get _configuredToken =>
       GStorage.getSetting(SettingsKeys.bangumiAccessToken).trim();
-
-  BangumiSyncService._internal() : _webSession = null, _now = DateTime.now;
-
-  @visibleForTesting
-  BangumiSyncService.forTesting(this._webSession, {DateTime Function()? now})
-    : _now = now ?? DateTime.now;
-
-  static final BangumiSyncService _instance = BangumiSyncService._internal();
-  factory BangumiSyncService() => _instance;
 
   @visibleForTesting
   void resetForTesting() {
@@ -361,7 +373,7 @@ class BangumiSyncService extends ChangeNotifier {
     if (error is NetworkException) {
       switch (error.statusCode) {
         case 401:
-          return 'Access Token 无效或已过期，请在「Bangumi 账号」中更换';
+          return 'Access Token 无效或已过期，请在同步设置中更换';
         case 403:
           return 'Bangumi 拒绝访问，请检查 Token 权限或稍后重试';
         case 429:
