@@ -100,8 +100,7 @@ void main() {
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(MaterialApp(home: PluginTestPage(plugin: plugin)));
     await tester.enterText(find.byType(TextField), '我的');
-    await tester.ensureVisible(find.text('开始测试'));
-    await tester.tap(find.text('开始测试'));
+    await tester.tap(find.byTooltip('开始测试'));
     await tester.pumpAndSettle();
   }
 
@@ -118,8 +117,8 @@ void main() {
       expect(find.textContaining('returned no search results'), findsNothing);
       expect(plugin.searchCount, 1);
 
-      await tester.ensureVisible(find.text('重试测试'));
-      await tester.tap(find.text('重试测试'));
+      await tester.ensureVisible(find.text('重试'));
+      await tester.tap(find.text('重试'));
       await tester.pumpAndSettle();
 
       expect(plugin.searchCount, 2);
@@ -189,7 +188,7 @@ void main() {
       await tester.ensureVisible(message);
       expect(message, findsOneWidget);
       expect(find.textContaining(scenario.rawText), findsNothing);
-      expect(find.text('重试测试'), findsOneWidget);
+      expect(find.text('重试'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
   }

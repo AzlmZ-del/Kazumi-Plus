@@ -4,11 +4,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_mobx/flutter_mobx.dart';
 import 'package:kazumi/bean/dialog/dialog_helper.dart';
-import 'package:kazumi/bean/settings/settings_detail_scaffold.dart';
+import 'package:kazumi/bean/settings/settings_large_app_bar.dart';
 import 'package:kazumi/bean/widget/kazumi_menu.dart';
 import 'package:kazumi/modules/plugin/plugin_http_module.dart';
 import 'package:kazumi/modules/plugin/rule_repository.dart';
-import 'package:kazumi/pages/plugin_editor/rule_management_widgets.dart';
 import 'package:kazumi/plugins/plugins_controller.dart';
 import 'package:kazumi/request/config/rules_repository_config.dart';
 
@@ -193,61 +192,60 @@ class _RuleRepositoryPageState extends State<RuleRepositoryPage> {
 
   @override
   Widget build(BuildContext context) {
-    return SettingsDetailScaffold(
-      title: const Text('规则仓库管理'),
-      actions: [
-        IconButton(
-          tooltip: '添加规则仓库',
-          onPressed: _busy ? null : _add,
-          icon: const Icon(Icons.add_rounded),
-        ),
-        const SizedBox(width: 8),
-      ],
-      body: SafeArea(
-        top: false,
-        child: Align(
-          alignment: Alignment.topCenter,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 1000),
-            // 列表不会为空：[RuleRepositoryList.decode] 在存储为空时会补回内置仓库，
-            // 而内置仓库不能删除。所以排序永远有意义，这里也不需要空状态。
-            child: Observer(builder: (context) {
-              // 在这里读一次可观察列表，这个 Observer 才会订阅目录变化；
-              // [repositoryFailures] 在同一趟里赋值，无需单独追踪。
-              final catalog = _controller.pluginHTTPList;
-              final failures = {
-                for (final failure in _controller.repositoryFailures)
-                  failure.repositoryUrl: failure,
-              };
-              return ReorderableListView.builder(
-                buildDefaultDragHandles: false,
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-                itemCount: _repositories.length,
-                onReorderItem: _busy
-                    ? (_, _) {}
-                    : (oldIndex, newIndex) =>
-                        unawaited(_reorder(oldIndex, newIndex)),
-                footer: const _RepositoryFooter(),
-                itemBuilder: (context, index) {
-                  final repository = _repositories[index];
-                  return _RepositoryTile(
-                    key: ValueKey(repository.url),
-                    index: index,
-                    repository: repository,
-                    busy: _busy,
-                    ruleCount: _ruleCountFor(repository.url, catalog),
-                    failed: failures.containsKey(repository.url),
-                    onToggle: (enabled) => _toggle(repository, enabled),
-                    onEdit: () => _edit(repository),
-                    onDelete: repository.isBuiltIn
-                        ? null
-                        : () => _remove(repository),
-                  );
-                },
-              );
-            }),
+    return Scaffold(
+      body: CustomScrollView(
+        slivers: [
+          SettingsLargeAppBar(
+            title: '规则仓库管理',
+            subtitle: '靠前的仓库优先提供同名规则',
+            actions: [
+              IconButton(
+                tooltip: '添加规则仓库',
+                onPressed: _busy ? null : _add,
+                icon: const Icon(Icons.add_rounded),
+              ),
+            ],
           ),
-        ),
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 32),
+            sliver: SliverToBoxAdapter(
+              child: Observer(builder: (context) {
+                final catalog = _controller.pluginHTTPList;
+                final failures = {
+                  for (final failure in _controller.repositoryFailures)
+                    failure.repositoryUrl: failure,
+                };
+                return ReorderableListView.builder(
+                  buildDefaultDragHandles: false,
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  itemCount: _repositories.length,
+                  onReorderItem: _busy
+                      ? (_, _) {}
+                      : (oldIndex, newIndex) =>
+                          unawaited(_reorder(oldIndex, newIndex)),
+                  footer: const _RepositoryFooter(),
+                  itemBuilder: (context, index) {
+                    final repository = _repositories[index];
+                    return _RepositoryTile(
+                      key: ValueKey(repository.url),
+                      index: index,
+                      repository: repository,
+                      busy: _busy,
+                      ruleCount: _ruleCountFor(repository.url, catalog),
+                      failed: failures.containsKey(repository.url),
+                      onToggle: (enabled) => _toggle(repository, enabled),
+                      onEdit: () => _edit(repository),
+                      onDelete: repository.isBuiltIn
+                          ? null
+                          : () => _remove(repository),
+                    );
+                  },
+                );
+              }),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -552,7 +550,7 @@ class _RepositoryEditorDialogState extends State<_RepositoryEditorDialog> {
             TextField(
               controller: _label,
               textInputAction: TextInputAction.next,
-              decoration: ruleInputDecoration(context, label: '名称（可选）'),
+              decoration: _dialogInputDecoration(context, label: '名称（可选）'),
             ),
             const SizedBox(height: 12),
             Text(
@@ -571,7 +569,7 @@ class _RepositoryEditorDialogState extends State<_RepositoryEditorDialog> {
               onChanged: (_) {
                 if (_error != null) setState(() => _error = null);
               },
-              decoration: ruleInputDecoration(
+              decoration: _dialogInputDecoration(
                 context,
                 label: '仓库地址',
                 hint: '在这里粘贴仓库地址',
@@ -601,4 +599,28 @@ class _RepositoryEditorDialogState extends State<_RepositoryEditorDialog> {
       ],
     );
   }
+}
+
+
+InputDecoration _dialogInputDecoration(BuildContext context, {String? label, String? hint}) {
+  final colors = Theme.of(context).colorScheme;
+  return InputDecoration(
+    labelText: label,
+    hintText: hint,
+    filled: true,
+    fillColor: colors.surfaceContainerHighest,
+    contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 18),
+    border: OutlineInputBorder(
+      borderRadius: BorderRadius.circular(16),
+      borderSide: BorderSide.none,
+    ),
+    enabledBorder: OutlineInputBorder(
+      borderRadius: BorderRadius.circular(16),
+      borderSide: BorderSide.none,
+    ),
+    focusedBorder: OutlineInputBorder(
+      borderRadius: BorderRadius.circular(16),
+      borderSide: BorderSide(color: colors.primary, width: 2),
+    ),
+  );
 }

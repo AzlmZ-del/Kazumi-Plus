@@ -4,9 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_mobx/flutter_mobx.dart';
 import 'package:kazumi/bean/dialog/dialog_helper.dart';
-import 'package:kazumi/bean/settings/settings_detail_scaffold.dart';
+import 'package:kazumi/bean/settings/settings_large_app_bar.dart';
 import 'package:kazumi/bean/widget/empty_state_widget.dart';
-import 'package:kazumi/pages/plugin_editor/rule_management_widgets.dart';
 import 'package:kazumi/plugins/plugins.dart';
 import 'package:kazumi/plugins/plugins_controller.dart';
 import 'package:kazumi/services/plugin/plugin_credentials_store.dart';
@@ -33,51 +32,46 @@ class _RuleAccountsPageState extends State<RuleAccountsPage> {
 
   @override
   Widget build(BuildContext context) {
-    return SettingsDetailScaffold(
-      title: const Text('规则账号'),
-      body: SafeArea(
-        top: false,
-        child: Align(
-          alignment: Alignment.topCenter,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 1000),
-            child: Observer(
-              builder: (context) {
-                final rules = _authRules;
-                if (rules.isEmpty) {
-                  return const Padding(
-                    padding: EdgeInsets.all(24),
-                    child: GeneralEmptyState(
-                      icon: Icons.key_off_rounded,
-                      title: '没有需要登录的规则',
-                    ),
-                  );
-                }
-                return ListView(
-                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
-                  children: [
-                    const RulePageIntro(
-                      title: '规则账号',
-                      description:
-                          '部分规则需要登录后才能取到播放地址。账号只保存在本机，'
-                          '仅发送给该规则自己的登录接口。',
-                      icon: Icons.key_rounded,
-                    ),
-                    const SizedBox(height: 16),
-                    for (final rule in rules) ...[
-                      _AccountCard(
-                        plugin: rule,
-                        store: _store,
-                        onChanged: () => setState(() {}),
+    return Scaffold(
+      body: CustomScrollView(
+        slivers: [
+          const SettingsLargeAppBar(
+            title: '规则账号',
+            subtitle: '账号仅保存在本机，仅用于规则登录',
+          ),
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 32),
+            sliver: SliverToBoxAdapter(
+              child: Observer(
+                builder: (context) {
+                  final rules = _authRules;
+                  if (rules.isEmpty) {
+                    return const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 48),
+                      child: GeneralEmptyState(
+                        icon: Icons.key_off_rounded,
+                        title: '没有需要登录的规则',
                       ),
-                      const SizedBox(height: 12),
+                    );
+                  }
+                  return Column(
+                    children: [
+                      for (final rule in rules)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: _AccountCard(
+                            plugin: rule,
+                            store: _store,
+                            onChanged: () => setState(() {}),
+                          ),
+                        ),
                     ],
-                  ],
-                );
-              },
+                  );
+                },
+              ),
             ),
           ),
-        ),
+        ],
       ),
     );
   }
@@ -181,8 +175,10 @@ class _AccountCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    return Card(
-      margin: EdgeInsets.zero,
+    return Material(
+      color: colors.surfaceContainerLow,
+      borderRadius: BorderRadius.circular(20),
+      clipBehavior: Clip.antiAlias,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 14, 12, 14),
         child: Row(
@@ -315,7 +311,7 @@ class _TokenDialogState extends State<_TokenDialog> {
                 if (_error != null) setState(() => _error = null);
               },
               onSubmitted: (_) => _submit(),
-              decoration: ruleInputDecoration(context, label: '访问令牌').copyWith(
+              decoration: _dialogInputDecoration(context, label: '访问令牌').copyWith(
                 errorText: _error,
                 suffixIcon: Row(
                   mainAxisSize: MainAxisSize.min,
@@ -446,7 +442,7 @@ class _AccountDialogState extends State<_AccountDialog> {
               controller: _username,
               autofocus: true,
               textInputAction: TextInputAction.next,
-              decoration: ruleInputDecoration(context, label: '账号'),
+              decoration: _dialogInputDecoration(context, label: '账号'),
             ),
             const SizedBox(height: 12),
             TextField(
@@ -457,7 +453,7 @@ class _AccountDialogState extends State<_AccountDialog> {
                 if (_error != null) setState(() => _error = null);
               },
               decoration:
-                  ruleInputDecoration(
+                  _dialogInputDecoration(
                     context,
                     label: '密码',
                     hint: widget.passwordOptional ? '留空则不修改' : null,
@@ -506,4 +502,28 @@ class _AccountDialogState extends State<_AccountDialog> {
       ],
     );
   }
+}
+
+
+InputDecoration _dialogInputDecoration(BuildContext context, {String? label, String? hint}) {
+  final colors = Theme.of(context).colorScheme;
+  return InputDecoration(
+    labelText: label,
+    hintText: hint,
+    filled: true,
+    fillColor: colors.surfaceContainerHighest,
+    contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 18),
+    border: OutlineInputBorder(
+      borderRadius: BorderRadius.circular(16),
+      borderSide: BorderSide.none,
+    ),
+    enabledBorder: OutlineInputBorder(
+      borderRadius: BorderRadius.circular(16),
+      borderSide: BorderSide.none,
+    ),
+    focusedBorder: OutlineInputBorder(
+      borderRadius: BorderRadius.circular(16),
+      borderSide: BorderSide(color: colors.primary, width: 2),
+    ),
+  );
 }

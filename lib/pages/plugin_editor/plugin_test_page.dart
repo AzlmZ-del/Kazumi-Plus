@@ -1,12 +1,17 @@
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_modular/flutter_modular.dart';
 import 'package:kazumi/bean/dialog/dialog_helper.dart';
-import 'package:kazumi/bean/settings/settings_detail_scaffold.dart';
+import 'package:kazumi/bean/settings/settings_large_app_bar.dart';
+import 'package:kazumi/bean/widget/empty_state_widget.dart';
+import 'package:kazumi/bean/widget/error_widget.dart';
+import 'package:kazumi/bean/widget/expressive_motion.dart';
 import 'package:kazumi/bean/widget/loading_indicator.dart';
+import 'package:kazumi/bean/widget/split_list_row.dart';
 import 'package:kazumi/modules/bangumi/bangumi_item.dart';
 import 'package:kazumi/modules/roads/road_module.dart';
 import 'package:kazumi/modules/search/plugin_search_module.dart';
@@ -21,13 +26,19 @@ import 'package:kazumi/services/logging/logger.dart';
 import 'package:kazumi/utils/speed_tier.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-const _h8 = SizedBox(height: 8.0);
-const _h12 = SizedBox(height: 12.0);
+enum _TestStage { response, results, roads }
+
+enum _StageStatus { idle, running, done, failed }
 
 /// Link text in result cards is always green, not the theme color (specified by the user on 2026-10-22).
 ///
 /// Reuses the fast-tier speed color so the two hardcoded values cannot drift apart.
 const _linkGreen = kSpeedTierFastColor;
+
+/// Request latency tiers: < 500ms green, 500-1000ms orange, >= 1000ms red;
+/// falls back to the default color when no latency is recorded.
+Color _elapsedColor(int? ms, Color fallback) =>
+    speedTierColor(speedTierOf(ms), fallback);
 
 class PluginTestPage extends StatefulWidget {
   const PluginTestPage({
@@ -45,9 +56,6 @@ class _PluginTestPageState extends State<PluginTestPage>
     with KazumiDialogOwner {
   late final Plugin plugin;
   final testKeywordController = TextEditingController();
-  final searchRawScrollController = ScrollController();
-  final chapterRawScrollController = ScrollController();
-  final fragmentScrollController = ScrollController();
 
   String searchRaw = "";
   String chapterRaw = "";
@@ -73,6 +81,10 @@ class _PluginTestPageState extends State<PluginTestPage>
   /// Whether a chapter request is in flight (used while tapping another result).
   bool _chapterLoading = false;
 
+  /// Defaults to the furthest stage reached.
+  _TestStage? _pickedStage;
+  int _roadIndex = 0;
+
   bool get _hasSearchRaw => searchRaw.isNotEmpty;
 
   bool get _hasSearchData => searchRes?.data.isNotEmpty ?? false;
@@ -96,9 +108,6 @@ class _PluginTestPageState extends State<PluginTestPage>
   void dispose() {
     _testCancelToken?.cancel();
     testKeywordController.dispose();
-    searchRawScrollController.dispose();
-    chapterRawScrollController.dispose();
-    fragmentScrollController.dispose();
     super.dispose();
   }
 
@@ -122,6 +131,8 @@ class _PluginTestPageState extends State<PluginTestPage>
         _selectedItemIndex = 0;
         _chapterRunId++;
         _chapterLoading = false;
+        _pickedStage = null;
+        _roadIndex = 0;
       });
 
   void _toggleFragment(int index) => setState(
@@ -131,7 +142,7 @@ class _PluginTestPageState extends State<PluginTestPage>
     if (isTesting) return;
     final keyword = testKeywordController.text.trim();
     if (keyword.isEmpty) {
-      setState(() => errorMsg = '请输入一个番剧名称作为测试关键词。');
+      setState(() => errorMsg = '请输入番剧名称');
       return;
     }
     _resetState();
@@ -189,6 +200,7 @@ class _PluginTestPageState extends State<PluginTestPage>
     final chapterRunId = ++_chapterRunId;
     setState(() {
       _selectedItemIndex = index;
+      _roadIndex = 0;
       chapterRaw = "";
       chapters = null;
       chapterDiagnostics = [];
@@ -231,332 +243,459 @@ class _PluginTestPageState extends State<PluginTestPage>
     await _selectItem(index);
   }
 
+  _StageStatus _statusOf(_TestStage stage) {
+    final (done, reached) = switch (stage) {
+      _TestStage.response => (_hasSearchRaw, true),
+      _TestStage.results => (_hasSearchData, _hasSearchRaw),
+      _TestStage.roads => (_hasChapters, _hasSearchData && _needChapterParse),
+    };
+    if (done) return _StageStatus.done;
+    if (!_hasRun || !reached) return _StageStatus.idle;
+    return isTesting || _chapterLoading
+        ? _StageStatus.running
+        : _StageStatus.failed;
+  }
+
+  _TestStage get _stage =>
+      _pickedStage ??
+      _TestStage.values.lastWhere(
+        (stage) => _statusOf(stage) != _StageStatus.idle,
+        orElse: () => _TestStage.response,
+      );
+
   @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return SettingsDetailScaffold(
-      title: const Text('规则测试'),
-      actions: [
-        IconButton(
-          onPressed: _resetState,
-          icon: const Icon(Icons.restart_alt_rounded),
-          tooltip: '重置测试',
-        ),
-        const SizedBox(width: 8),
-      ],
-      body: SafeArea(
-        top: false,
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 900),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  RulePageIntro(
-                    title: plugin.name,
-                    description: RuleModeText.summary(
-                      host: Uri.tryParse(plugin.baseUrl)?.host,
-                      searchMode: plugin.searchMode,
-                      chapterMode: plugin.chapterMode,
-                    ),
-                    icon: Icons.science_outlined,
-                  ),
-                  const SizedBox(height: 20),
-                  RuleSection(
-                    title: '试着搜索一部番剧',
-                    description: '点击「番剧条目」里的任意一条，即可查看它的播放线路。',
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        _buildKeywordInput(),
-                        const SizedBox(height: 16),
-                        Align(
-                          alignment: AlignmentDirectional.centerEnd,
-                          child: FilledButton.icon(
-                            style: FilledButton.styleFrom(
-                                minimumSize: const Size(132, 48)),
-                            onPressed: isTesting ? _resetState : _startTest,
-                            icon: Icon(isTesting
-                                ? Icons.stop_rounded
-                                : Icons.play_arrow_rounded),
-                            label: Text(isTesting ? '停止测试' : '开始测试'),
-                          ),
-                        ),
-                        if (isTesting) ...[
-                          const SizedBox(height: 16),
-                          const LinearProgressIndicator(),
-                        ],
-                      ],
-                    ),
-                  ),
-                  if (errorMsg.isNotEmpty && !isTesting) ...[
-                    const SizedBox(height: 16),
-                    _buildErrorWidget(theme),
+  Widget build(BuildContext context) => LayoutBuilder(
+        builder: (context, constraints) {
+          final twoPane = RuleTwoPane.fits(constraints);
+          final controls = [
+            SettingsLargeAppBar(
+              title: '测试规则',
+              subtitle: [
+                if (plugin.name.isNotEmpty) plugin.name,
+                if (plugin.baseUrl.isNotEmpty) ruleHostOf(plugin.baseUrl),
+              ].join(' · '),
+              actions: [
+                IconButton(
+                  onPressed: _resetState,
+                  icon: const Icon(Icons.restart_alt_rounded),
+                  tooltip: '重置测试',
+                ),
+              ],
+            ),
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+              sliver: SliverToBoxAdapter(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  spacing: 24,
+                  children: [
+                    _buildKeywordField(),
+                    if (twoPane || _hasRun) _buildStages(vertical: twoPane),
                   ],
-                  const SizedBox(height: 20),
-                  _buildExpansionTile(
-                      theme: theme,
-                      number: 1,
-                      title: '搜索请求',
-                      subtitleWidget: _buildSubtitleWithElapsed(
-                          _getSearchSubtitle(), _searchElapsedMs, theme),
-                      completed: _hasSearchRaw,
-                      expanded: false,
-                      child: _buildSearchContent(theme)),
-                  _h12,
-                  _buildExpansionTile(
-                      theme: theme,
-                      number: 2,
-                      title: '番剧条目',
-                      subtitle: _getParseSubtitle(),
-                      completed: _hasSearchData,
-                      expanded: false,
-                      child: _buildParseContent(theme)),
-                  _h12,
-                  _buildExpansionTile(
-                      theme: theme,
-                      number: 3,
-                      title: _getResponseTitle(),
-                      subtitleWidget: _buildChapterRawSubtitle(theme),
-                      completed: _needChapterParse && chapterRaw.isNotEmpty,
-                      expanded: false,
-                      child: _buildChapterRawContent(theme)),
-                  _h12,
-                  if (_hasChapters)
-                    // One card per road, laid out at the same level as the search request.
-                    ...chapters!.asMap().entries.expand((e) {
-                      final i = e.key;
-                      final road = e.value;
-                      final roadName = road.name.trim();
-                      return [
-                        _buildExpansionTile(
-                            theme: theme,
-                            number: 4 + i,
-                            title: '播放线路 ${i + 1}',
-                            completed: true,
-                            expanded: false,
-                            failedOverride: false,
-                            subtitleWidget: _buildSubtitleWithElapsed(
-                                roadName.isEmpty
-                                    ? '章节数量：${road.data.length}'
-                                    : '$roadName · 章节数量：${road.data.length}',
-                                null,
-                                theme),
-                            child: _buildRoadChapterList(road, theme)),
-                        _h12,
-                      ];
-                    })
-                  else if (_needChapterParse &&
-                      _hasSearchData &&
-                      !isTesting &&
-                      !_chapterLoading)
-                    _buildExpansionTile(
-                        theme: theme,
-                        number: 4,
-                        title: '播放线路',
-                        subtitle: _getChapterSubtitle(),
-                        completed: false,
-                        expanded: false,
-                        child: _buildEmpty('无可用章节', theme, isError: true)),
-                ],
+                ),
               ),
             ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildExpansionTile({
-    required ThemeData theme,
-    required int number,
-    required String title,
-    String subtitle = '',
-    required bool completed,
-    required bool expanded,
-    required Widget child,
-    bool? failedOverride,
-    Widget? subtitleWidget,
-  }) {
-    final colors = theme.colorScheme;
-    final failed = failedOverride ??
-        (_hasRun &&
-            !isTesting &&
-            !completed &&
-            switch (number) {
-              1 => true,
-              2 => _hasSearchRaw,
-              3 => _hasSearchData && _needChapterParse && !_chapterLoading,
-              _ => _hasSearchData && _needChapterParse && !_chapterLoading,
-            });
-    final foreground = completed
-        ? colors.onTertiaryContainer
-        : failed
-            ? colors.onErrorContainer
-            : colors.onSurfaceVariant;
-    return Material(
-      color: colors.surfaceContainerLow,
-      borderRadius: BorderRadius.circular(28),
-      clipBehavior: Clip.antiAlias,
-      child: ExpansionTile(
-        key: ValueKey('$number-$_hasRun-$completed'),
-        tilePadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-        childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-        leading: Container(
-          width: 40,
-          height: 40,
-          decoration: BoxDecoration(
-              color: completed
-                  ? colors.tertiaryContainer
-                  : failed
-                      ? colors.errorContainer
-                      : colors.surfaceContainerHighest,
-              borderRadius: BorderRadius.circular(completed ? 20 : 12)),
-          child: Center(
-              child: completed
-                  ? Icon(Icons.check_rounded, color: foreground)
-                  : failed
-                      ? Icon(Icons.error_outline_rounded, color: foreground)
-                      : Text('$number',
-                          style: theme.textTheme.titleMedium
-                              ?.copyWith(color: foreground))),
-        ),
-        title: Text(title,
-            style: theme.textTheme.titleMedium
-                ?.copyWith(fontWeight: FontWeight.w600)),
-        subtitle: subtitleWidget ??
-            Text(subtitle,
-                style: theme.textTheme.bodySmall
-                    ?.copyWith(color: colors.onSurfaceVariant)),
-        initiallyExpanded: expanded,
-        shape: const Border(),
-        collapsedShape: const Border(),
-        children: [child],
-      ),
-    );
-  }
-
-  Widget _buildKeywordInput() => TextField(
-        controller: testKeywordController,
-        decoration: ruleInputDecoration(context,
-            label: '测试关键词',
-            hint: '输入番剧名称',
-            prefix: const Icon(Icons.search_rounded)),
-        enabled: !isTesting,
-        textInputAction: TextInputAction.search,
-        onSubmitted: (_) => _startTest(),
+          ];
+          if (!twoPane) {
+            return Scaffold(
+              body: CustomScrollView(slivers: [
+                ...controls,
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 32),
+                  sliver: _buildDetail(),
+                ),
+              ]),
+            );
+          }
+          return RuleTwoPane(
+            leading: CustomScrollView(slivers: controls),
+            detail: CustomScrollView(
+              key: ValueKey(_stage),
+              slivers: [
+                SliverLayoutBuilder(
+                  builder: (context, pane) => SliverPadding(
+                    padding: EdgeInsets.symmetric(
+                      horizontal:
+                          math.max(16, (pane.crossAxisExtent - 760) / 2),
+                    ).copyWith(top: 16, bottom: 32),
+                    sliver: _buildDetail(),
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
       );
 
-  Widget _buildErrorWidget(ThemeData theme) => Container(
-        padding: const EdgeInsets.all(12.0),
-        decoration: BoxDecoration(
-          color: theme.colorScheme.errorContainer,
-          borderRadius: BorderRadius.circular(20),
-        ),
-        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Icon(Icons.error_outline, color: theme.colorScheme.error, size: 20),
-          const SizedBox(width: 12),
-          Expanded(
-            child:
-                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(errorMsg,
-                  style: theme.textTheme.bodyMedium
-                      ?.copyWith(color: theme.colorScheme.onErrorContainer)),
-              _h8,
-              TextButton(
+  Widget _buildKeywordField() {
+    final colors = Theme.of(context).colorScheme;
+    return SearchBar(
+      controller: testKeywordController,
+      readOnly: isTesting,
+      hintText: '番剧名称',
+      elevation: const WidgetStatePropertyAll(0),
+      constraints: const BoxConstraints(minHeight: 64),
+      padding: const WidgetStatePropertyAll(
+          EdgeInsetsDirectional.only(start: 20, end: 8)),
+      textInputAction: TextInputAction.search,
+      onSubmitted: (_) => _startTest(),
+      leading: const Icon(Icons.search_rounded),
+      // The search bar tints icons without a color.
+      trailing: [
+        isTesting
+            ? IconButton.filledTonal(
+                tooltip: '停止测试',
+                style: IconButton.styleFrom(fixedSize: const Size(64, 48)),
+                onPressed: _resetState,
+                icon: Icon(Icons.stop_rounded,
+                    color: colors.onSecondaryContainer),
+              )
+            : IconButton.filled(
+                tooltip: '开始测试',
+                style: IconButton.styleFrom(fixedSize: const Size(64, 48)),
                 onPressed: _startTest,
-                style: TextButton.styleFrom(
-                    backgroundColor:
-                        theme.colorScheme.error.withValues(alpha: 0.1)),
-                child: Text('重试测试',
-                    style:
-                        TextStyle(color: theme.colorScheme.onErrorContainer)),
+                icon: Icon(Icons.play_arrow_rounded, color: colors.onPrimary),
               ),
-            ]),
-          ),
-        ]),
-      );
-
-  Widget _buildLoading(ThemeData theme) => Center(
-        child: LoadingIndicator(
-          color: theme.colorScheme.primary,
-        ),
-      );
-
-  Widget _buildEmpty(String text, ThemeData theme, {bool isError = false}) =>
-      Center(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 16),
-          child: Text(
-            text,
-            style: theme.textTheme.bodyMedium?.copyWith(
-              color: isError
-                  ? theme.colorScheme.error
-                  : theme.colorScheme.onSurfaceVariant,
-            ),
-          ),
-        ),
-      );
-
-  String _getSearchSubtitle() {
-    if (isTesting && !_hasSearchRaw) return '正在请求站点…';
-    if (!_hasSearchRaw) return _hasRun ? '没有收到响应' : '等待开始';
-    return '${plugin.searchMode == RuleMode.api ? 'JSON' : 'HTML'}长度：${searchRaw.length} 字符';
-  }
-
-  /// Request latency tiers: < 500ms green, 500-1000ms orange, >= 1000ms red;
-  /// falls back to the subtitle default color when no latency is recorded (not started / failed / cancelled).
-  Color _elapsedColor(int? ms, Color fallback) =>
-      speedTierColor(speedTierOf(ms), fallback);
-
-  /// Subtitle plus a second line showing the elapsed time as `xxxx ms`.
-  ///
-  /// The latency row keeps the subtitle bodySmall size and weight, only the color switches to the tier color;
-  /// when [ms] is null (not started / failed / cancelled) no row is reserved and a single line is returned.
-  Widget _buildSubtitleWithElapsed(
-    String text,
-    int? ms,
-    ThemeData theme,
-  ) {
-    final baseStyle = theme.textTheme.bodySmall
-        ?.copyWith(color: theme.colorScheme.onSurfaceVariant);
-    if (ms == null) return Text(text, style: baseStyle);
-    return Text.rich(
-      TextSpan(children: [
-        TextSpan(text: '$text\n'),
-        TextSpan(
-          text: '返回时间：$ms ms',
-          style: TextStyle(
-            color: _elapsedColor(ms, theme.colorScheme.onSurfaceVariant),
-          ),
-        ),
-      ]),
-      style: baseStyle,
+      ],
     );
   }
 
-  /// Bottom row of a result card: item ID in API mode, a tap-to-copy link in XPath mode.
-  Widget _buildSrcLine(SearchItem item, bool selected, ThemeData theme) {
-    if (plugin.searchMode == RuleMode.api) {
-      return Text(
-        'ID：${item.src}',
-        style: theme.textTheme.bodySmall?.copyWith(
-            color: selected
-                ? theme.colorScheme.onPrimaryContainer
-                : theme.colorScheme.onSurfaceVariant),
+  Widget _buildStages({required bool vertical}) {
+    final episodes =
+        chapters?.fold(0, (count, road) => count + road.data.length) ?? 0;
+    final tiles = [
+      for (final (stage, icon, value, label, elapsedMs) in [
+        (
+          _TestStage.response,
+          Icons.language_rounded,
+          _hasSearchRaw ? _compactCount(searchRaw.length) : null,
+          '响应字符',
+          _searchElapsedMs
+        ),
+        (
+          _TestStage.results,
+          Icons.format_list_bulleted_rounded,
+          _hasSearchRaw ? '${searchRes?.data.length ?? 0}' : null,
+          '搜索结果',
+          null
+        ),
+        (
+          _TestStage.roads,
+          Icons.video_library_rounded,
+          chapters == null ? null : '${chapters!.length}',
+          episodes > 0
+              ? '线路 · $episodes 集'
+              : _needChapterParse
+                  ? '播放线路'
+                  : '无需解析线路',
+          _chapterElapsedMs
+        ),
+      ])
+        _StageTile(
+          icon: icon,
+          value: value,
+          label: label,
+          elapsedMs: elapsedMs,
+          status: _statusOf(stage),
+          selected: _hasRun && _stage == stage,
+          vertical: vertical,
+          first: stage == _TestStage.values.first,
+          last: stage == _TestStage.values.last,
+          onTap: _hasRun ? () => setState(() => _pickedStage = stage) : null,
+        ),
+    ];
+    if (vertical) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: splitListRowGap,
+        children: tiles,
       );
     }
-    return InkWell(
-      onTap: isTesting ? null : () => _copyUrl(item.src),
-      borderRadius: BorderRadius.circular(8),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 2),
-        child: Text(
-          item.src,
-          style: theme.textTheme.bodySmall?.copyWith(color: _linkGreen),
+    return IntrinsicHeight(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: splitListRowGap,
+        children: [for (final tile in tiles) Expanded(child: tile)],
+      ),
+    );
+  }
+
+  static String _compactCount(int count) => count < 1000
+      ? '$count'
+      : '${(count / 1000).toStringAsFixed(count < 10000 ? 1 : 0)}K';
+
+  Widget _buildDetail() {
+    if (errorMsg.isNotEmpty && !isTesting) return _fill(_buildError());
+    if (!_hasRun) {
+      return _fill(const GeneralEmptyState(
+        icon: Icons.science_rounded,
+        title: '输入番剧名称开始测试',
+      ));
+    }
+    return switch (_statusOf(_stage)) {
+      _StageStatus.running =>
+        _fill(const Center(child: LoadingIndicator(size: 64))),
+      _StageStatus.idle => _fill(GeneralEmptyState(
+          icon: Icons.hourglass_empty_rounded,
+          title: _stage == _TestStage.roads && !_needChapterParse
+              ? '未填写选集规则'
+              : '等待上一步完成',
+        )),
+      _StageStatus.failed => SliverList.list(children: [
+          GeneralEmptyState(
+            icon: Icons.search_off_rounded,
+            title: switch (_stage) {
+              _TestStage.response => '没有收到响应',
+              _TestStage.results => '没有解析到结果',
+              _TestStage.roads => '没有解析到线路',
+            },
+          ),
+          _buildDiagnostics(_stage == _TestStage.roads
+              ? chapterDiagnostics
+              : searchDiagnostics),
+        ]),
+      _StageStatus.done => switch (_stage) {
+          _TestStage.response => _buildResponses(),
+          _TestStage.results => _buildResults(),
+          _TestStage.roads => _buildRoads(),
+        },
+    };
+  }
+
+  static Widget _fill(Widget child) =>
+      SliverFillRemaining(hasScrollBody: false, child: child);
+
+  Widget _buildResponses() => SliverList.list(children: [
+        _CodePanel(
+          title: '搜索响应',
+          code: _formattedRaw(searchRaw),
         ),
+        if (chapterRaw.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          _CodePanel(
+            title: '选集响应',
+            code: _formattedRaw(chapterRaw),
+          ),
+        ],
+      ]);
+
+  Widget _buildResults() {
+    final items = searchRes!.data;
+    final theme = Theme.of(context);
+    return SliverMainAxisGroup(slivers: [
+      SliverToBoxAdapter(child: _buildDiagnostics(searchDiagnostics)),
+      SliverList.separated(
+        itemCount: items.length,
+        separatorBuilder: (_, _) => const SizedBox(height: splitListRowGap),
+        itemBuilder: (context, index) {
+          final item = items[index];
+          final isShowingFragment = _shownFragmentIndex == index;
+          final isApi = plugin.searchMode == RuleMode.api;
+          return SplitListRow(
+            first: index == 0,
+            last: index == items.length - 1,
+            selected: _selectedItemIndex == index,
+            onTap: isTesting ? null : () => _onItemTap(index),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _buildLinkRow(
+                  title: '${index + 1}：${item.name}',
+                  url: isApi ? 'ID：${item.src}' : item.src,
+                  link: !isApi,
+                  onUrlTap: !isApi && !isTesting
+                      ? () => _copyUrl(item.src)
+                      : null,
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _buildSrcActions(item, theme),
+                      IconButton(
+                        onPressed: isTesting
+                            ? null
+                            : () => _toggleFragment(index),
+                        isSelected: isShowingFragment,
+                        icon: const Icon(Icons.code_rounded),
+                        tooltip:
+                            isShowingFragment ? '隐藏匹配片段' : '查看匹配片段',
+                      ),
+                    ],
+                  ),
+                ),
+                if (isShowingFragment)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+                    child: _CodePanel(
+                      title: '匹配片段',
+                      code: _itemFragmentMap[index] ?? '无匹配片段',
+                      height: 200,
+                    ),
+                  ),
+              ],
+            ),
+          );
+        },
+      ),
+    ]);
+  }
+
+  Widget _buildRoads() {
+    final roads = chapters!;
+    final roadIndex = _roadIndex.clamp(0, roads.length - 1);
+    final road = roads[roadIndex];
+    final colors = Theme.of(context).colorScheme;
+    return SliverMainAxisGroup(slivers: [
+      SliverToBoxAdapter(child: _buildDiagnostics(chapterDiagnostics)),
+      SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.only(bottom: 16),
+          child: Wrap(spacing: 8, runSpacing: 8, children: [
+            for (final (index, road) in roads.indexed)
+              ChoiceChip(
+                label: Text('${road.name} · ${road.data.length}'),
+                selected: index == roadIndex,
+                onSelected: (_) => setState(() => _roadIndex = index),
+              ),
+          ]),
+        ),
+      ),
+      if (road.identifier.isEmpty)
+        const SliverToBoxAdapter(
+          child: GeneralEmptyState(
+            icon: Icons.video_library_outlined,
+            title: '这条线路没有章节',
+          ),
+        )
+      else
+        SliverList.separated(
+          itemCount: road.identifier.length,
+          separatorBuilder: (_, _) => const SizedBox(height: splitListRowGap),
+          itemBuilder: (context, index) {
+            final url = index < road.data.length ? road.data[index] : '';
+            return SplitListRow(
+              first: index == 0,
+              last: index == road.identifier.length - 1,
+              child: _buildLinkRow(
+                title: road.identifier[index],
+                url: url,
+                link: true,
+                onUrlTap: url.isEmpty ? null : () => _copyUrl(url),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _episodeActionButton(
+                      tooltip: '内部浏览',
+                      icon: Icons.travel_explore_rounded,
+                      onPressed: url.isEmpty
+                          ? null
+                          : () => _openEpisodeInternal(road, index),
+                      background: colors.secondaryContainer,
+                      foreground: colors.onSecondaryContainer,
+                    ),
+                    const SizedBox(width: 4),
+                    _episodeActionButton(
+                      tooltip: '外部打开',
+                      icon: Icons.open_in_new,
+                      onPressed: url.isEmpty
+                          ? null
+                          : () => _openEpisodeExternal(road, index),
+                      background: colors.secondaryContainer,
+                      foreground: colors.onSecondaryContainer,
+                    ),
+                    const SizedBox(width: 4),
+                    _episodeActionButton(
+                      tooltip: '测试播放',
+                      icon: Icons.play_circle_outline,
+                      onPressed: url.isEmpty
+                          ? null
+                          : () => _startTestPlayback(road, index),
+                      background: colors.primaryContainer,
+                      foreground: colors.onPrimaryContainer,
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
+    ]);
+  }
+
+  Widget _buildLinkRow({
+    required String title,
+    required String url,
+    Widget? trailing,
+    bool link = false,
+    VoidCallback? onUrlTap,
+  }) {
+    final text = Theme.of(context).textTheme;
+    final colors = Theme.of(context).colorScheme;
+    final urlStyle = text.bodySmall?.copyWith(
+      color: link ? _linkGreen : colors.onSurfaceVariant,
+    );
+    return Padding(
+      padding:
+          EdgeInsetsDirectional.fromSTEB(16, 12, trailing == null ? 16 : 4, 12),
+      child: Row(spacing: 12, children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(title,
+                  style:
+                      text.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
+              if (onUrlTap != null)
+                InkWell(
+                  onTap: onUrlTap,
+                  borderRadius: BorderRadius.circular(8),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 2),
+                    child: Text(url, style: urlStyle),
+                  ),
+                )
+              else
+                SelectableText(url, style: urlStyle),
+            ],
+          ),
+        ),
+        if (trailing != null) trailing,
+      ]),
+    );
+  }
+
+  Widget _buildError() => _hasRun
+      ? GeneralErrorWidget(
+          title: '测试未通过',
+          errMsg: errorMsg,
+          onRetry: _startTest,
+        )
+      : GeneralEmptyState(icon: Icons.edit_rounded, title: errorMsg);
+
+  Widget _buildDiagnostics(List<String> diagnostics) {
+    if (diagnostics.isEmpty) return const SizedBox.shrink();
+    final text = Theme.of(context).textTheme;
+    final colors = Theme.of(context).colorScheme;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 16),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: colors.errorContainer,
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: 4,
+        children: [
+          Text(
+            '跳过 ${diagnostics.length} 个节点',
+            style: text.titleSmall?.copyWith(color: colors.onErrorContainer),
+          ),
+          for (final message in diagnostics)
+            SelectableText(
+              message,
+              style: text.bodySmall?.copyWith(color: colors.onErrorContainer),
+            ),
+        ],
       ),
     );
   }
@@ -573,7 +712,8 @@ class _PluginTestPageState extends State<PluginTestPage>
         _episodeActionButton(
           tooltip: '内部浏览',
           icon: Icons.travel_explore_rounded,
-          onPressed: isTesting ? null : () => _openUrlInternal(item.src, item.name),
+          onPressed:
+              isTesting ? null : () => _openUrlInternal(item.src, item.name),
           background: colors.secondaryContainer,
           foreground: colors.onSecondaryContainer,
         ),
@@ -616,355 +756,6 @@ class _PluginTestPageState extends State<PluginTestPage>
     if (mounted) {
       KazumiDialog.showToast(context: context, message: '无法打开浏览器');
     }
-  }
-
-  Widget _codePanel(String raw, ThemeData theme,
-      {ScrollController? controller}) {
-    return Container(
-      decoration: BoxDecoration(
-          color: theme.colorScheme.surfaceContainerHighest,
-          borderRadius: BorderRadius.circular(16)),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Padding(
-            padding: const EdgeInsets.only(left: 16, right: 4, top: 4),
-            child: Row(children: [
-              Expanded(child: Text('响应内容', style: theme.textTheme.labelLarge)),
-              IconButton(
-                  tooltip: '复制响应内容',
-                  onPressed: () async {
-                    try {
-                      await Clipboard.setData(ClipboardData(text: raw));
-                      if (mounted) {
-                        KazumiDialog.showToast(
-                            context: context, message: '已复制响应内容');
-                      }
-                    } catch (_) {
-                      if (mounted) {
-                        KazumiDialog.showToast(
-                            context: context, message: '复制失败，请重试');
-                      }
-                    }
-                  },
-                  icon: const Icon(Icons.copy_rounded, size: 18)),
-            ]),
-          ),
-          SizedBox(
-            height: 220,
-            child: Scrollbar(
-              controller: controller,
-              child: SingleChildScrollView(
-                controller: controller,
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-                child: SelectableText(raw,
-                    style: theme.textTheme.bodySmall
-                        ?.copyWith(fontFamily: 'monospace')),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildSearchContent(ThemeData theme) {
-    if (isTesting && !_hasSearchRaw) return _buildLoading(theme);
-    if (!_hasSearchRaw) return _buildEmpty('输入关键词后，点击「开始测试」。', theme);
-    return _codePanel(
-        _formattedRaw(searchRaw), theme,
-        controller: searchRawScrollController);
-  }
-
-  String _getParseSubtitle() {
-    if (isTesting && !_hasSearchRaw) return '等待搜索响应';
-    if (!_hasSearchRaw) return _hasRun ? '等待有效响应' : '等待开始';
-    if (!_hasSearchData) return '未解析到结果';
-    final skipped =
-        searchDiagnostics.isEmpty ? '' : '，跳过 ${searchDiagnostics.length} 条';
-    return '解析到 ${searchRes?.data.length ?? 0} 条结果$skipped';
-  }
-
-  Widget _buildParseContent(ThemeData theme) {
-    if (isTesting && !_hasSearchRaw) return _buildLoading(theme);
-    if (!_hasSearchRaw) return _buildEmpty('请先完成搜索请求测试', theme);
-    if (!_hasSearchData) return _buildEmpty('未解析到搜索结果', theme, isError: true);
-
-    return Column(children: [
-      _buildDiagnosticsWidget(searchDiagnostics, theme),
-      ListView.builder(
-        shrinkWrap: true,
-        physics: const NeverScrollableScrollPhysics(),
-        itemCount: searchRes!.data.length,
-        itemBuilder: (_, i) =>
-            _buildSearchItemCard(searchRes!.data[i], i, theme),
-      ),
-      _h8,
-    ]);
-  }
-
-  Widget _buildDiagnosticsWidget(List<String> diagnostics, ThemeData theme) {
-    if (diagnostics.isEmpty) return const SizedBox.shrink();
-    return Container(
-      width: double.infinity,
-      margin: const EdgeInsets.only(bottom: 8.0),
-      padding: const EdgeInsets.all(12.0),
-      decoration: BoxDecoration(
-        color: theme.colorScheme.errorContainer,
-        borderRadius: BorderRadius.circular(20),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(children: [
-            Icon(Icons.warning_amber_outlined,
-                color: theme.colorScheme.error, size: 20),
-            const SizedBox(width: 8.0),
-            Expanded(
-                child: Text('部分节点被跳过（${diagnostics.length}）',
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                        color: theme.colorScheme.onErrorContainer,
-                        fontWeight: FontWeight.w500))),
-          ]),
-          _h8,
-          ...diagnostics.map(
-            (message) => Padding(
-              padding: const EdgeInsets.only(bottom: 4.0),
-              child: SelectableText(message,
-                  style: theme.textTheme.bodySmall
-                      ?.copyWith(color: theme.colorScheme.onErrorContainer)),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildSearchItemCard(SearchItem item, int i, ThemeData theme) {
-    final isShowingFragment = _shownFragmentIndex == i;
-    final fragment = _itemFragmentMap[i] ?? '无匹配片段';
-    // Highlights the result whose playback roads are being viewed with a tinted background and border.
-    final selected = _selectedItemIndex == i;
-
-    return Column(children: [
-      Card(
-        margin: const EdgeInsets.only(bottom: 8.0),
-        elevation: 0,
-        color: selected
-            ? theme.colorScheme.primaryContainer
-            : theme.colorScheme.surfaceContainerHighest,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(20),
-          side: selected
-              ? BorderSide(color: theme.colorScheme.primary, width: 1.5)
-              : BorderSide.none,
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: isTesting ? null : () => _onItemTap(i),
-          child: Padding(
-            padding: const EdgeInsets.all(12.0),
-            child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Expanded(
-                          child: Text(
-                            '${i + 1}：${item.name}',
-                            style: theme.textTheme.titleMedium
-                                ?.copyWith(fontWeight: FontWeight.w500),
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                        _buildSrcActions(item, theme),
-                        IconButton(
-                          onPressed:
-                              isTesting ? null : () => _toggleFragment(i),
-                          icon: Icon(
-                            isShowingFragment
-                                ? Icons.keyboard_arrow_up
-                                : Icons.code,
-                            size: 18,
-                            color: theme.colorScheme.primary,
-                          ),
-                          iconSize: 18,
-                          padding: EdgeInsets.zero,
-                          visualDensity: VisualDensity.compact,
-                          constraints: const BoxConstraints.tightFor(
-                            width: 32,
-                            height: 32,
-                          ),
-                          tooltip:
-                              isShowingFragment ? '隐藏匹配片段' : '查看匹配片段',
-                        ),
-                      ]),
-                  _h8,
-                  _buildSrcLine(item, selected, theme),
-                ]),
-          ),
-        ),
-      ),
-      if (isShowingFragment)
-        Padding(
-          padding: const EdgeInsets.only(bottom: 8),
-          child: _codePanel(_formattedRaw(fragment), theme,
-              controller: fragmentScrollController),
-        ),
-    ]);
-  }
-
-  String _getChapterSubtitle() {
-    if (!_hasRun) return '等待开始';
-    if (isTesting) return _hasSearchData ? '正在获取播放线路…' : '等待搜索结果';
-    if (!_hasSearchData) return '等待有效搜索结果';
-    if (!_needChapterParse) return '无需解析章节';
-    if (_chapterLoading) return '正在获取第 ${_selectedItemIndex + 1} 条的播放线路…';
-    if (chapters == null) return '第 ${_selectedItemIndex + 1} 条 · 未获取章节数据';
-    final skipped =
-        chapterDiagnostics.isEmpty ? '' : '，跳过 ${chapterDiagnostics.length} 条';
-    return '第 ${_selectedItemIndex + 1} 条 · 获取到 ${chapters?.length ?? 0} 个播放线路$skipped';
-  }
-
-  /// Card title shows the name picked in the anime-entry list, falling back to the default label.
-  String _getResponseTitle() {
-    final data = searchRes?.data;
-    if (data == null || data.isEmpty) return '响应内容';
-    final index = _selectedItemIndex;
-    if (index < 0 || index >= data.length) return '响应内容';
-    final name = data[index].name.trim();
-    return name.isEmpty ? '响应内容' : name;
-  }
-
-  /// Subtitle of the "response content" card: data type and length (the title already shows the anime name, so the item index is omitted).
-  Widget _buildChapterRawSubtitle(ThemeData theme) {
-    final kind = plugin.chapterMode == RuleMode.api ? 'JSON' : 'HTML';
-    final String text;
-    if (!_hasRun) {
-      text = '等待开始';
-    } else if (isTesting) {
-      text = _hasSearchData ? '正在获取响应…' : '等待搜索结果';
-    } else if (!_hasSearchData) {
-      text = '等待有效搜索结果';
-    } else if (!_needChapterParse) {
-      text = '无需解析章节';
-    } else if (_chapterLoading) {
-      text = '正在获取响应…';
-    } else if (chapterRaw.isEmpty) {
-      text = '未获取到响应';
-    } else {
-      text = '$kind长度：${chapterRaw.length} 字符';
-    }
-    return _buildSubtitleWithElapsed(text, _chapterElapsedMs, theme);
-  }
-
-  Widget _buildChapterRawContent(ThemeData theme) {
-    if (!_needChapterParse) return _buildEmpty('未填写章节规则', theme);
-    if (isTesting || _chapterLoading) return _buildLoading(theme);
-    if (!_hasSearchData) return _buildEmpty('请先解析到有效结果', theme);
-    if (chapterRaw.isEmpty) {
-      return _buildEmpty('未获取到响应内容', theme, isError: true);
-    }
-
-    return Column(
-      children: [
-        _buildDiagnosticsWidget(chapterDiagnostics, theme),
-        _codePanel(_formattedRaw(chapterRaw), theme,
-            controller: chapterRawScrollController),
-      ],
-    );
-  }
-
-  /// Chapter details for a single road: one small card per episode, with three icon buttons
-  /// (in-app browse / open externally / test playback) at the right of the title row; long-press shows a tooltip.
-  Widget _buildRoadChapterList(Road road, ThemeData theme) {
-    if (road.identifier.isEmpty) {
-      return _buildEmpty('这条线路没有章节', theme);
-    }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        for (var i = 0; i < road.identifier.length; i++)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: _buildEpisodeCard(road, i, theme),
-          ),
-      ],
-    );
-  }
-
-  Widget _buildEpisodeCard(Road road, int index, ThemeData theme) {
-    final colors = theme.colorScheme;
-    final name = road.identifier[index];
-    final url = index < road.data.length ? road.data[index] : '';
-    return Material(
-      color: colors.surfaceContainerHighest,
-      borderRadius: BorderRadius.circular(16),
-      clipBehavior: Clip.antiAlias,
-      child: Padding(
-        padding: const EdgeInsets.only(left: 14, right: 8, top: 6, bottom: 8),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    name,
-                    style: theme.textTheme.bodyMedium
-                        ?.copyWith(fontWeight: FontWeight.w500),
-                  ),
-                ),
-                const SizedBox(width: 4),
-                _episodeActionButton(
-                  tooltip: '内部浏览',
-                  icon: Icons.travel_explore_rounded,
-                  onPressed:
-                      url.isEmpty ? null : () => _openEpisodeInternal(road, index),
-                  background: colors.secondaryContainer,
-                  foreground: colors.onSecondaryContainer,
-                ),
-                const SizedBox(width: 4),
-                _episodeActionButton(
-                  tooltip: '外部打开',
-                  icon: Icons.open_in_new,
-                  onPressed:
-                      url.isEmpty ? null : () => _openEpisodeExternal(road, index),
-                  background: colors.secondaryContainer,
-                  foreground: colors.onSecondaryContainer,
-                ),
-                const SizedBox(width: 4),
-                _episodeActionButton(
-                  tooltip: '测试播放',
-                  icon: Icons.play_circle_outline,
-                  onPressed:
-                      url.isEmpty ? null : () => _startTestPlayback(road, index),
-                  background: colors.primaryContainer,
-                  foreground: colors.onPrimaryContainer,
-                ),
-              ],
-            ),
-            if (url.isNotEmpty) ...[
-              const SizedBox(height: 4),
-              InkWell(
-                onTap: () => _copyUrl(url),
-                borderRadius: BorderRadius.circular(6),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 2),
-                  child: Text(
-                    url,
-                    style:
-                        theme.textTheme.bodySmall?.copyWith(color: _linkGreen),
-                  ),
-                ),
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
   }
 
   /// Icon buttons in the top-right corner of an episode card; all three share size and corner radius.
@@ -1089,7 +880,8 @@ class _PluginTestPageState extends State<PluginTestPage>
         ? rawName
         : (matchedItem.nameCn.isNotEmpty
             ? matchedItem.nameCn
-            : matchedItem.name);    context.pushNamed(
+            : matchedItem.name);
+    context.pushNamed(
       '/video/',
       arguments: OnlineVideoPlaybackArgs(
         bangumiItem: bangumiItem,
@@ -1118,5 +910,187 @@ class _PluginTestPageState extends State<PluginTestPage>
     } catch (_) {
       return raw;
     }
+  }
+}
+
+class _StageTile extends StatelessWidget {
+  const _StageTile({
+    required this.icon,
+    required this.value,
+    required this.label,
+    required this.status,
+    required this.selected,
+    required this.vertical,
+    required this.first,
+    required this.last,
+    required this.onTap,
+    this.elapsedMs,
+  });
+
+  final IconData icon;
+  final String? value;
+  final String label;
+  final int? elapsedMs;
+  final _StageStatus status;
+  final bool selected;
+  final bool vertical;
+  final bool first;
+  final bool last;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final failed = status == _StageStatus.failed;
+    final (background, foreground) = failed
+        ? (colors.errorContainer, colors.onErrorContainer)
+        : selected
+            ? (colors.tertiaryContainer, colors.onTertiaryContainer)
+            : (colors.surfaceContainerLow, colors.onSurface);
+    final figure = SizedBox(
+      height: MediaQuery.textScalerOf(context).scale(40),
+      child: Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: switch (value) {
+          _ when status == _StageStatus.running =>
+            const LoadingIndicator(size: 36),
+          null => Icon(icon, size: 28, color: colors.onSurfaceVariant),
+          final value => FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                value,
+                style: text.headlineLarge
+                    ?.copyWith(color: foreground, fontWeight: FontWeight.w700),
+              ),
+            ),
+        },
+      ),
+    );
+    final caption = FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Text(label, style: text.labelLarge?.copyWith(color: foreground)),
+    );
+    return Semantics(
+      selected: selected,
+      child: SpringBuilder(
+        value: selected ? 1 : 0,
+        spring: ExpressiveMotion.fastSpatial,
+        builder: (context, progress, child) {
+          Radius radius(bool outer) => Radius.circular(
+              (outer ? 16 : 4) * (1 - progress) + 28 * progress);
+          return Material(
+            color: background,
+            borderRadius: BorderRadius.only(
+              topLeft: radius(first),
+              topRight: radius(vertical ? first : last),
+              bottomLeft: radius(vertical ? last : first),
+              bottomRight: radius(last),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: child,
+          );
+        },
+        child: InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: vertical
+                ? const EdgeInsets.symmetric(horizontal: 24, vertical: 20)
+                : const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              spacing: 4,
+              children: [
+                figure,
+                caption,
+                if (elapsedMs != null)
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: AlignmentDirectional.centerStart,
+                    child: Text(
+                      '返回时间：$elapsedMs ms',
+                      style: text.labelSmall?.copyWith(
+                        color: _elapsedColor(elapsedMs, foreground),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CodePanel extends StatefulWidget {
+  const _CodePanel({
+    required this.title,
+    required this.code,
+    this.height = 360,
+  });
+
+  final String title;
+  final String code;
+  final double height;
+
+  @override
+  State<_CodePanel> createState() => _CodePanelState();
+}
+
+class _CodePanelState extends State<_CodePanel> {
+  final _scroll = ScrollController();
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  Future<void> _copy() async {
+    try {
+      await Clipboard.setData(ClipboardData(text: widget.code));
+      if (mounted) KazumiDialog.showToast(context: context, message: '已复制');
+    } catch (_) {
+      if (mounted) KazumiDialog.showToast(context: context, message: '复制失败，请重试');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    final colors = Theme.of(context).colorScheme;
+    return Material(
+      color: colors.surfaceContainerHighest,
+      borderRadius: BorderRadius.circular(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 4, 0),
+            child: Row(children: [
+              Expanded(child: Text(widget.title, style: text.titleSmall)),
+              IconButton(
+                tooltip: '复制${widget.title}',
+                onPressed: _copy,
+                icon: const Icon(Icons.copy_rounded, size: 20),
+              ),
+            ]),
+          ),
+          ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: widget.height),
+            child: Scrollbar(
+              controller: _scroll,
+              child: SingleChildScrollView(
+                controller: _scroll,
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+                child: SelectableText(widget.code,
+                    style: text.bodySmall?.copyWith(fontFamily: 'monospace')),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 }

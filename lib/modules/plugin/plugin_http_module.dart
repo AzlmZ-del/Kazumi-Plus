@@ -8,6 +8,9 @@ class PluginHTTPItem {
   /// 规则级「直连」声明，来自 index.json 条目（老索引无此键时为 false）。
   bool directConnection;
 
+  /// 规则是否声明了验证码等反爬流程，由规则文件的 `antiCrawlerConfig` 推导。
+  bool antiCrawlerEnabled;
+
   /// 规则类型（API / XPath / 混合），由规则文件的 `api` 键在生成索引时翻好。
   ///
   /// 老仓库的 index.json 没有这个字段，[fromJson] 会留空串，界面据此不画标签。
@@ -31,11 +34,16 @@ class PluginHTTPItem {
     required this.lastUpdate,
     this.type = '',
     this.directConnection = false,
+    this.antiCrawlerEnabled = false,
     this.repositoryUrl = '',
     this.repositoryLabel = '',
   });
 
   factory PluginHTTPItem.fromJson(Map<String, dynamic> json) {
+    final rawConfig = json['antiCrawlerConfig'];
+    final antiCrawlerEnabled = rawConfig is Map<String, dynamic>
+        ? (rawConfig['enabled'] as bool? ?? false)
+        : (json['antiCrawlerEnabled'] as bool? ?? false);
     return PluginHTTPItem(
       name: json['name'],
       version: json['version'],
@@ -44,6 +52,7 @@ class PluginHTTPItem {
       lastUpdate: json['lastUpdate'] ?? 0,
       type: json['type']?.toString() ?? '',
       directConnection: json['directConnection'] ?? false,
+      antiCrawlerEnabled: antiCrawlerEnabled,
     );
   }
 
@@ -62,6 +71,7 @@ class PluginHTTPItem {
       lastUpdate: lastUpdate,
       type: type,
       directConnection: directConnection,
+      antiCrawlerEnabled: antiCrawlerEnabled,
       repositoryUrl: url,
       repositoryLabel: label,
     );

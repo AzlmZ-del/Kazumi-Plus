@@ -2,7 +2,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:kazumi/services/platform/desktop_window_config.dart';
 
-/// 为 macOS 原生窗口按钮在内容上方留出空间。
+/// Reserves space above content for native macOS window controls.
 class EmbeddedNativeControlArea extends StatelessWidget {
   const EmbeddedNativeControlArea({
     super.key,
@@ -13,15 +13,12 @@ class EmbeddedNativeControlArea extends StatelessWidget {
   final Widget child;
   final bool requireOffset;
 
+  static double get offset =>
+      Platform.isMacOS && DesktopWindowConfig.showWindowButton ? 22 : 0;
+
   @override
-  Widget build(BuildContext context) {
-    final needsOffset =
-        Platform.isMacOS &&
-        requireOffset &&
-        DesktopWindowConfig.showWindowButton;
-    return Padding(
-      padding: needsOffset ? const EdgeInsets.only(top: 22) : EdgeInsets.zero,
-      child: child,
-    );
-  }
+  Widget build(BuildContext context) => Padding(
+    padding: EdgeInsets.only(top: requireOffset ? offset : 0),
+    child: child,
+  );
 }

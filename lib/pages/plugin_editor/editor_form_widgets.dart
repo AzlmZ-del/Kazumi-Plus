@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:kazumi/bean/widget/connected_button_group.dart';
-import 'package:kazumi/pages/plugin_editor/rule_management_widgets.dart';
+import 'package:kazumi/bean/widget/split_list_row.dart';
 
-class EditorTextField extends StatefulWidget {
+class EditorTextField extends StatelessWidget {
   const EditorTextField({
     super.key,
     required this.controller,
@@ -10,7 +10,7 @@ class EditorTextField extends StatefulWidget {
     this.hint,
     this.helper,
     this.maxLines = 1,
-    this.minLines,
+    this.minLines = 1,
   });
 
   final TextEditingController controller;
@@ -18,106 +18,79 @@ class EditorTextField extends StatefulWidget {
   final String? hint;
   final String? helper;
   final int maxLines;
-
-  /// Null fixes the height; otherwise explicit newlines grow it up to [maxLines].
-  final int? minLines;
-
-  @override
-  State<EditorTextField> createState() => _EditorTextFieldState();
-}
-
-class _EditorTextFieldState extends State<EditorTextField> {
-  final _focusNode = FocusNode();
-
-  @override
-  void dispose() {
-    _focusNode.dispose();
-    super.dispose();
-  }
+  final int minLines;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Text(widget.label, style: theme.textTheme.labelLarge),
-        const SizedBox(height: 8),
-        Semantics(label: widget.label, child: _buildField(context, theme)),
-        if (widget.helper != null) ...[
-          const SizedBox(height: 6),
-          Text(
-            widget.helper!,
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
-            ),
-          ),
-        ],
-      ],
-    );
-  }
-
-  Widget _buildField(BuildContext context, ThemeData theme) {
-    final field = TextField(
-      controller: widget.controller,
-      focusNode: _focusNode,
-      maxLines: widget.maxLines,
-      minLines: widget.minLines,
-      autocorrect: false,
-      enableSuggestions: false,
-      // Only the fixed-height script editor uses a monospace typeface.
-      style: widget.minLines == null && widget.maxLines > 1
-          ? theme.textTheme.bodyMedium?.copyWith(fontFamily: 'monospace')
-          : null,
-      decoration: widget.minLines == null
-          ? ruleInputDecoration(context, hint: widget.hint)
-          : InputDecoration.collapsed(hintText: widget.hint),
-    );
-    if (widget.minLines == null) return field;
-    return ListenableBuilder(
-      listenable: _focusNode,
-      builder: (context, child) => GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: _focusNode.requestFocus,
-        child: InputDecorator(
-          decoration: ruleInputDecoration(context).copyWith(
-            contentPadding: const EdgeInsets.symmetric(horizontal: 20),
-          ),
-          isFocused: _focusNode.hasFocus,
-          child: child,
-        ),
-      ),
-      // Natural width prevents soft wrapping; only the text scrolls inside the decoration.
-      child: LayoutBuilder(
-        builder: (context, constraints) => SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: ConstrainedBox(
-            constraints: BoxConstraints(minWidth: constraints.maxWidth),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 18),
-              child: IntrinsicWidth(child: field),
-            ),
-          ),
+    final text = Theme.of(context).textTheme;
+    return Padding(
+      padding: EdgeInsets.only(bottom: helper == null ? 0 : 12),
+      child: TextField(
+        controller: controller,
+        statesController: SplitListRow.statesOf(context),
+        minLines: minLines,
+        maxLines: maxLines,
+        autocorrect: false,
+        enableSuggestions: false,
+        style: maxLines > 1
+            ? text.bodyMedium?.copyWith(fontFamily: 'monospace')
+            : text.bodyLarge,
+        decoration: InputDecoration(
+          labelText: label,
+          hintText: hint ?? '未填写',
+          helperText: helper,
+          helperMaxLines: 4,
+          filled: false,
+          border: InputBorder.none,
+          visualDensity: VisualDensity.standard,
+          floatingLabelBehavior: FloatingLabelBehavior.always,
+          contentPadding:
+              EdgeInsets.fromLTRB(16, 12, 16, helper == null ? 12 : 4),
         ),
       ),
     );
   }
 }
 
-class EditorChoiceGroup<T> extends StatelessWidget {
-  const EditorChoiceGroup({
+class EditorSegmentedField<T> extends StatelessWidget {
+  const EditorSegmentedField({
     super.key,
+    required this.label,
     required this.value,
     required this.segments,
     required this.onChanged,
+    this.description,
   });
 
+  final String label;
   final T value;
   final List<ButtonSegment<T>> segments;
   final ValueChanged<T> onChanged;
+  final String Function(T value)? description;
 
   @override
-  Widget build(BuildContext context) =>
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    final colors = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 8,
+        children: [
+          Text(label,
+              style: text.bodySmall?.copyWith(color: colors.onSurfaceVariant)),
+          _buildSegments(context),
+          if (description != null)
+            Text(description!(value),
+                style:
+                    text.bodySmall?.copyWith(color: colors.onSurfaceVariant)),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSegments(BuildContext context) =>
       LayoutBuilder(builder: (context, constraints) {
         final wrap = constraints.maxWidth <
             segments.length * MediaQuery.textScalerOf(context).scale(76);
@@ -143,67 +116,26 @@ class EditorChoiceGroup<T> extends StatelessWidget {
       });
 }
 
-class EditorSegmentedField<T> extends StatelessWidget {
-  const EditorSegmentedField({
+class EditorSwitchField extends StatelessWidget {
+  const EditorSwitchField({
     super.key,
-    required this.label,
+    required this.title,
+    required this.description,
     required this.value,
-    required this.segments,
     required this.onChanged,
-    this.description,
   });
 
-  final String label;
-  final T value;
-  final List<ButtonSegment<T>> segments;
-  final ValueChanged<T> onChanged;
-  final String Function(T value)? description;
+  final String title;
+  final String description;
+  final bool value;
+  final ValueChanged<bool> onChanged;
 
   @override
-  Widget build(BuildContext context) => Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(label, style: Theme.of(context).textTheme.labelLarge),
-          const SizedBox(height: 8),
-          EditorChoiceGroup<T>(
-              value: value, segments: segments, onChanged: onChanged),
-          if (description != null) ...[
-            const SizedBox(height: 8),
-            Text(description!(value),
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: Theme.of(context).colorScheme.onSurfaceVariant)),
-          ],
-        ],
-      );
-}
-
-class EditorAnimatedSection extends StatelessWidget {
-  const EditorAnimatedSection(
-      {super.key, required this.activeKey, required this.child});
-  final Object activeKey;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) => AnimatedSize(
-        duration: MediaQuery.disableAnimationsOf(context)
-            ? Duration.zero
-            : const Duration(milliseconds: 250),
-        curve: Curves.easeInOutCubicEmphasized,
-        alignment: Alignment.topCenter,
-        child: KeyedSubtree(key: ValueKey<Object>(activeKey), child: child),
-      );
-}
-
-class EditorSubheader extends StatelessWidget {
-  const EditorSubheader({super.key, required this.label});
-  final String label;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.only(top: 24, bottom: 12),
-        child: Text(label,
-            style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                color: Theme.of(context).colorScheme.primary,
-                fontWeight: FontWeight.w600)),
+  Widget build(BuildContext context) => SwitchListTile(
+        statesController: SplitListRow.statesOf(context),
+        title: Text(title),
+        subtitle: Text(description),
+        value: value,
+        onChanged: onChanged,
       );
 }

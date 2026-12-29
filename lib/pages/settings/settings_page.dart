@@ -115,7 +115,7 @@ const List<_SettingsGroup> _settingsGroups = [
         path: '/settings/storage',
       ),
       _SettingsCategory(
-        label: '关于软件',
+        label: '关于',
         description: '版本与开源信息',
         icon: Icons.info_outline_rounded,
         path: '/settings/about',
@@ -210,10 +210,25 @@ class _SettingsPageState extends State<SettingsPage> {
     });
   }
 
-  void _goBack() {
+  /// Honors PopScope, unlike [RouterOutletState.maybePop].
+  NavigatorState? get _outletNavigator {
+    NavigatorState? navigator;
+    void visit(Element element) {
+      if (element case StatefulElement(state: final NavigatorState state)) {
+        navigator = state;
+      } else {
+        element.visitChildElements(visit);
+      }
+    }
+
+    _outletKey.currentContext?.visitChildElements(visit);
+    return navigator;
+  }
+
+  Future<void> _goBack() async {
     if (_backHandler.tryHandle()) return;
-    if (_outletKey.currentState?.maybePop() ?? false) return;
-    _exitSettings();
+    if (await _outletNavigator?.maybePop() ?? false) return;
+    if (mounted) _exitSettings();
   }
 
   void _exitSettings() {

@@ -39,6 +39,11 @@ class SettingsPaneScope extends InheritedWidget {
     return context.dependOnInheritedWidgetOfExactType<SettingsPaneScope>();
   }
 
+  bool hasBackButton(BuildContext context) =>
+      !embedded ||
+      showBackButton ||
+      (ModalRoute.of(context)?.impliesAppBarDismissal ?? false);
+
   @override
   bool updateShouldNotify(SettingsPaneScope oldWidget) {
     return embedded != oldWidget.embedded ||
@@ -73,8 +78,7 @@ class SettingsDetailScaffold extends StatelessWidget {
     if (scope != null && scope.embedded) {
       final paneLeading =
           leading ??
-          ((scope.showBackButton ||
-                  (ModalRoute.of(context)?.impliesAppBarDismissal ?? false))
+          (scope.hasBackButton(context)
               ? BackButton(onPressed: scope.onBack)
               : null);
       appBar = AppBar(
@@ -100,6 +104,7 @@ class SettingsDetailScaffold extends StatelessWidget {
       );
     }
 
+    // Keep routed panes opaque during transitions.
     return Scaffold(
       appBar: appBar,
       body: body,

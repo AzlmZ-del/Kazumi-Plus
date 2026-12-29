@@ -3,7 +3,6 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import 'package:kazumi/bean/card/network_img_layer.dart';
-import 'package:kazumi/bean/card/rule_card.dart';
 import 'package:kazumi/bean/widget/kazumi_menu.dart';
 import 'package:kazumi/bean/widget/tonal_card.dart';
 import 'package:kazumi/modules/download/download_module.dart';
@@ -92,6 +91,20 @@ class DownloadRecordCard extends StatelessWidget {
           ),
         ),
     ];
+    final pluginTag = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: colorScheme.secondaryContainer,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Text(
+        record.pluginName,
+        style: textTheme.labelSmall?.copyWith(
+          color: colorScheme.onSecondaryContainer,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
@@ -137,21 +150,11 @@ class DownloadRecordCard extends StatelessWidget {
                                   onTap: onOpenPlugin,
                                   child: Tooltip(
                                     message: '编辑「${record.pluginName}」规则',
-                                    child: RuleTag(
-                                      label: record.pluginName,
-                                      background:
-                                          colorScheme.secondaryContainer,
-                                      foreground:
-                                          colorScheme.onSecondaryContainer,
-                                    ),
+                                    child: pluginTag,
                                   ),
                                 )
                               else
-                                RuleTag(
-                                  label: record.pluginName,
-                                  background: colorScheme.secondaryContainer,
-                                  foreground: colorScheme.onSecondaryContainer,
-                                ),
+                                pluginTag,
                               for (
                                 var i = 0;
                                 i < summaryItems.length;
