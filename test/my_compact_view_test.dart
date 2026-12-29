@@ -38,7 +38,8 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('近 7 天观看'), findsOneWidget);
+    expect(find.text('5'), findsOneWidget);
+    expect(find.text('集'), findsOneWidget);
     expect(find.text('2 部番剧 · 5 集'), findsOneWidget);
     expect(find.text('4 集'), findsOneWidget);
     expect(find.text('3 条'), findsOneWidget);
