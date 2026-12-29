@@ -3,6 +3,7 @@ import 'package:kazumi/bean/widget/split_list_row.dart';
 import 'package:kazumi/bean/widget/state_presentation.dart';
 import 'package:kazumi/plugins/anti_crawler_config.dart';
 import 'package:kazumi/plugins/api_rule_config.dart';
+import 'package:kazumi/utils/keyboard.dart';
 import 'package:material_new_shapes/material_new_shapes.dart';
 
 abstract final class RuleModeText {
@@ -28,32 +29,6 @@ abstract final class CaptchaTypeText {
 String ruleHostOf(String url) {
   final host = Uri.tryParse(url)?.host ?? '';
   return host.isEmpty ? url : host;
-}
-
-/// List-detail layout for panes that [fits] accepts.
-class RuleTwoPane extends StatelessWidget {
-  const RuleTwoPane({super.key, required this.leading, required this.detail});
-
-  final Widget leading;
-  final Widget detail;
-
-  static bool fits(BoxConstraints constraints) => constraints.maxWidth >= 720;
-
-  @override
-  Widget build(BuildContext context) => Scaffold(
-        body: LayoutBuilder(
-          builder: (context, constraints) => Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              SizedBox(
-                width: (constraints.maxWidth * 0.42).clamp(320, 420),
-                child: leading,
-              ),
-              Expanded(child: detail),
-            ],
-          ),
-        ),
-      );
 }
 
 class RuleRowTitle extends StatelessWidget {
@@ -169,6 +144,7 @@ class RuleSearchField extends StatelessWidget {
           padding: const WidgetStatePropertyAll(
               EdgeInsetsDirectional.only(start: 16, end: 4)),
           textInputAction: TextInputAction.search,
+          onTap: reopenKeyboard,
           onChanged: onChanged,
           leading: const Icon(Icons.search_rounded),
           trailing: [

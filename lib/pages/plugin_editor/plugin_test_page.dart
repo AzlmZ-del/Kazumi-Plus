@@ -12,6 +12,7 @@ import 'package:kazumi/bean/widget/error_widget.dart';
 import 'package:kazumi/bean/widget/expressive_motion.dart';
 import 'package:kazumi/bean/widget/loading_indicator.dart';
 import 'package:kazumi/bean/widget/split_list_row.dart';
+import 'package:kazumi/bean/widget/two_pane_layout.dart';
 import 'package:kazumi/modules/bangumi/bangumi_item.dart';
 import 'package:kazumi/modules/roads/road_module.dart';
 import 'package:kazumi/modules/search/plugin_search_module.dart';
@@ -23,6 +24,7 @@ import 'package:kazumi/plugins/api_rule_config.dart';
 import 'package:kazumi/plugins/plugins.dart';
 import 'package:kazumi/request/apis/bangumi_api.dart';
 import 'package:kazumi/services/logging/logger.dart';
+import 'package:kazumi/utils/keyboard.dart';
 import 'package:kazumi/utils/speed_tier.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -266,7 +268,7 @@ class _PluginTestPageState extends State<PluginTestPage>
   @override
   Widget build(BuildContext context) => LayoutBuilder(
         builder: (context, constraints) {
-          final twoPane = RuleTwoPane.fits(constraints);
+          final twoPane = TwoPaneLayout.fits(constraints);
           final controls = [
             SettingsLargeAppBar(
               title: '测试规则',
@@ -307,7 +309,7 @@ class _PluginTestPageState extends State<PluginTestPage>
               ]),
             );
           }
-          return RuleTwoPane(
+          return TwoPaneLayout(
             leading: CustomScrollView(slivers: controls),
             detail: CustomScrollView(
               key: ValueKey(_stage),
@@ -338,6 +340,7 @@ class _PluginTestPageState extends State<PluginTestPage>
       padding: const WidgetStatePropertyAll(
           EdgeInsetsDirectional.only(start: 20, end: 8)),
       textInputAction: TextInputAction.search,
+      onTap: reopenKeyboard,
       onSubmitted: (_) => _startTest(),
       leading: const Icon(Icons.search_rounded),
       // The search bar tints icons without a color.

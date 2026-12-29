@@ -9,6 +9,7 @@ import 'package:kazumi/bean/widget/floating_toolbar.dart';
 import 'package:kazumi/bean/widget/loading_indicator.dart';
 import 'package:kazumi/bean/widget/split_list_row.dart';
 import 'package:kazumi/bean/widget/state_presentation.dart';
+import 'package:kazumi/bean/widget/two_pane_layout.dart';
 import 'package:kazumi/pages/plugin_editor/rule_dialogs.dart';
 import 'package:kazumi/pages/plugin_editor/rule_management_widgets.dart';
 import 'package:kazumi/pages/plugin_editor/editor_form_widgets.dart';
@@ -849,7 +850,7 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
   @override
   Widget build(BuildContext context) => LayoutBuilder(
         builder: (context, constraints) {
-          final twoPane = RuleTwoPane.fits(constraints);
+          final twoPane = TwoPaneLayout.fits(constraints);
           final creating = widget.plugin.name.isEmpty;
           final appBar = SettingsLargeAppBar(
             title: creating ? _RuleEditorText.createRule : widget.plugin.name,
@@ -877,7 +878,7 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
               ]),
             );
           }
-          return RuleTwoPane(
+          return TwoPaneLayout(
             leading: CustomScrollView(slivers: [
               appBar,
               SliverPadding(

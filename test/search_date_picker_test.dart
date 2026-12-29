@@ -132,7 +132,7 @@ void main() {
       end: DateTime(2026, 1, 3),
     );
     Future<void> openPicker() async {
-      final custom = find.text('自定义日期');
+      final custom = find.byTooltip('自定义日期');
       await tester.ensureVisible(custom);
       await tester.tap(custom);
       await tester.pumpAndSettle();
@@ -142,8 +142,11 @@ void main() {
       expect(picker.initialDateRange, range);
     }
 
-    await tester.enterText(find.byType(TextField).first, query);
-    await tester.tap(find.text('按条件查找'));
+    final input = find.descendant(
+      of: find.byType(SearchBar), matching: find.byType(TextField),
+    );
+    await tester.enterText(input, query);
+    await tester.testTextInput.receiveAction(TextInputAction.search);
     await tester.pumpAndSettle();
     for (var round = 0; round < 2; round++) {
       await openPicker();
@@ -153,13 +156,14 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('2026-01-01 至 2026-01-03'), findsWidgets);
     }
-    await tester.tap(find.text('查看结果'));
+    await tester.pump(const Duration(milliseconds: 350));
     await tester.pumpAndSettle();
     expect(controller.submitted, query);
     final state = SearchParser(controller.submitted!).toFilterState();
     expect(state.dateRange!.end, '2026-01-03');
     expect(state.effectiveDateRange!.end, '2026-01-04');
-    await tester.tap(find.byTooltip('筛选番剧'));
+    await tester.enterText(input, controller.submitted!);
+    await tester.testTextInput.receiveAction(TextInputAction.search);
     await tester.pumpAndSettle();
     await openPicker();
     Navigator.of(tester.element(find.byType(DateRangePickerDialog))).pop();

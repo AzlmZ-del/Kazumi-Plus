@@ -26,6 +26,10 @@ abstract class _SearchPageController with Store {
 
   int _searchOffset = 0;
   int _searchGeneration = 0;
+  String? _recordedInput;
+
+  @observable
+  SearchFilterState filters = const SearchFilterState();
 
   final _searchAuthError = Observable<BangumiSearchAuthError?>(null);
   BangumiSearchAuthError? get searchAuthError => _searchAuthError.value;
@@ -78,7 +82,13 @@ abstract class _SearchPageController with Store {
       _searchOffset = 0;
       hasMoreSearchResults = true;
       if (!_collectRepository.getPrivateMode() && input.trim().isNotEmpty) {
+        final previous = _recordedInput;
+        if (type == 'refine' && previous != null) {
+          await _searchHistoryRepository.deleteDuplicates(previous);
+        }
         await _searchHistoryRepository.deleteDuplicates(input);
+        if (generation != _searchGeneration) return;
+        _recordedInput = input;
         if (_searchHistoryRepository.isHistoryFull(10)) {
           await _searchHistoryRepository.deleteOldest();
         }
@@ -136,10 +146,12 @@ abstract class _SearchPageController with Store {
       }
     } while (hasMoreSearchResults && pagesFetched < _maxPagesPerSearch);
     isLoading = false;
-    isTimeOut =
-        searchAuthError == null &&
-        bangumiList.isEmpty &&
-        (pagesFetched == 0 || !hasMoreSearchResults);
+    isTimeOut = searchAuthError == null && bangumiList.isEmpty && pagesFetched == 0;
+  }
+
+  @action
+  void setFilters(SearchFilterState value) {
+    filters = value;
   }
 
   @action
