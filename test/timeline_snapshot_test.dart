@@ -8,6 +8,7 @@ import 'package:kazumi/modules/bangumi/bangumi_tag.dart';
 import 'package:kazumi/modules/bangumi/site_schedule.dart';
 import 'package:kazumi/modules/bangumi/timeline_snapshot.dart';
 import 'package:kazumi/services/anime_schedule/timeline_snapshot_service.dart';
+import 'package:kazumi/services/logging/logger.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 
 class _Paths extends PathProviderPlatform {
@@ -95,6 +96,7 @@ void main() {
     PathProviderPlatform.instance = _Paths(root.path);
   });
   tearDownAll(() async {
+    await KazumiLogOutput.flush();
     PathProviderPlatform.instance = originalPaths;
     await root.delete(recursive: true);
   });

@@ -97,6 +97,9 @@ class KazumiLogOutput extends LogOutput {
   static final Lock _logLock = Lock();
   static String? _logFilePath;
 
+  // Queue behind pending writes before removing the log directory.
+  static Future<void> flush() => _logLock.synchronized<void>(() {});
+
   static Future<String> _getLogFilePath() async {
     if (_logFilePath != null) return _logFilePath!;
 
