@@ -1,12 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:kazumi/bean/widget/expressive_motion.dart';
 import 'package:material_new_shapes/material_new_shapes.dart';
-
-/// Shared icon edge length for [StateActionButton] (18dp); all icon call sites
-/// follow it.
-///
-/// M3's 20dp reads 30% bulkier than MiSans CJK ink beside it (`0.92 × fontSize`,
-/// 12.9dp at 14sp), because Material Icons glyphs nearly fill the box.
-const double kStateActionButtonIconSize = 18;
 
 class StateIconBadge extends StatelessWidget {
   const StateIconBadge({
@@ -30,17 +24,17 @@ class StateIconBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ExcludeSemantics(
-    child: ClipPath(
-      clipper: _StateShapeClipper(shape ?? MaterialShapes.cookie4Sided),
-      child: ColoredBox(
-        color: backgroundColor,
-        child: SizedBox.square(
-          dimension: size,
-          child: Icon(icon, size: iconSize, color: foregroundColor),
+        child: ClipPath(
+          clipper: _StateShapeClipper(shape ?? MaterialShapes.cookie4Sided),
+          child: ColoredBox(
+            color: backgroundColor,
+            child: SizedBox.square(
+              dimension: size,
+              child: Icon(icon, size: iconSize, color: foregroundColor),
+            ),
+          ),
         ),
-      ),
-    ),
-  );
+      );
 }
 
 class _StateShapeClipper extends CustomClipper<Path> {
@@ -50,9 +44,8 @@ class _StateShapeClipper extends CustomClipper<Path> {
   static final _paths = Expando<Path>();
 
   @override
-  Path getClip(Size size) => (_paths[shape] ??= shape.toPath()).transform(
-    Matrix4.diagonal3Values(size.width, size.height, 1).storage,
-  );
+  Path getClip(Size size) => (_paths[shape] ??= shape.toPath())
+      .transform(Matrix4.diagonal3Values(size.width, size.height, 1).storage);
 
   @override
   bool shouldReclip(_StateShapeClipper oldClipper) => oldClipper.shape != shape;
@@ -64,9 +57,7 @@ class StateActionButton extends StatelessWidget {
     required this.onPressed,
     required this.text,
     this.icon,
-    this.iconSize = kStateActionButtonIconSize,
     this.reserveText,
-    this.style,
   }) : _tonal = false;
 
   const StateActionButton.tonal({
@@ -74,26 +65,15 @@ class StateActionButton extends StatelessWidget {
     required this.onPressed,
     required this.text,
     this.icon,
-    this.iconSize = kStateActionButtonIconSize,
     this.reserveText,
-    this.style,
   }) : _tonal = true;
 
   final VoidCallback? onPressed;
   final String text;
   final IconData? icon;
 
-  /// Icon edge length, defaulting to [kStateActionButtonIconSize].
-  ///
-  /// Set here rather than via `ButtonStyle.iconSize`: the `Icon` in `build` passes
-  /// `size`, overriding the `IconTheme` (`button_style_button.dart:553`).
-  final double iconSize;
-
   /// Reserves label space for a longer status without changing button size.
   final String? reserveText;
-
-  /// Overrides the default [styleOf]; used where callers need one shared spec.
-  final ButtonStyle? style;
   final bool _tonal;
 
   /// Round at rest and squarer while pressed; [medium] is the 56dp size.
@@ -101,15 +81,12 @@ class StateActionButton extends StatelessWidget {
     return ButtonStyle(
       minimumSize: WidgetStatePropertyAll(Size(64, medium ? 56 : 48)),
       padding: WidgetStatePropertyAll(
-        EdgeInsets.symmetric(horizontal: medium ? 24 : 16, vertical: 12),
-      ),
-      shape: WidgetStateProperty.resolveWith(
-        (states) => states.contains(WidgetState.pressed)
-            ? RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(medium ? 12 : 8),
-              )
-            : const StadiumBorder(),
-      ),
+          EdgeInsets.symmetric(horizontal: medium ? 24 : 16, vertical: 12)),
+      shape: WidgetStateProperty.resolveWith((states) =>
+          states.contains(WidgetState.pressed)
+              ? RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(medium ? 12 : 8))
+              : const StadiumBorder()),
       animationDuration: MediaQuery.disableAnimationsOf(context)
           ? Duration.zero
           : const Duration(milliseconds: 200),
@@ -122,8 +99,8 @@ class StateActionButton extends StatelessWidget {
     final label = Text(text, textAlign: TextAlign.center);
     return button(
       onPressed: onPressed,
-      style: style ?? styleOf(context),
-      icon: icon == null ? null : Icon(icon, size: iconSize),
+      style: styleOf(context),
+      icon: icon == null ? null : Icon(icon, size: 20),
       label: reserveText == null
           ? label
           : Stack(
@@ -139,6 +116,64 @@ class StateActionButton extends StatelessWidget {
                 label,
               ],
             ),
+    );
+  }
+}
+
+/// Springs a button between the resting and pressed shapes of [style].
+class SpringButtonShape extends StatefulWidget {
+  const SpringButtonShape({
+    super.key,
+    required this.style,
+    required this.builder,
+  });
+
+  final ButtonStyle style;
+  final Widget Function(ButtonStyle style, WidgetStatesController states)
+      builder;
+
+  @override
+  State<SpringButtonShape> createState() => _SpringButtonShapeState();
+}
+
+class _SpringButtonShapeState extends State<SpringButtonShape> {
+  final _states = WidgetStatesController();
+  bool _pressed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _states.addListener(_handleStates);
+  }
+
+  @override
+  void dispose() {
+    _states.dispose();
+    super.dispose();
+  }
+
+  void _handleStates() => runOutsideBuild(() {
+        if (!mounted) return;
+        final pressed = _states.value.contains(WidgetState.pressed);
+        if (pressed != _pressed) setState(() => _pressed = pressed);
+      });
+
+  @override
+  Widget build(BuildContext context) {
+    final shape = widget.style.shape!;
+    final rest = shape.resolve(const {});
+    final pressed = shape.resolve(const {WidgetState.pressed});
+    return SpringBuilder(
+      value: _pressed ? 1 : 0,
+      spring: ExpressiveMotion.fastSpatial,
+      builder: (context, press, _) => widget.builder(
+        widget.style.copyWith(
+          shape:
+              WidgetStatePropertyAll(OutlinedBorder.lerp(rest, pressed, press)),
+          animationDuration: Duration.zero,
+        ),
+        _states,
+      ),
     );
   }
 }

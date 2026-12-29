@@ -459,7 +459,6 @@ class _BangumiWebLoginCardState extends State<BangumiWebLoginCard> {
 
   @override
   Widget build(BuildContext context) => TonalCard(
-    elevation: kSyncCardElevation,
     child: ExpansionTile(
       controller: _tileController,
       // Always collapsed by default, logged in or not: this card is usually just
@@ -568,35 +567,22 @@ class _BangumiWebLoginCardState extends State<BangumiWebLoginCard> {
       // `childrenPadding`'s 12dp, so the same 16dp is added here.
       Padding(
         padding: const EdgeInsets.symmetric(horizontal: _buttonInset),
-        // The two buttons split the row evenly and share the height
-        // `kSyncBundledButtonHeight`.
-        // `Expanded` + `SizedBox(height:)` is used instead of `stretch`: the
-        // `_InputPadding` inside `FilledButton` loosens the constraint to "at most
-        // the parent width", so stretch alone cannot reach full width; `Expanded`
-        // must provide the tight width and `SizedBox` only pins the height.
+        // The two buttons split the row evenly using the shared button style.
         child: Row(
           children: [
             Expanded(
-              child: SizedBox(
-                height: kSyncBundledButtonHeight,
-                child: StateActionButton.tonal(
-                  onPressed: _busy ? null : _validate,
-                  text: '重新检查',
-                  icon: Icons.refresh_rounded,
-                  style: syncBundledButtonStyle(context),
-                ),
+              child: StateActionButton.tonal(
+                onPressed: _busy ? null : _validate,
+                text: '重新检查',
+                icon: Icons.refresh_rounded,
               ),
             ),
             const SizedBox(width: 12),
             Expanded(
-              child: SizedBox(
-                height: kSyncBundledButtonHeight,
-                child: StateActionButton.tonal(
-                  onPressed: _busy ? null : _logout,
-                  text: '退出登录',
-                  icon: Icons.logout_rounded,
-                  style: syncBundledButtonStyle(context),
-                ),
+              child: StateActionButton.tonal(
+                onPressed: _busy ? null : _logout,
+                text: '退出登录',
+                icon: Icons.logout_rounded,
               ),
             ),
           ],
@@ -718,14 +704,10 @@ class _BangumiWebLoginCardState extends State<BangumiWebLoginCard> {
             const Expanded(child: SizedBox.shrink()),
             const SizedBox(width: 12),
             Expanded(
-              child: SizedBox(
-                height: kSyncBundledButtonHeight,
-                child: StateActionButton.tonal(
-                  onPressed: _busy ? null : _login,
-                  text: _loggingIn ? '正在登录…' : '登录并保存',
-                  icon: Icons.login_rounded,
-                  style: syncBundledButtonStyle(context),
-                ),
+              child: StateActionButton.tonal(
+                onPressed: _busy ? null : _login,
+                text: _loggingIn ? '正在登录…' : '登录并保存',
+                icon: Icons.login_rounded,
               ),
             ),
           ],

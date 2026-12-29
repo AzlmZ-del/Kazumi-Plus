@@ -96,7 +96,6 @@ class DownloadRecordCard extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
       child: TonalCard(
-        elevation: 1.5,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [

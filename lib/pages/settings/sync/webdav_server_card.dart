@@ -216,7 +216,6 @@ class _WebDavServerCardState extends State<WebDavServerCard> {
     final expanded = _expanded ?? !configured;
 
     return TonalCard(
-      elevation: kSyncCardElevation,
       child: ExpansionTile(
         // 未配置时直接展开，省掉一次「点开再填」；
         // 只在首帧读一次，之后由 `_expanded` 接管。
@@ -340,9 +339,7 @@ class _WebDavServerCardState extends State<WebDavServerCard> {
     );
   }
 
-  /// 卡片头部的【测试连接】小按钮，样式与「Bangumi 账号」那颗完全一致：
-  /// `StateActionButton.tonal` + `syncHeaderButtonStyle`，压到 28dp 高、12sp 字号，
-  /// 塞进 72dp 的头部里不会把它撑高。
+  /// 卡片头部的【测试连接】按钮，使用共享的 `StateActionButton.tonal` 样式。
   ///
   /// 文案三态与 Bangumi 那颗对齐：测试中 → 重试连接（上次失败）→ 测试连接。
   Widget _testButton() {
@@ -351,13 +348,9 @@ class _WebDavServerCardState extends State<WebDavServerCard> {
         : _testFailed
         ? '重试连接'
         : '测试连接';
-    return SizedBox(
-      height: 28,
-      child: StateActionButton.tonal(
-        onPressed: _testing || _busy ? null : _testConnection,
-        text: label,
-        style: syncHeaderButtonStyle(context),
-      ),
+    return StateActionButton.tonal(
+      onPressed: _testing || _busy ? null : _testConnection,
+      text: label,
     );
   }
 }

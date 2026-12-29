@@ -222,7 +222,6 @@ class _LocalBackupDirectoryCardState extends State<LocalBackupDirectoryCard> {
     final expanded = _expanded ?? !configured;
 
     return TonalCard(
-      elevation: kSyncCardElevation,
       child: ExpansionTile(
         controller: _tileController,
         initiallyExpanded: !configured,
@@ -263,37 +262,25 @@ class _LocalBackupDirectoryCardState extends State<LocalBackupDirectoryCard> {
                   ),
                 ),
               ),
-              // Identical button group to the web login card: two equal halves split the row,
-              // same `kSyncBundledButtonHeight`, 16dp inset aligning with the card divider,
-              // and only disabled while busy (label swaps shift width, so no `reserveText`).
-              // Uses `Expanded` + `SizedBox(height:)` instead of stretch, same reason as there:
-              // `FilledButton`'s inner `_InputPadding` loosens constraints, so `Expanded`
-              // must supply the tight width.
+              // Two equal halves split the row, with a 16dp inset aligning with the
+              // card divider and buttons using the shared action style.
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: _buttonInset),
                 child: Row(
                   children: [
                     Expanded(
-                      child: SizedBox(
-                        height: kSyncBundledButtonHeight,
-                        child: StateActionButton.tonal(
-                          onPressed: _busy ? null : _save,
-                          text: '保存目录',
-                          icon: Icons.check_rounded,
-                          style: syncBundledButtonStyle(context),
-                        ),
+                      child: StateActionButton.tonal(
+                        onPressed: _busy ? null : _save,
+                        text: '保存目录',
+                        icon: Icons.check_rounded,
                       ),
                     ),
                     const SizedBox(width: 12),
                     Expanded(
-                      child: SizedBox(
-                        height: kSyncBundledButtonHeight,
-                        child: StateActionButton.tonal(
-                          onPressed: _busy ? null : _select,
-                          text: '选择目录',
-                          icon: Icons.folder_open_rounded,
-                          style: syncBundledButtonStyle(context),
-                        ),
+                      child: StateActionButton.tonal(
+                        onPressed: _busy ? null : _select,
+                        text: '选择目录',
+                        icon: Icons.folder_open_rounded,
                       ),
                     ),
                   ],
@@ -499,7 +486,6 @@ class _LocalBackupSettingsCardState extends State<LocalBackupSettingsCard> {
     final canAct = !_busy;
 
     return TonalCard(
-      elevation: kSyncCardElevation,
       child: ExpansionTile(
         controller: _tileController,
         initiallyExpanded: _expanded,

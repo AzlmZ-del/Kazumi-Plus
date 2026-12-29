@@ -236,7 +236,6 @@ class _BangumiSyncPageState extends State<BangumiSyncPage> {
               const BangumiWebLoginCard(),
               _syncControls(configured, enabled),
               TonalCard(
-                elevation: kSyncCardElevation,
                 child: ExpansionTile(
                   shape: const Border(),
                   collapsedShape: const Border(),
@@ -327,7 +326,6 @@ class _BangumiSyncPageState extends State<BangumiSyncPage> {
   /// Match the other `TonalCard` and `ExpansionTile` headers at 72dp;
   /// the header switch controls sync, and expanding reveals the sync action.
   Widget _syncControls(bool configured, bool enabled) => TonalCard(
-    elevation: kSyncCardElevation,
     child: ExpansionTile(
       shape: const Border(),
       collapsedShape: const Border(),
@@ -428,7 +426,6 @@ class _BangumiSyncPageState extends State<BangumiSyncPage> {
   }
 
   Widget _accountCard(bool configured) => TonalCard(
-    elevation: kSyncCardElevation,
     child: ExpansionTile(
       controller: _accountController,
       initiallyExpanded: !configured,
@@ -508,31 +505,22 @@ class _BangumiSyncPageState extends State<BangumiSyncPage> {
         // inside the 12dp content padding.
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: _buttonInset),
-          // Match the web login actions with equal widths and `kSyncBundledButtonHeight`.
-          // Use `Expanded` and `SizedBox` because FilledButton `_InputPadding` relaxes
-          // stretch constraints; the unfilled `TextButton.icon` still needs half the row.
+          // Keep the paired actions at equal widths with the shared button style.
           child: Row(
             children: [
               Expanded(
-                child: SizedBox(
-                  height: kSyncBundledButtonHeight,
-                  child: TextButton.icon(
-                    onPressed: _busy ? null : _getToken,
-                    icon: const Icon(Icons.open_in_new_rounded, size: 18),
-                    label: const Text('获取授权码'),
-                  ),
+                child: TextButton.icon(
+                  onPressed: _busy ? null : _getToken,
+                  icon: const Icon(Icons.open_in_new_rounded, size: 18),
+                  label: const Text('获取授权码'),
                 ),
               ),
               const SizedBox(width: 12),
               Expanded(
-                child: SizedBox(
-                  height: kSyncBundledButtonHeight,
-                  child: StateActionButton.tonal(
-                    onPressed: _busy ? null : _saveToken,
-                    text: _action == _BangumiAction.verify ? '正在验证…' : '验证并保存',
-                    icon: Icons.check_rounded,
-                    style: syncBundledButtonStyle(context),
-                  ),
+                child: StateActionButton.tonal(
+                  onPressed: _busy ? null : _saveToken,
+                  text: _action == _BangumiAction.verify ? '正在验证…' : '验证并保存',
+                  icon: Icons.check_rounded,
                 ),
               ),
             ],
@@ -543,21 +531,15 @@ class _BangumiSyncPageState extends State<BangumiSyncPage> {
     ),
   );
 
-  /// Keep the tonal connection action at 28dp high with 8dp horizontal padding
-  /// and 12sp text so it fits within the 72dp card header.
   Widget _testConnectButton() {
     final label = _action == _BangumiAction.connect || _bangumi.isConnecting
         ? '连接中…'
         : _bangumi.lastError != null
         ? '重试连接'
         : '测试连接';
-    return SizedBox(
-      height: 28,
-      child: StateActionButton.tonal(
-        onPressed: _busy ? null : () => _connect(_bangumi.ping),
-        text: label,
-        style: syncHeaderButtonStyle(context),
-      ),
+    return StateActionButton.tonal(
+      onPressed: _busy ? null : () => _connect(_bangumi.ping),
+      text: label,
     );
   }
 }

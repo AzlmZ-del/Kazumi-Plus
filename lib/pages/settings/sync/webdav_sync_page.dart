@@ -275,7 +275,6 @@ class _WebDavSyncPageState extends State<WebDavSyncPage> {
     final subtitle = configured ? null : '请先配置服务器';
 
     return TonalCard(
-      elevation: kSyncCardElevation,
       child: ExpansionTile(
         controller: _enableController,
         initiallyExpanded: _expanded,
