@@ -95,8 +95,12 @@ class _Fixture {
   late final controller = TimelineController(_Collect(), snapshots: snapshots);
 }
 
-Future<void> _mount(WidgetTester tester, _Fixture fixture) async {
-  tester.view.physicalSize = const Size(1100, 1000);
+Future<void> _mount(
+  WidgetTester tester,
+  _Fixture fixture, {
+  Size size = const Size(1100, 1000),
+}) async {
+  tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
@@ -273,6 +277,53 @@ void main() {
     expect(find.text('番剧2'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  for (final width in [420.0, 1100.0]) {
+    testWidgets('cached season resets day and header offsets at width $width', (
+      tester,
+    ) async {
+      final fixture = _Fixture();
+      final previous = DateTime(fixture.today.year - 1);
+      fixture.calendar = (_) async => fixture.days(List.generate(16, (i) => i + 1));
+      final cached = await fixture.snapshots.load(previous);
+      await _mount(tester, fixture, size: Size(width, 900));
+      await tester.pumpAndSettle();
+
+      final compact = width < 600;
+      final bar = tester.widget<AppBar>(find.byType(AppBar));
+      expect(bar.bottom != null, compact);
+      final day = find.byKey(PageStorageKey('timeline-day-${fixture.today.weekday - 1}'));
+      ScrollPosition dayPosition() => tester.state<ScrollableState>(
+        find.descendant(of: day, matching: find.byType(Scrollable)).first,
+      ).position;
+      final tabs = find.byType(TabBar);
+      final top = tester.getTopLeft(tabs).dy;
+      final picker = find.byTooltip('切换放送季度');
+      final open = tester.widget<InkWell>(
+        find.descendant(of: picker, matching: find.byType(InkWell)),
+      ).onTap!;
+      await tester.drag(day, const Offset(0, -420));
+      await tester.pumpAndSettle();
+      expect(dayPosition().pixels, greaterThan(0));
+      if (compact) {
+        expect(tester.getTopLeft(tabs).dy, top);
+        await tester.tap(picker);
+      } else {
+        expect(tester.getTopLeft(tabs).dy, lessThan(top));
+        // The wide picker is offscreen while the week bar is pinned.
+        open();
+      }
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(TextButton, '冬季').at(1));
+      await tester.pumpAndSettle();
+
+      expect(fixture.controller.snapshot, same(cached));
+      expect(fixture.calendarCalls, 2);
+      expect(dayPosition().pixels, 0);
+      expect(tester.getTopLeft(tabs).dy, top);
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets('fresh preloaded cache appears without another request', (
     tester,
