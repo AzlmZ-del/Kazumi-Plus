@@ -20,11 +20,15 @@ class _Engine implements DownloadRemuxEngine {
     String output, {
     void Function(double progress)? onProgress,
     void Function(int done, int total)? onSegments,
+    void Function(DownloadRemuxStage stage)? onStage,
   }) async {
     this.onProgress = onProgress;
+    if (fail) {
+      await File(output).writeAsString('other writer');
+      throw StateError('output already exists');
+    }
     await File(output).writeAsBytes([0, 0, 0, 24, 102, 116, 121, 112]);
     if (cancelDuring) job!.cancelled = true;
-    if (fail) throw StateError('native failure');
   }
 }
 
@@ -140,6 +144,14 @@ void main() {
         ),
         throwsA(anything),
       );
+      final temporary = File(
+        path.join(episodeDir.parent.path, '.第01集.test.partial.mp4'),
+      );
+      if (mode == 'native failure') {
+        expect(await temporary.readAsString(), 'other writer');
+      } else {
+        expect(await temporary.exists(), isFalse);
+      }
       expect(episode.localM3u8Path, original);
       expect(episode.progressPercent, 1);
       expect(await File(original).exists(), isTrue);
@@ -159,6 +171,51 @@ void main() {
       );
     });
   }
+
+  test('a failed HLS rollback preserves both media and cache copies', () async {
+    final original = episode.localM3u8Path;
+    final output = path.join(episodeDir.parent.path, '第01集.mp4');
+    final writes = <String>[];
+    final service = DownloadRemuxService(engine);
+    await expectLater(
+      service.convert(
+        job: job,
+        episode: episode,
+        stem: '第01集',
+        persist: (value) async {
+          writes.add(value.localM3u8Path);
+          if (writes.length == 1) {
+            await service.cancel(job);
+          } else {
+            throw StateError('rollback failed');
+          }
+        },
+      ),
+      throwsStateError,
+    );
+    expect(writes, [output, original]);
+    expect(episode.localM3u8Path, original);
+    expect(await File(original).exists(), isTrue);
+    expect(await File(output).exists(), isTrue);
+    expect(await File(path.join(episodeDir.path, 'seg_00000.ts')).exists(), isTrue);
+    for (final dir in [episodeDir, episodeDir.parent]) {
+      final cache = File(path.join(dir.path, '第01集.danmaku.json'));
+      expect(await cache.readAsString(), '{"danmakus":[]}');
+    }
+  });
+
+  test('direct download temporary files reserve their output names', () async {
+    final partial = await File(
+      path.join(episodeDir.parent.path, '第01集.mp4.tmp'),
+    ).writeAsString('downloading');
+    await DownloadRemuxService(
+      engine,
+    ).convert(job: job, episode: episode, stem: '第01集', persist: (_) async {});
+    expect(episode.downloadFileStem, '第01集_2');
+    expect(await partial.readAsString(), 'downloading');
+    expect(await File(path.join(episodeDir.parent.path, '第01集.mp4')).exists(), isFalse);
+  });
+
   test(
     'orphan cache reserves its name and named cache wins over legacy cache',
     () async {

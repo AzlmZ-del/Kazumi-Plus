@@ -2,6 +2,7 @@ package com.example.kazumi
 
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
@@ -12,6 +13,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class DownloadRemuxHandler(private val channel: MethodChannel) : MethodChannel.MethodCallHandler {
     companion object {
         const val CHANNEL = "com.predidit.kazumi/download_remux"
+        private const val TAG = "DownloadRemuxHandler"
     }
 
     private class Job(val id: String, val input: File, val output: File, val result: MethodChannel.Result) {
@@ -36,7 +38,7 @@ class DownloadRemuxHandler(private val channel: MethodChannel) : MethodChannel.M
                 val source = File(input)
                 val target = File(output)
                 if (!source.isAbsolute || !target.isAbsolute ||
-                    source.extension.lowercase() != "m3u8" || target.extension.lowercase() != "mp4") {
+                    source.extension.lowercase() != "m3u8" || !target.name.endsWith(".partial.mp4")) {
                     result.error("INVALID_ARGUMENT", "输入必须是本地播放列表，输出必须是 MP4 临时文件", null)
                     return
                 }
@@ -59,44 +61,49 @@ class DownloadRemuxHandler(private val channel: MethodChannel) : MethodChannel.M
     fun dispose() {
         disposed = true
         jobs.values.forEach { it.cancelled.set(true) }
-        // Queued jobs settle their results and clean only their own output.
         worker.shutdown()
         channel.setMethodCallHandler(null)
     }
 
+    private fun event(job: Job, method: String, values: Map<String, Any>) {
+        main.post {
+            if (!disposed && !job.cancelled.get() && jobs[job.id] === job) {
+                channel.invokeMethod(method, values + ("id" to job.id))
+            }
+        }
+    }
+
     private fun run(job: Job) {
+        var stage = "remuxing"
         try {
-            val summary = LocalHlsRemuxer.remux(job.input, job.output,
-                { job.cancelled.get() }, { fraction ->
-                    main.post {
-                        if (!disposed && !job.cancelled.get() && jobs[job.id] === job) {
-                            channel.invokeMethod("progress", mapOf("id" to job.id, "progress" to fraction))
-                        }
-                    }
-                },
-                { done, total ->
-                    main.post {
-                        if (!disposed && !job.cancelled.get() && jobs[job.id] === job) {
-                            channel.invokeMethod("segments", mapOf("id" to job.id, "done" to done, "total" to total))
-                        }
-                    }
+            event(job, "stage", mapOf("stage" to stage))
+            val result = LocalHlsRemuxer.remux(job.input, job.output,
+                { job.cancelled.get() }, { event(job, "progress", mapOf("progress" to it)) },
+                { done, total -> event(job, "segments", mapOf("done" to done, "total" to total)) },
+                {
+                    stage = "validating"
+                    event(job, "stage", mapOf("stage" to stage))
                 })
             main.post {
                 jobs.remove(job.id, job)
                 if (job.cancelled.get()) {
-                    // The core returned successfully, so this file belongs to this job.
                     job.output.delete()
-                    job.result.error("CANCELLED", "转换已取消", null)
-                } else {
-                    job.result.success(mapOf("durationMs" to summary.durationMs,
-                        "videoTracks" to summary.videoTracks, "audioTracks" to summary.audioTracks))
+                    if (!disposed) job.result.error("CANCELLED", "转换已取消", null)
+                } else if (!disposed) {
+                    job.result.success(mapOf("durationMs" to result.durationMs,
+                        "videoTracks" to result.videoTracks, "audioTracks" to result.audioTracks))
                 }
             }
-        } catch (error: Exception) {
+        } catch (error: Throwable) {
+            val message = error.message?.take(400) ?: error.javaClass.simpleName
+            val metadata = "stage=$stage availableBytes=${job.output.parentFile?.usableSpace}"
+            val details = if (job.cancelled.get()) null else "$metadata\n${Log.getStackTraceString(error)}"
+            if (details != null) Log.e(TAG, metadata, error)
             main.post {
                 jobs.remove(job.id, job)
-                job.result.error(if (job.cancelled.get()) "CANCELLED" else "REMUX_FAILED",
-                    if (job.cancelled.get()) "转换已取消" else error.message ?: "转换失败", null)
+                if (disposed) return@post
+                if (job.cancelled.get()) job.result.error("CANCELLED", "转换已取消", null)
+                else job.result.error("REMUX_FAILED", message, details)
             }
         }
     }

@@ -129,4 +129,7 @@ class DownloadStatus {
   static const int failed = 4;
   static const int paused = 5;
   static const int converting = 6;
+
+  static bool isActive(int status) =>
+      status == pending || status == resolving || status == downloading;
 }

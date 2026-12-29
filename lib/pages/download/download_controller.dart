@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/services.dart';
 import 'package:crypto/crypto.dart';
 import 'package:kazumi/request/apis/danmaku_api.dart';
 import 'package:path/path.dart' as path;
@@ -38,6 +39,7 @@ abstract class _DownloadController with Store {
   final Map<String, ({DownloadRemuxJob job, Future<void> future})> _remuxJobs =
       {};
   final Map<String, (int, int)> _remuxSegments = {};
+  final Map<String, DownloadRemuxStage> _remuxStages = {};
 
   final IDownloadRepository _repository;
   final IDownloadManager _downloadManager;
@@ -300,6 +302,9 @@ abstract class _DownloadController with Store {
         episodeNumber,
       )];
 
+  DownloadRemuxStage? getRemuxStage(int bangumiId, String pluginName, int taskNumber) =>
+      _remuxStages[_resolveTaskKey('${pluginName}_$bangumiId', taskNumber)];
+
   @action
   void refreshRecords() {
     _replaceRecords(_repository.getAllRecords());
@@ -541,6 +546,17 @@ abstract class _DownloadController with Store {
     }
   }
 
+  // The serial conversion queue can only have one unpublished output name.
+  ({String directory, String stem})? _remuxReservation;
+
+  Set<String> _usedDownloadStems(String directory, {DownloadEpisode? except}) => {
+    for (final record in _repository.getAllRecords())
+      if (downloadBangumiDirectoryName(record.bangumiName).toLowerCase() == directory)
+        for (final episode in record.episodes.values)
+          if (!identical(episode, except) && episode.downloadFileStem.isNotEmpty)
+            episode.downloadFileStem.toLowerCase(),
+  };
+
   Future<void> startDownload({
     required int bangumiId,
     required String bangumiName,
@@ -607,16 +623,10 @@ abstract class _DownloadController with Store {
       final directoryName = downloadBangumiDirectoryName(
         record.bangumiName,
       ).toLowerCase();
-      final usedStems = <String>{
-        for (final existingRecord in _repository.getAllRecords())
-          if (downloadBangumiDirectoryName(
-                existingRecord.bangumiName,
-              ).toLowerCase() ==
-              directoryName)
-            for (final existingEpisode in existingRecord.episodes.values)
-              if (existingEpisode.downloadFileStem.isNotEmpty)
-                existingEpisode.downloadFileStem.toLowerCase(),
-      };
+      final usedStems = _usedDownloadStems(directoryName);
+      if (_remuxReservation?.directory == directoryName) {
+        usedStems.add(_remuxReservation!.stem);
+      }
       final baseStem = downloadFileStem(episode);
       var fileStem = baseStem;
       if (usedStems.contains(fileStem.toLowerCase())) {
@@ -940,6 +950,19 @@ abstract class _DownloadController with Store {
 
   bool get supportsMp4Conversion => _remuxService.supported;
 
+  void _updateRemuxStage(
+    String recordKey,
+    int taskNumber,
+    DownloadRemuxJob job,
+    DownloadRemuxStage stage,
+  ) {
+    final key = _resolveTaskKey(recordKey, taskNumber);
+    if (job.cancelled || !identical(_remuxJobs[key]?.job, job)) return;
+    if (_remuxStages[key] == stage) return;
+    _remuxStages[key] = stage;
+    _refreshRecord(recordKey);
+  }
+
   void _updateRemuxProgress(
     String recordKey,
     int taskNumber,
@@ -973,6 +996,7 @@ abstract class _DownloadController with Store {
         episode.status != DownloadStatus.converting) {
       return;
     }
+    if (done == 0 && total == 0) return;
     if (done < 0 || total < 1 || done > total) return;
     // The native side reports per segment; a jump would mean it batched them.
     final previous = _remuxSegments[key];
@@ -1014,6 +1038,7 @@ abstract class _DownloadController with Store {
     );
     final done = Completer<void>();
     _remuxJobs[key] = (job: job, future: done.future);
+    _remuxStages[key] = DownloadRemuxStage.queued;
     episode.status = DownloadStatus.converting;
     episode.progressPercent = 0;
     episode.errorMessage = '';
@@ -1023,13 +1048,26 @@ abstract class _DownloadController with Store {
         try {
           await _repository.updateEpisode(recordKey, taskNumber, episode);
           if (job.cancelled) throw DownloadRemuxCancelled();
+          _updateRemuxStage(recordKey, taskNumber, job, DownloadRemuxStage.remuxing);
           await _startBackgroundServiceIfNeeded();
+          final record = _repository.getRecord(recordKey);
+          if (record == null) throw DownloadRemuxCancelled();
+          final directory = downloadBangumiDirectoryName(record.bangumiName).toLowerCase();
           await _remuxService.convert(
             job: job,
             episode: episode,
             stem: episode.downloadFileStem.isEmpty
                 ? downloadFileStem(episode)
                 : episode.downloadFileStem,
+            reserveStem: (stem) {
+              final name = stem.toLowerCase();
+              if (_usedDownloadStems(directory, except: episode).contains(name)) {
+                return false;
+              }
+              _remuxReservation = (directory: directory, stem: name);
+              return true;
+            },
+            onStage: (stage) => _updateRemuxStage(recordKey, taskNumber, job, stage),
             onProgress: (progress) => _updateRemuxProgress(
               recordKey,
               taskNumber,
@@ -1046,26 +1084,29 @@ abstract class _DownloadController with Store {
               total,
             ),
             persist: (converted) async {
-              if (job.cancelled) throw DownloadRemuxCancelled();
               // Force a durable path write; progress caching alone is insufficient.
               final record = _repository.getRecord(recordKey);
-              if (record == null || !record.episodes.containsKey(taskNumber)) {
+              if (record == null ||
+                  !identical(record.episodes[taskNumber], converted)) {
                 throw DownloadRemuxCancelled();
               }
-              record.episodes[taskNumber] = converted;
               await _repository.putRecord(record);
+              if (!job.cancelled) _refreshRecord(recordKey);
             },
           );
         } catch (error) {
+          if (error is DownloadRemuxCancelled && error.restored) return;
           episode.status = DownloadStatus.completed;
           episode.progressPercent = 1;
+          final reason = error is PlatformException
+              ? error.message ?? error.code
+              : error.toString().replaceFirst(RegExp(r'^(Exception: |Bad state: )'), '');
           episode.errorMessage = job.cancelled
-              ? 'MP4 转换已取消，原切片已保留'
-              : 'MP4 转换失败（原切片已保留）：${error.toString().replaceFirst(RegExp(r'^(Exception: |Bad state: )'), '')}';
+              ? DownloadRemuxCancelled.message
+              : 'MP4 转换失败（原切片已保留）：$reason';
           try {
             final record = _repository.getRecord(recordKey);
-            if (record != null && record.episodes.containsKey(taskNumber)) {
-              record.episodes[taskNumber] = episode;
+            if (record != null && identical(record.episodes[taskNumber], episode)) {
               await _repository.putRecord(record);
             }
           } catch (persistError) {
@@ -1079,8 +1120,10 @@ abstract class _DownloadController with Store {
             error: error,
           );
         } finally {
+          _remuxReservation = null;
           _remuxJobs.remove(key);
           _remuxSegments.remove(key);
+          _remuxStages.remove(key);
           _refreshRecord(recordKey);
           try {
             if (!job.cancelled &&
@@ -1143,6 +1186,25 @@ abstract class _DownloadController with Store {
         _queueBackgroundNotificationUpdate();
       }
     }
+  }
+
+  Future<void> toggleRecordDownloads(DownloadRecord record) async {
+    if (!record.episodes.values.any((e) => DownloadStatus.isActive(e.status))) {
+      return resumeAllDownloads(record.bangumiId, record.pluginName);
+    }
+    _cancelResolveRecord(record.key);
+    final current = _repository.getRecord(record.key);
+    if (current != null) {
+      for (final entry in current.episodes.entries) {
+        final episode = entry.value;
+        if (!DownloadStatus.isActive(episode.status)) continue;
+        _downloadManager.pause(current.key, entry.key);
+        episode.status = DownloadStatus.paused;
+        await _repository.updateEpisode(current.key, entry.key, episode);
+      }
+      _refreshRecord(current.key);
+    }
+    _queueBackgroundNotificationUpdate();
   }
 
   Future<void> pauseAllDownloads() async {

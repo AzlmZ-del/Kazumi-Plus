@@ -24,6 +24,30 @@ void main() {
     });
   });
   group('M3U8 Parser', () {
+    test('implicit AES IV follows the original sequence after local filtering', () {
+      final parsed = M3u8Parser.parseMediaPlaylist(
+        '#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:41\n'
+        '#EXT-X-KEY:METHOD=AES-128,URI="key.bin"\n'
+        '#EXTINF:4,\na.ts\n#EXTINF:4,\nb.ts\n#EXT-X-ENDLIST\n',
+        'https://example.com/playlist.m3u8',
+      );
+      final local = M3u8Parser.buildLocalM3u8(parsed.segments.skip(1).toList(),
+          targetDuration: 4, mapToLocal: const {});
+      expect(local, contains('IV=0x0000000000000000000000000000002a'));
+    });
+
+    test('leading discontinuity does not split the first local group', () {
+      final parsed = M3u8Parser.parseMediaPlaylist(
+        '#EXTM3U\n#EXT-X-DISCONTINUITY\n#EXTINF:4,\na.ts\n#EXTINF:4,\nb.ts\n'
+        '#EXT-X-DISCONTINUITY\n#EXTINF:4,\nc.ts\n#EXT-X-ENDLIST\n',
+        'https://example.com/playlist.m3u8',
+      );
+      final local = M3u8Parser.buildLocalM3u8(parsed.segments,
+          targetDuration: 4, mapToLocal: const {});
+      final result = M3u8Parser.parseMediaPlaylist(local, 'https://example.com/');
+      expect(result.segments.map((s) => s.discontinuityGroup), [0, 0, 1]);
+    });
+
     // ── Master playlist ──────────────────────────────────────────────────────
     test('Test 1: Mux master playlist', () {
       const content = r'''

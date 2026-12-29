@@ -43,18 +43,17 @@ public final class LocalHlsRemuxer {
 
     public static final class Result {
         public final long durationMs, videoSamples, audioSamples;
-        public final int videoTracks, audioTracks;
+        public final int videoTracks = 1, audioTracks;
         public final long videoFirstTimeUs, videoLastTimeUs, audioFirstTimeUs, audioLastTimeUs;
-        private Result(Session s) {
-            durationMs = (s.maximumEndUs + 999) / 1000;
-            videoTracks = 1;
-            audioTracks = s.audio == null ? 0 : 1;
-            videoSamples = s.video.samples;
-            audioSamples = s.audio == null ? 0 : s.audio.samples;
-            videoFirstTimeUs = s.video.firstTime;
-            videoLastTimeUs = s.video.lastTime;
-            audioFirstTimeUs = s.audio == null ? C.TIME_UNSET : s.audio.firstTime;
-            audioLastTimeUs = s.audio == null ? C.TIME_UNSET : s.audio.lastTime;
+        Result(long durationUs, long[] video, long[] audio) {
+            durationMs = (durationUs + 999) / 1000;
+            videoSamples = video[0];
+            videoFirstTimeUs = video[1];
+            videoLastTimeUs = video[2];
+            audioTracks = audio == null ? 0 : 1;
+            audioSamples = audio == null ? 0 : audio[0];
+            audioFirstTimeUs = audio == null ? C.TIME_UNSET : audio[1];
+            audioLastTimeUs = audio == null ? C.TIME_UNSET : audio[2];
         }
     }
 
@@ -65,6 +64,11 @@ public final class LocalHlsRemuxer {
 
     public static Result remux(File playlist, File output, BooleanSupplier cancelled,
                                DoubleConsumer progress, SegmentProgress segments) throws Exception {
+        return remux(playlist, output, cancelled, progress, segments, () -> {});
+    }
+
+    public static Result remux(File playlist, File output, BooleanSupplier cancelled,
+                               DoubleConsumer progress, SegmentProgress segments, Runnable validating) throws Exception {
         Objects.requireNonNull(cancelled);
         Objects.requireNonNull(progress);
         checkCancelled(cancelled);
@@ -74,40 +78,48 @@ public final class LocalHlsRemuxer {
             throw new IOException("输出必须是有效目录中的绝对文件路径");
         }
         if (!output.createNewFile()) throw new IOException("输出文件已存在，不会覆盖");
-        boolean success = false;
-        try (FileOutputStream file = new FileOutputStream(output)) {
-            Mp4Muxer muxer = new Mp4Muxer.Builder(file).setAttemptStreamableOutputEnabled(false).build();
-            try {
-                Session session = new Session(muxer, cancelled, progress, parsed.durationUs);
-                long timelineUs = 0;
-                final int[] done = {0};
-                // A null callback must stay null: wrapping it would dereference
-                // null on the first segment.
-                final SegmentProgress onSegment = segments == null ? null : (read, total) ->
-                        segments.accept(done[0] + read, parsed.segmentCount);
-                session.reportProgress(0);
+        try {
+            Result result;
+            try (RandomAccessFile file = new RandomAccessFile(output, "rw")) {
+                MultiConfigMp4Joiner writer = new MultiConfigMp4Joiner(file, cancelled);
+                int done = 0;
+                long elapsed = 0;
+                progress.accept(0);
                 if (segments != null) segments.accept(0, parsed.segmentCount);
                 for (Group group : parsed.groups) {
-                    checkCancelled(cancelled);
-                    session.extract(group, timelineUs, onSegment);
-                    timelineUs = Math.addExact(timelineUs, group.durationUs);
-                    done[0] += group.segments.size();
-                    session.reportProgress(timelineUs);
+                    try (SegmentSequence sequence = new SegmentSequence(group.segments, cancelled)) {
+                        while (sequence.hasNext()) {
+                            checkCancelled(cancelled);
+                            long base = elapsed;
+                            int completed = done;
+                            sequence.begin((read, total) -> {
+                                if (segments != null) segments.accept(completed + read, parsed.segmentCount);
+                            });
+                            Session session;
+                            try (Mp4Muxer muxer = writer.beginGroup()) {
+                                session = new Session(muxer, cancelled,
+                                        value -> progress.accept(Math.min(0.99, (base + value * parsed.durationUs) / parsed.durationUs)),
+                                        parsed.durationUs);
+                                session.extract(sequence);
+                            }
+                            writer.endGroup(session.video.firstTime, session.video.samples,
+                                    session.audio == null ? 0 : session.audio.firstTime,
+                                    session.audio == null ? 0 : session.audio.samples);
+                            elapsed += sequence.durationUs;
+                            done += sequence.readCount;
+                        }
+                    }
                 }
-                session.finish(parsed.durationUs);
-                checkCancelled(cancelled);
-                Result result = new Result(session);
-                muxer.close();
-                muxer = null;
-                checkCancelled(cancelled);
-                progress.accept(1);
-                success = true;
-                return result;
-            } finally {
-                if (muxer != null) muxer.close();
+                if (done != parsed.segmentCount) throw new IOException("未读取全部分片");
+                validating.run();
+                result = writer.finish(parsed.durationUs);
             }
-        } finally {
-            if (!success && output.exists() && !output.delete()) output.deleteOnExit();
+            checkCancelled(cancelled);
+            progress.accept(1);
+            return result;
+        } catch (Exception | Error failure) {
+            if (!output.delete() && output.exists()) failure.addSuppressed(new IOException("未能清理临时 MP4"));
+            throw failure;
         }
     }
 
@@ -118,7 +130,13 @@ public final class LocalHlsRemuxer {
     private static final class Segment {
         final File file;
         final byte[] key, iv;
-        Segment(File file, byte[] key, byte[] iv) { this.file = file; this.key = key; this.iv = iv; }
+        final long durationUs;
+        Segment(File file, byte[] key, byte[] iv, long durationUs) {
+            this.file = file;
+            this.key = key;
+            this.iv = iv;
+            this.durationUs = durationUs;
+        }
         InputStream open(BooleanSupplier cancelled) throws Exception {
             checkCancelled(cancelled);
             InputStream source = new FileInputStream(file);
@@ -139,15 +157,52 @@ public final class LocalHlsRemuxer {
     private static final class SegmentSequence extends InputStream {
         private final List<Segment> segments;
         private final BooleanSupplier cancelled;
-        private final SegmentProgress onSegment;
-        private int index;
-        private int reported;
-        private InputStream current;
-        private boolean closed;
-        SegmentSequence(List<Segment> segments, BooleanSupplier cancelled, SegmentProgress onSegment) {
+        private SegmentProgress onSegment;
+        private int index, readCount;
+        private long durationUs;
+        private BufferedInputStream current;
+        private boolean closed, boundary;
+        SegmentSequence(List<Segment> segments, BooleanSupplier cancelled) {
             this.segments = segments;
             this.cancelled = cancelled;
-            this.onSegment = onSegment;
+        }
+        boolean hasNext() { return current != null || index < segments.size(); }
+        void begin(SegmentProgress progress) {
+            onSegment = progress;
+            durationUs = 0;
+            readCount = 0;
+            boundary = false;
+        }
+
+        // Restart the TS reader only at independent segments, never in a split PES.
+        private boolean independent() throws IOException {
+            final int limit = 188 * 96;
+            current.mark(limit + 1);
+            try {
+                byte[] packet = new byte[188];
+                DataInputStream packets = new DataInputStream(current);
+                boolean pat = false, pmt = false;
+                for (int pos = 0; pos < limit; pos += 188) {
+                    if (packets.read(packet, 0, 1) < 0) return false;
+                    packets.readFully(packet, 1, 187);
+                    if ((packet[1] & 64) == 0 || (packet[3] & 16) == 0) continue;
+                    int p = (packet[3] & 32) == 0 ? 4 : 5 + (packet[4] & 255);
+                    if (p + 10 >= 188) continue;
+                    int pid = ((packet[1] & 31) << 8) | (packet[2] & 255);
+                    if (pid == 0) { pat = true; continue; }
+                    int table = p + 1 + (packet[p] & 255);
+                    if (pat && table < 188 && packet[table] == 2) pmt = true;
+                    if (!pmt || packet[p] != 0 || packet[p+1] != 0 || packet[p+2] != 1
+                            || (packet[p+3] & 240) != 224) continue;
+                    for (int i = p + 9 + (packet[p+8] & 255); i + 3 < 188; i++) {
+                        if (packet[i] != 0 || packet[i+1] != 0 || packet[i+2] != 1) continue;
+                        int nal = packet[i+3] & 255;
+                        if ((nal & 31) == 7 || (nal >>> 1) == 32) return true;
+                    }
+                    return false;
+                }
+                return false;
+            } finally { current.reset(); }
         }
         @Override public int read() throws IOException {
             byte[] single = new byte[1];
@@ -158,13 +213,17 @@ public final class LocalHlsRemuxer {
             if (closed) throw new IOException("切片读取流已关闭");
             checkCancelled(cancelled);
             if (length == 0) return 0;
+            if (boundary) return -1;
             while (true) {
                 if (current == null) {
                     if (index == segments.size()) return -1;
-                    try { current = segments.get(index++).open(cancelled); }
+                    try { current = new BufferedInputStream(segments.get(index++).open(cancelled), 188 * 97); }
                     catch (InterruptedIOException error) { throw error; }
                     catch (Exception error) { throw new IOException("无法读取或验证切片 " + segments.get(index - 1).file.getName() + ": " + error.getMessage(), error); }
-                    if (onSegment != null) onSegment.accept(++reported, segments.size());
+                    if (readCount > 0 && independent()) {
+                        boundary = true;
+                        return -1;
+                    }
                 }
                 final int count;
                 try { count = current.read(data, offset, length); }
@@ -173,6 +232,8 @@ public final class LocalHlsRemuxer {
                 if (count >= 0) return count;
                 current.close();
                 current = null;
+                durationUs = Math.addExact(durationUs, segments.get(index - 1).durationUs);
+                onSegment.accept(++readCount, segments.size());
                 checkCancelled(cancelled);
             }
         }
@@ -184,7 +245,6 @@ public final class LocalHlsRemuxer {
     }
     private static final class Group {
         final List<Segment> segments = new ArrayList<>();
-        long durationUs;
     }
     private static final class Playlist {
         final List<Group> groups = new ArrayList<>();
@@ -277,8 +337,7 @@ public final class LocalHlsRemuxer {
                 } else if (!line.startsWith("#")) {
                     if (duration <= 0 || ++count > 100000) throw new IOException("切片缺少时长或数量过多");
                     File file = localFile(root, line);
-                    group.segments.add(new Segment(file, key, key == null ? null : iv(explicitIv, Math.addExact(sequence, count - 1))));
-                    group.durationUs = Math.addExact(group.durationUs, duration);
+                    group.segments.add(new Segment(file, key, key == null ? null : iv(explicitIv, Math.addExact(sequence, count - 1)), duration));
                     playlist.durationUs = Math.addExact(playlist.durationUs, duration);
                     playlist.segmentCount++;
                     duration = -1;
@@ -291,17 +350,23 @@ public final class LocalHlsRemuxer {
     }
 
     private static final class OutputTrack {
-        final int type, id;
-        final Format format;
-        long samples, firstTime = Long.MAX_VALUE, lastTime = Long.MIN_VALUE;
-        OutputTrack(int type, int id, Format format) { this.type = type; this.id = id; this.format = format; }
+        final int id;
+        long samples, firstTime = Long.MAX_VALUE;
+        OutputTrack(int id) { this.id = id; }
     }
-    private static boolean sameFormat(Format a, Format b) {
-        if (!Objects.equals(a.sampleMimeType, b.sampleMimeType) || a.width != b.width || a.height != b.height
-                || a.sampleRate != b.sampleRate || a.channelCount != b.channelCount
-                || !Objects.equals(a.colorInfo, b.colorInfo) || a.initializationData.size() != b.initializationData.size()) return false;
-        for (int i = 0; i < a.initializationData.size(); i++) if (!Arrays.equals(a.initializationData.get(i), b.initializationData.get(i))) return false;
-        return true;
+    private static String formatDifference(Format a, Format b) {
+        List<String> changes = new ArrayList<>();
+        if (!Objects.equals(a.sampleMimeType, b.sampleMimeType)) changes.add("编码 " + a.sampleMimeType + " → " + b.sampleMimeType);
+        if (a.width != b.width || a.height != b.height) changes.add("分辨率 " + a.width + "×" + a.height + " → " + b.width + "×" + b.height);
+        if (a.sampleRate != b.sampleRate) changes.add("采样率 " + a.sampleRate + " → " + b.sampleRate + " Hz");
+        if (a.channelCount != b.channelCount) changes.add("声道数 " + a.channelCount + " → " + b.channelCount);
+        if (!Objects.equals(a.colorInfo, b.colorInfo)) changes.add("色彩参数");
+        boolean initializationChanged = a.initializationData.size() != b.initializationData.size();
+        for (int i = 0; !initializationChanged && i < a.initializationData.size(); i++) {
+            initializationChanged = !Arrays.equals(a.initializationData.get(i), b.initializationData.get(i));
+        }
+        if (initializationChanged) changes.add("编码初始化数据");
+        return String.join("、", changes);
     }
     private static final class Sample {
         final Track track;
@@ -314,8 +379,6 @@ public final class LocalHlsRemuxer {
         final Mp4Muxer muxer;
         final BooleanSupplier cancelled;
         OutputTrack video, audio;
-        long maximumEndUs;
-        Boolean expectedAudio;
         final DoubleConsumer progress;
         final long totalDurationUs;
         long lastProgressNanos;
@@ -339,19 +402,16 @@ public final class LocalHlsRemuxer {
         }
         OutputTrack output(int type, Format format) throws Exception {
             OutputTrack existing = type == C.TRACK_TYPE_VIDEO ? video : audio;
-            if (existing != null) {
-                if (!sameFormat(existing.format, format)) throw new IOException("断点前后音视频参数变化，不支持无损合并");
-                return existing;
-            }
+            if (existing != null) throw new IOException("不支持同组内的多条音轨或视频轨");
             String mime = format.sampleMimeType;
             if (type == C.TRACK_TYPE_VIDEO && !("video/avc".equals(mime) || "video/hevc".equals(mime))) throw new IOException("仅支持 H.264/H.265 视频");
             if (type == C.TRACK_TYPE_AUDIO && !"audio/mp4a-latm".equals(mime)) throw new IOException("仅支持 AAC 音频");
-            existing = new OutputTrack(type, muxer.addTrack(format), format);
+            existing = new OutputTrack(muxer.addTrack(format));
             if (type == C.TRACK_TYPE_VIDEO) video = existing; else audio = existing;
             return existing;
         }
-        void extract(Group group, long timelineUs, SegmentProgress onSegment) throws Exception {
-            GroupOutput out = new GroupOutput(this, timelineUs);
+        void extract(SegmentSequence input) throws Exception {
+            GroupOutput out = new GroupOutput(this);
             List<ElementaryStreamReader> videoReaders = new ArrayList<>();
             DefaultTsPayloadReaderFactory defaults = new DefaultTsPayloadReaderFactory(0);
             TsPayloadReader.Factory factory = new TsPayloadReader.Factory() {
@@ -367,7 +427,7 @@ public final class LocalHlsRemuxer {
             };
             TsExtractor extractor = new TsExtractor(TsExtractor.MODE_HLS, new TimestampAdjuster(0), factory);
             extractor.init(out);
-            try (InputStream input = new SegmentSequence(group.segments, cancelled, onSegment)) {
+            try {
                 DefaultExtractorInput data = new DefaultExtractorInput((b, o, n) -> {
                     checkCancelled(cancelled); return input.read(b, o, n);
                 }, 0, C.LENGTH_UNSET);
@@ -380,28 +440,23 @@ public final class LocalHlsRemuxer {
                 } while (result != Extractor.RESULT_END_OF_INPUT);
                 // The TS reader needs an explicit final access-unit flush to preserve the last frame.
                 for (ElementaryStreamReader reader : videoReaders) reader.endOfInputReached();
-                out.finish(group.durationUs);
+                out.finish(input.durationUs);
             } finally { extractor.release(); }
-        }
-        void finish(long expectedUs) throws IOException {
-            if (video == null || video.samples == 0 || (audio != null && audio.samples == 0)) throw new IOException("输出音视频样本不完整");
-            if (Math.abs(maximumEndUs - expectedUs) > Math.max(1_000_000L, expectedUs / 100)) throw new IOException("合并后媒体时长与播放列表不一致");
         }
     }
     private static final class GroupOutput implements ExtractorOutput {
         final Session session;
-        final long timelineUs;
         final Map<Integer, Track> tracks = new LinkedHashMap<>();
         final List<Sample> waiting = new ArrayList<>();
         int waitingBytes;
         boolean tracksEnded, started;
         long originUs;
-        GroupOutput(Session session, long timelineUs) { this.session = session; this.timelineUs = timelineUs; }
+        GroupOutput(Session session) { this.session = session; }
         public TrackOutput track(int id, int type) {
             if (type != C.TRACK_TYPE_VIDEO && type != C.TRACK_TYPE_AUDIO) return new DiscardingTrackOutput();
             Track known = tracks.get(id);
             if (known != null) return known;
-            for (Track t : tracks.values()) if (t.type == type) return new DiscardingTrackOutput();
+            for (Track t : tracks.values()) if (t.type == type) throw new IllegalStateException("不支持多条同类型媒体轨道");
             if (started) throw new IllegalStateException("媒体轨道在输出开始后变化");
             Track track = new Track(this, type);
             tracks.put(id, track);
@@ -433,25 +488,22 @@ public final class LocalHlsRemuxer {
             waiting.clear(); waitingBytes = 0;
         }
         void emit(Sample sample) throws Exception {
-            long timestamp = Math.addExact(timelineUs, Math.subtractExact(sample.time, originUs));
+            long timestamp = Math.subtractExact(sample.time, originUs);
             // Preserve presentation order, including B-frame reordering; do not force monotonic PTS.
             int flags = sample.flags & C.BUFFER_FLAG_KEY_FRAME;
             session.muxer.writeSampleData(sample.track.output.id, ByteBuffer.wrap(sample.data), new BufferInfo(timestamp, sample.data.length, flags));
             OutputTrack output = sample.track.output;
             output.samples++;
             output.firstTime = Math.min(output.firstTime, timestamp);
-            output.lastTime = Math.max(output.lastTime, timestamp);
             session.reportProgress(timestamp);
         }
         void finish(long durationUs) throws Exception {
             for (Track track : tracks.values()) track.flushVideoSample();
             maybeStart();
             if (!started || tracks.values().stream().noneMatch(t -> t.type == C.TRACK_TYPE_VIDEO)) throw new IOException("无法提取完整视频轨道");
-            boolean groupAudio = false;
             long endUs = 0;
             for (Track track : tracks.values()) {
                 if (track.used != 0 || track.count == 0) throw new IOException("媒体存在未完成或空的音视频样本");
-                groupAudio |= track.type == C.TRACK_TYPE_AUDIO;
                 long lastDuration = track.type == C.TRACK_TYPE_AUDIO
                         ? Math.round(1024_000_000.0 / track.format.sampleRate)
                         : track.secondMaxTime == Long.MIN_VALUE ? 0 : track.maxTime - track.secondMaxTime;
@@ -459,10 +511,7 @@ public final class LocalHlsRemuxer {
                 long trackEnd = track.maxTime - originUs + lastDuration;
                 endUs = Math.max(endUs, trackEnd);
             }
-            if (session.expectedAudio == null) session.expectedAudio = groupAudio;
-            else if (session.expectedAudio.booleanValue() != groupAudio) throw new IOException("断点前后音轨数量不一致");
             if (Math.abs(endUs - durationUs) > Math.max(1_000_000L, durationUs / 100)) throw new IOException("切片时长或时间戳不连续，无法保证完整合并");
-            session.maximumEndUs = Math.max(session.maximumEndUs, Math.addExact(timelineUs, endUs));
         }
     }
     private static final class AvcUnits {
@@ -518,7 +567,11 @@ public final class LocalHlsRemuxer {
         }
         public void format(Format f) {
             try {
-                if (format != null && !sameFormat(format, f)) throw new IOException("切片内音视频参数变化");
+                if (format != null) {
+                    String difference = formatDifference(format, f);
+                    if (!difference.isEmpty()) throw new IOException("非独立切片内" + (type == C.TRACK_TYPE_VIDEO ? "视频" : "音频")
+                            + "参数变化（" + difference + "），无法无损合并；原 HLS 已保留");
+                }
                 if (format == null) { format = f; output = owner.session.output(type, f); }
                 owner.maybeStart();
             } catch (Exception e) { throw new IllegalStateException(e.getMessage(), e); }

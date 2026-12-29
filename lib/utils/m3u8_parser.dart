@@ -211,6 +211,7 @@ class M3u8Parser {
     bool isExplicitVod = false;
     bool isLiveEvent = false;
     int currentDiscontinuityGroup = 0;
+    int mediaSequence = 0;
     M3u8Key? currentKey;
     M3u8Map? currentMap;
     String? currentByteRange;
@@ -228,6 +229,9 @@ class M3u8Parser {
         isExplicitVod = true;
       } else if (line == '#EXT-X-PLAYLIST-TYPE:EVENT') {
         isLiveEvent = true;
+      } else if (line.startsWith('#EXT-X-MEDIA-SEQUENCE:')) {
+        mediaSequence = int.parse(line.substring('#EXT-X-MEDIA-SEQUENCE:'.length));
+        if (mediaSequence < 0) throw const FormatException('无效的 HLS 媒体序号');
       } else if (line == '#EXT-X-DISCONTINUITY') {
         currentDiscontinuityGroup++;
       } else if (line.startsWith('#EXT-X-KEY:')) {
@@ -250,6 +254,13 @@ class M3u8Parser {
       } else if (line.isNotEmpty && !line.startsWith('#')) {
         final uri = resolveUrl(baseUrl, line);
         final previous = segments.lastOrNull;
+        var segmentKey = currentKey;
+        // The local playlist is renumbered after filtering or flattening.
+        if (segmentKey != null && segmentKey.method == 'AES-128' && segmentKey.iv == null) {
+          final number = (mediaSequence + segments.length).toRadixString(16);
+          segmentKey = M3u8Key(method: segmentKey.method, uri: segmentKey.uri,
+              iv: '0x${number.padLeft(32, '0')}');
+        }
         segments.add(M3u8Segment(
           duration: currentDuration,
           uri: uri,
@@ -258,7 +269,7 @@ class M3u8Parser {
             previous: previous?.uri == uri ? previous?.byteRange : null,
           ),
           discontinuityGroup: currentDiscontinuityGroup,
-          key: currentKey,
+          key: segmentKey,
           map: currentMap,
         ));
         currentDuration = 0;
@@ -363,7 +374,6 @@ class M3u8Parser {
     sb.writeln('#EXT-X-TARGETDURATION:${targetDuration.ceil()}');
     sb.writeln('#EXT-X-MEDIA-SEQUENCE:0');
 
-    int lastDiscontinuityGroup = 0;
     M3u8Key? lastKey;
     M3u8Map? lastMap;
 
@@ -386,9 +396,8 @@ class M3u8Parser {
     for (int i = 0; i < segments.length; i++) {
       final seg = segments[i];
 
-      if (seg.discontinuityGroup != lastDiscontinuityGroup && i > 0) {
+      if (i > 0 && seg.discontinuityGroup != segments[i - 1].discontinuityGroup) {
         sb.writeln('#EXT-X-DISCONTINUITY');
-        lastDiscontinuityGroup = seg.discontinuityGroup;
       }
 
       final map = seg.map;

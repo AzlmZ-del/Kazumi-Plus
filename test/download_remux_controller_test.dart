@@ -1,9 +1,13 @@
 import 'dart:async';
 import 'dart:io';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
 import 'package:kazumi/modules/download/download_module.dart';
 import 'package:kazumi/pages/download/download_controller.dart';
+import 'package:kazumi/pages/download/download_detail_page.dart';
+import 'package:kazumi/pages/download/download_widgets.dart';
 import 'package:kazumi/plugins/plugins_controller.dart';
 import 'package:kazumi/repositories/download_repository.dart';
 import 'package:kazumi/services/download/download_manager.dart';
@@ -23,11 +27,13 @@ class _Paths extends PathProviderPlatform {
 class _Engine implements DownloadRemuxEngine {
   final Map<String, void Function(double)> progressCallbacks = {};
   final Map<String, void Function(int, int)> segmentCallbacks = {};
+  final Map<String, void Function(DownloadRemuxStage)> stageCallbacks = {};
   final started = Completer<void>();
   Completer<void>? gate;
   final List<Completer<void>> callGates = [];
   Completer<void>? secondStarted;
   bool fail = false;
+  Object? failure;
   int calls = 0;
   @override
   bool get supported => true;
@@ -43,18 +49,35 @@ class _Engine implements DownloadRemuxEngine {
     String output, {
     void Function(double progress)? onProgress,
     void Function(int done, int total)? onSegments,
+    void Function(DownloadRemuxStage stage)? onStage,
   }) async {
     calls++;
     if (onProgress != null) progressCallbacks[id] = onProgress;
     if (onSegments != null) segmentCallbacks[id] = onSegments;
+    if (onStage != null) stageCallbacks[id] = onStage;
     if (calls == 2 && secondStarted != null && !secondStarted!.isCompleted) {
       secondStarted!.complete();
     }
     if (!started.isCompleted) started.complete();
     if (calls <= callGates.length) await callGates[calls - 1].future;
     await gate?.future;
+    if (failure != null) throw failure!;
     if (fail) throw StateError('bad media');
     await File(output).writeAsString('validated-mp4');
+  }
+}
+
+class _SavingRepository extends DownloadRepository {
+  final saving = Completer<void>();
+  final release = Completer<void>();
+
+  @override
+  Future<void> putRecord(DownloadRecord record) async {
+    await super.putRecord(record);
+    if (record.episodes[9]!.localM3u8Path.endsWith('.mp4')) {
+      saving.complete();
+      await release.future;
+    }
   }
 }
 
@@ -82,6 +105,66 @@ class _Manager implements IDownloadManager {
       : null;
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _DetailController extends DownloadController {
+  _DetailController(this.record)
+      : super(DownloadRepository(), _Manager(), PluginsController(),
+            remuxService: DownloadRemuxService(_Engine())) {
+    publish();
+  }
+
+  final DownloadRecord record;
+  final converted = <int>[];
+  final cancelled = <int>[];
+  Completer<void>? conversion;
+  DownloadRemuxStage stage = DownloadRemuxStage.remuxing;
+
+  @override
+  DownloadRemuxStage? getRemuxStage(int id, String plugin, int taskNumber) => stage;
+
+  void publish() {
+    recordByKey[record.key] = DownloadRecord(
+      record.bangumiId, record.bangumiName, record.bangumiCover,
+      record.pluginName, Map.of(record.episodes), record.createdAt,
+    );
+  }
+
+  @override
+  Future<void> convertToMp4(int id, String plugin, int taskNumber) {
+    converted.add(taskNumber);
+    final episode = record.episodes[taskNumber]!;
+    episode.status = DownloadStatus.converting;
+    episode.progressPercent = 0.42;
+    episode.errorMessage = '';
+    conversion = Completer<void>();
+    publish();
+    return conversion!.future;
+  }
+
+  void complete() {
+    final episode = record.episodes[9]!;
+    episode.status = DownloadStatus.completed;
+    episode.progressPercent = 1;
+    episode.errorMessage = '';
+    episode.localM3u8Path = '${episode.downloadDirectory}/01.mp4';
+    publish();
+    conversion!.complete();
+  }
+
+  @override
+  (int, int)? getRemuxSegments(int id, String plugin, int taskNumber) => (5, 12);
+
+  @override
+  Future<void> cancelMp4Conversion(int id, String plugin, int taskNumber) async {
+    cancelled.add(taskNumber);
+    final episode = record.episodes[taskNumber]!;
+    episode.status = DownloadStatus.completed;
+    episode.progressPercent = 1;
+    episode.errorMessage = 'MP4 转换已取消，原切片已保留';
+    publish();
+    conversion!.complete();
+  }
 }
 
 void main() {
@@ -205,6 +288,61 @@ void main() {
     },
   );
 
+  test('cancelling a pending MP4 commit restores HLS after reopening Hive', () async {
+    final f = await fixture();
+    final original = f.episode.localM3u8Path;
+    final repo = _SavingRepository();
+    final controller = DownloadController(
+      repo,
+      _Manager(),
+      PluginsController(),
+      remuxService: DownloadRemuxService(_Engine()),
+    );
+    final converting = controller.convertToMp4(1, 'source', 9);
+    await repo.saving.future;
+    expect(controller.getRemuxStage(1, 'source', 9), DownloadRemuxStage.saving);
+    final cancelling = controller.cancelMp4Conversion(1, 'source', 9);
+    repo.release.complete();
+    await Future.wait([converting, cancelling]);
+
+    await GStorage.downloads.close();
+    GStorage.downloads = await Hive.openBox<DownloadRecord>('downloads');
+    final saved = GStorage.downloads.get(f.record.key)!.episodes[9]!;
+    expect(saved.localM3u8Path, original);
+    expect(saved.status, DownloadStatus.completed);
+    expect(saved.errorMessage, 'MP4 转换已取消，原切片已保留');
+    expect(await File(original).exists(), isTrue);
+    expect(await File(path.join(f.dir.path, 'seg_00000.ts')).exists(), isTrue);
+    expect(await File(path.join(f.dir.path, '01.danmaku.json')).exists(), isTrue);
+    for (final name in ['01.mp4', '01.danmaku.json']) {
+      expect(await File(path.join(f.dir.parent.path, name)).exists(), isFalse);
+    }
+  });
+
+  test('fallback names skip direct downloads before their first byte', () async {
+    final f = await fixture();
+    final existing = await File(
+      path.join(f.dir.parent.path, '01.mp4'),
+    ).writeAsString('existing');
+    f.record.episodes[10] = DownloadEpisode(
+      10, '01_2', 0, DownloadStatus.downloading, 0, 1, 0,
+      path.join(f.dir.parent.path, '01_2.mp4'), f.dir.parent.path,
+      '', null, '', 0, '/season2/10', downloadFileStem: '01_2',
+    );
+    await GStorage.downloads.put(f.record.key, f.record);
+    final repo = DownloadRepository();
+    final controller = DownloadController(
+      repo,
+      _Manager(),
+      PluginsController(),
+      remuxService: DownloadRemuxService(_Engine()),
+    );
+    await controller.convertToMp4(1, 'source', 9);
+    expect(repo.getEpisode(1, 'source', 9)!.downloadFileStem, '01_3');
+    expect(await existing.readAsString(), 'existing');
+    expect(await File(f.record.episodes[10]!.localM3u8Path).exists(), isFalse);
+  });
+
   test('conversion progress is isolated per episode task', () async {
     final f = await fixture();
     final engine = _Engine()
@@ -245,6 +383,8 @@ void main() {
     await engine.started.future;
     final firstJobId = engine.progressCallbacks.keys.single;
     final secondFuture = controller.convertToMp4(1, 'source', 10);
+    expect(controller.getRemuxStage(1, 'source', 9), DownloadRemuxStage.remuxing);
+    expect(controller.getRemuxStage(1, 'source', 10), DownloadRemuxStage.queued);
 
     engine.progressCallbacks[firstJobId]!(0.36);
     final snapshot = controller.getRecordSnapshot(f.record.key)!;
@@ -331,6 +471,17 @@ void main() {
         contains('bad media'),
       );
       engine.fail = false;
+      engine.failure = PlatformException(
+        code: 'REMUX_FAILED',
+        message: '校验 MP4 失败：音频样本数不匹配',
+      );
+      await controller.convertToMp4(1, 'source', 9);
+      final message = repo.getEpisode(1, 'source', 9)!.errorMessage;
+      expect(message, contains('校验 MP4 失败：音频样本数不匹配'));
+      expect(message, isNot(contains('PlatformException')));
+      expect(repo.getEpisode(1, 'source', 9)!.localM3u8Path, f.episode.localM3u8Path);
+      expect(await File(f.episode.localM3u8Path).exists(), isTrue);
+      engine.failure = null;
       await controller.convertToMp4(1, 'source', 9);
       expect(
         repo.getEpisode(1, 'source', 9)!.localM3u8Path.endsWith('.mp4'),
@@ -370,7 +521,7 @@ void main() {
   test(
     'conversion exposes remuxed segment counts and clears them at the end',
     () async {
-      await fixture();
+      final f = await fixture();
       final repo = DownloadRepository();
       final engine = _Engine()..gate = Completer<void>();
       final controller = DownloadController(
@@ -400,12 +551,81 @@ void main() {
       expect(controller.getRemuxSegments(1, 'source', 9), (6, 12));
       segments(12, 12);
       expect(controller.getRemuxSegments(1, 'source', 9), (12, 12));
+      segments(0, 0);
+      expect(controller.getRemuxSegments(1, 'source', 9), (12, 12));
+      final stage = engine.stageCallbacks.values.single;
+      engine.progressCallbacks.values.single(0.99);
+      stage(DownloadRemuxStage.validating);
+      expect(controller.getRemuxSegments(1, 'source', 9), (12, 12));
+      expect(controller.getRemuxStage(1, 'source', 9), DownloadRemuxStage.validating);
+      expect(controller.getRecordSnapshot(f.record.key)!.episodes[9]!.progressPercent, 0.99);
 
       engine.gate!.complete();
       await converting;
       expect(controller.getRemuxSegments(1, 'source', 9), isNull);
     },
   );
+
+  testWidgets('detail page converts and cancels using the stored task slot', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(600, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final f = await tester.runAsync(fixture);
+    final controller = _DetailController(f!.record);
+    await tester.pumpWidget(MaterialApp(
+      home: DownloadDetailPage(recordKey: f.record.key, controller: controller),
+    ));
+    await tester.pump();
+    await tester.tap(find.byTooltip('转换为 MP4'));
+    await tester.pump();
+    expect(controller.converted, [9]);
+    expect(find.textContaining('42% · 合并 MP4'), findsOneWidget);
+    expect(find.textContaining('分片 5/12'), findsOneWidget);
+    for (final entry in {
+      DownloadRemuxStage.validating: '校验 MP4',
+      DownloadRemuxStage.saving: '保存 MP4',
+    }.entries) {
+      controller.stage = entry.key;
+      controller.publish();
+      await tester.pump();
+      expect(find.text('${entry.value} · 分片 5/12'), findsOneWidget);
+    }
+    controller.stage = DownloadRemuxStage.queued;
+    controller.publish();
+    await tester.pump();
+    expect(find.text('等待转换'), findsOneWidget);
+    controller.stage = DownloadRemuxStage.remuxing;
+    controller.publish();
+    await tester.pump();
+    expect(find.byTooltip('取消转换，保留原切片'), findsOneWidget);
+    expect(find.text('继续下载'), findsNothing);
+    final summary = DownloadSummary(
+      controller.getRecordSnapshot(f.record.key)!.episodes.values,
+    );
+    expect(summary.converting, 1);
+    expect(summary.hasDownloadWork, isFalse);
+    expect(summary.statusText, '1 集正在转换 MP4');
+    await tester.tap(find.byTooltip('取消转换，保留原切片'));
+    await tester.pump();
+    expect(controller.cancelled, [9]);
+    expect(find.textContaining('MP4 转换已取消'), findsNothing);
+    expect(find.byTooltip('转换为 MP4'), findsOneWidget);
+    expect(await tester.runAsync(() => File(f.episode.localM3u8Path).exists()), isTrue);
+
+    await tester.tap(find.byTooltip('转换为 MP4'));
+    await tester.pump();
+    expect(controller.converted, [9, 9]);
+    controller.complete();
+    await tester.pump();
+    expect(find.text('MP4 转换完成，弹幕缓存已保留'), findsNothing);
+    expect(find.byTooltip('转换为 MP4'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 5));
+    expect(tester.takeException(), isNull);
+  });
 
   test('restart restores interrupted conversion to playable HLS', () async {
     final f = await fixture();

@@ -904,17 +904,17 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
     final colors = Theme.of(context).colorScheme;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16),
-      child: FittedBox(
-        fit: BoxFit.scaleDown,
-        child: Row(mainAxisSize: MainAxisSize.min, spacing: 8, children: [
-          FloatingToolbar(children: [
-            for (final (index, section) in _sections.indexed)
-              FloatingToolbarTab(
-                label: section.title,
-                selected: _section == index,
-                onPressed: () => _selectSection(index),
-              ),
-          ]),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        spacing: 8,
+        children: [
+          Flexible(
+            child: FloatingToolbarTabs(
+              tabs: _sections,
+              selected: _section,
+              onSelected: _selectSection,
+            ),
+          ),
           FloatingActionButton(
             heroTag: null,
             tooltip: _saving ? '保存中' : '保存规则',
@@ -925,7 +925,7 @@ class _PluginEditorPageState extends State<PluginEditorPage> {
                 ? LoadingIndicator(size: 32, color: colors.onPrimary)
                 : const Icon(Icons.check_rounded),
           ),
-        ]),
+        ],
       ),
     );
   }
