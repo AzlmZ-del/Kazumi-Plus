@@ -23,6 +23,7 @@ import 'package:kazumi/pages/settings/sync/sync_settings_controller.dart';
 import 'package:kazumi/pages/settings/sync/sync_settings_page.dart';
 import 'package:kazumi/pages/settings/sync/webdav_server_page.dart';
 import 'package:kazumi/pages/settings/sync/webdav_sync_page.dart';
+import 'package:kazumi/pages/settings/theme_color_page.dart';
 import 'package:kazumi/pages/settings/theme_settings_page.dart';
 import 'package:kazumi/pages/settings/update_settings.dart';
 import 'package:kazumi/request/config/api_endpoints.dart';
@@ -58,6 +59,10 @@ final settingsModule = createModule(
           ..route('/storage/logs', child: (context, state) => const LogsPage())
           ..route('/theme',
               child: (context, state) => const ThemeSettingsPage())
+          ..route(
+            '/theme/color',
+            child: (context, state) => const ThemeColorPage(),
+          )
           ..route(
             '/theme/display',
             child: (context, state) => const SetDisplayMode(),

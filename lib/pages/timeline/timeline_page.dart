@@ -630,7 +630,7 @@ class _WeekHeaderDelegate extends SliverPersistentHeaderDelegate {
     BuildContext context,
     double shrinkOffset,
     bool overlapsContent,
-  ) => ColoredBox(color: color, child: child);
+  ) => Material(color: color, shape: AppBarTheme.of(context).shape, child: child);
 
   @override
   bool shouldRebuild(covariant _WeekHeaderDelegate oldDelegate) =>
