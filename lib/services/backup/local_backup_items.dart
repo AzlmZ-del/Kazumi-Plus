@@ -41,7 +41,7 @@ class LocalBackupItem {
   /// 整箱设置导出代价大，不跟着高频事件重写。
   final bool autoBackup;
 
-  /// 主题、字号等要重启才生效，恢复后需提示。
+  /// Some consumers only load their settings at startup.
   final bool restoreNeedsRestart;
 
   bool get followsWebDav => webDavKey != null;

@@ -50,6 +50,12 @@ void main() {
     'defaultStartupPage': '/timeline',
   };
 
+  const shieldKeys = {
+    'danmakuShieldSyncDeviceId',
+    'danmakuShieldSyncState',
+    'danmakuShieldSyncCorruptState',
+  };
+
   Future<String> legacyBackup() async {
     final box = await Hive.openBox('legacySettings', path: dir.path);
     await box.putAll({
@@ -58,6 +64,7 @@ void main() {
       'historySyncDeviceId': 'foreign-device',
       'historySyncSequence': 12,
       'historySyncSnapshotInitialized': true,
+      for (final key in shieldKeys) key: 'foreign-$key',
       'useDynamicColor': false,
     });
     await box.close();
@@ -84,6 +91,7 @@ void main() {
         'historySyncDeviceId',
         'historySyncSequence',
         'historySyncSnapshotInitialized',
+        ...shieldKeys,
       ]),
     );
     for (final key in ordinary.keys) {
@@ -113,6 +121,20 @@ void main() {
     await setting.putAll({...ordinary, ...local});
     expect(await GStorage.restoreSettingsBox(file), 0);
     expect(setting.toMap(), local);
+  });
+
+  test('old settings backup leaves shield sync metadata untouched', () async {
+    final file = await legacyBackup();
+    final shield = {for (final key in shieldKeys) key: 'local-$key'};
+    await setting.putAll(shield);
+    final events = <BoxEvent>[];
+    final sub = setting.watch().listen(events.add);
+    addTearDown(sub.cancel);
+
+    expect(await GStorage.restoreSettingsBox(file), 1);
+    await pumpEventQueue();
+    expect(setting.toMap(), {...shield, 'useDynamicColor': false});
+    expect(events.where((event) => shieldKeys.contains(event.key)), isEmpty);
   });
 
   test('old backup preserves local state during concurrent history appends', () async {

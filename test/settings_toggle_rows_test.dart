@@ -23,11 +23,29 @@ class _TestPaths extends PathProviderPlatform {
   Future<String?> getApplicationSupportPath() async => path;
 }
 
+class _RecordingBackup extends LocalBackupService {
+  _RecordingBackup(super.repository);
+
+  Set<LocalBackupSection>? restoredSections;
+
+  @override
+  bool get supportsCustomDirectory => true;
+
+  @override
+  Future<LocalBackupRestoreResult> restore({
+    String? sourceDirectory,
+    Set<LocalBackupSection>? sections,
+  }) async {
+    restoredSections = sections;
+    return const LocalBackupRestoreResult(done: ['观看记录'], missing: []);
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late Directory dir;
   late PathProviderPlatform original;
-  late LocalBackupService backup;
+  late _RecordingBackup backup;
   late DanmakuShieldSyncService shieldSync;
 
   setUpAll(() async {
@@ -38,7 +56,7 @@ void main() {
     Hive.init(dir.path);
     await GStorage.init();
     final repository = DanmakuShieldRepository();
-    backup = LocalBackupService(repository);
+    backup = _RecordingBackup(repository);
     shieldSync = DanmakuShieldSyncService(repository, WebDav());
     bootstrapModule(createModule(register: (c) {
       c.addInstance<LocalBackupService>(backup);
@@ -143,6 +161,76 @@ void main() {
       await verifyToggle(tester, const SingleChildScrollView(child: LocalBackupSettingsCard()),
           item.title, item.localKey, '启用本地备份');
     });
+  }
+
+  for (final (enabled, selected, follow) in [
+    (true, true, false),
+    (true, true, true),
+    (true, false, false),
+    (false, true, false),
+  ]) {
+    testWidgets(
+      'restore confirms its scope (enabled=$enabled, selected=$selected, follow=$follow)',
+      (tester) async {
+        backup.restoredSections = null;
+        tester.view.physicalSize = const Size(1000, 1400);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        await tester.runAsync(() async {
+          await GStorage.putSetting(SettingsKeys.localBackupDirectory, 'fixture-backup');
+          await GStorage.putSetting(SettingsKeys.localBackupEnable, enabled);
+          await GStorage.putSetting(SettingsKeys.localBackupFollowWebDav, follow);
+          await GStorage.putSetting(SettingsKeys.webDavEnable, false);
+          for (final item in localBackupItems) {
+            final selectHistory = selected && item.section == LocalBackupSection.history;
+            await GStorage.putSetting(item.localKey, selectHistory && !follow);
+            final webDavKey = item.webDavKey;
+            if (webDavKey != null) {
+              await GStorage.putSetting(webDavKey, selectHistory && follow);
+            }
+          }
+        });
+        await tester.pumpWidget(const MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(child: LocalBackupSettingsCard()),
+          ),
+        ));
+        if (enabled) {
+          await tester.tap(find.text('启用本地备份'));
+        }
+        await tester.pumpAndSettle();
+        final restoreAll = !enabled || !selected;
+        final restore = find.text('从本地恢复数据');
+        await tester.ensureVisible(restore);
+        await tester.tap(restore);
+        await tester.pumpAndSettle();
+        expect(find.text(restoreAll ? '恢复全部内容？' : '恢复已选内容？'), findsOneWidget);
+        expect(find.textContaining('备份目录：fixture-backup'), findsOneWidget);
+        expect(
+          find.textContaining(restoreAll
+              ? '恢复范围：观看记录、收藏列表、弹幕屏蔽词、用户凭据、应用设置'
+              : '恢复范围：观看记录'),
+          findsOneWidget,
+        );
+        expect(backup.restoredSections, isNull);
+        await tester.tap(find.text('取消'));
+        await tester.pumpAndSettle();
+        expect(backup.restoredSections, isNull);
+
+        await tester.tap(restore);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('确认恢复'));
+        await tester.pumpAndSettle();
+        expect(
+          backup.restoredSections,
+          restoreAll
+              ? LocalBackupSection.values.toSet()
+              : {LocalBackupSection.history},
+        );
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
   }
 
   testWidgets('follow WebDAV row and switch toggle both ways', (tester) async {

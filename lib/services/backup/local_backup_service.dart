@@ -43,22 +43,17 @@ class LocalBackupRestoreResult {
   final List<String> done;
   final List<String> missing;
 
-  /// 恢复里含「应用设置」时为真。
-  ///
-  /// 曾经用来提示「需要重启」；现在 [GStorage.restoreSettingsBox] 会广播
-  /// `settingsReloaded`，主题与字体当场重读，这个标记只保留语义、不再附加重启文案。
   final bool requiresRestart;
 
   bool get hasMissing => missing.isNotEmpty;
 
   /// 结果描述（不含「已恢复」前缀，前缀由调用方拼）。
-  /// 形如 `观看记录（未找到：收藏列表）`；含设置时补一句已当场生效。
   String get detail {
     final restored = done.join('、');
     final base = missing.isEmpty
         ? restored
         : '$restored（未找到：${missing.join('、')}）';
-    return requiresRestart ? '$base。设置已还原并立即生效' : base;
+    return requiresRestart ? '$base。部分设置需重启应用后生效' : base;
   }
 }
 
@@ -554,10 +549,10 @@ class LocalBackupService {
   /// 某个条目在目录里没有对应文件时跳过并记下来；全都没有就报错。
   ///
   /// [sourceDirectory] 一次性恢复目录，不改写「本地备份路径」。
-  /// [ignoreSelection] 总开关关着时子开关是隐藏的，只能按全量恢复。
+  /// [sections] freezes the scope confirmed by the user.
   Future<LocalBackupRestoreResult> restore({
     String? sourceDirectory,
-    bool ignoreSelection = false,
+    Set<LocalBackupSection>? sections,
   }) async {
     final String target;
     final once = sourceDirectory?.trim() ?? '';
@@ -567,19 +562,19 @@ class LocalBackupService {
       await restoreAccess();
       target = _requireDirectory();
     }
-    if (!ignoreSelection && !hasSelection) {
-      throw const LocalBackupException('请先选择要恢复的内容');
-    }
     final items = [
       for (final item in localBackupItems)
-        if (ignoreSelection || isSelected(item)) item,
+        if (sections?.contains(item.section) ?? isSelected(item)) item,
     ];
+    if (items.isEmpty) {
+      throw const LocalBackupException('请先选择要恢复的内容');
+    }
     final done = <String>[];
     final missing = <String>[];
     var requiresRestart = false;
 
     for (final item in items) {
-      final restored = await _restoreItem(item, target);
+      final restored = await _restoreItem(item, target, missing);
       if (restored) {
         done.add(item.title);
         if (item.restoreNeedsRestart) requiresRestart = true;
@@ -602,7 +597,11 @@ class LocalBackupService {
   }
 
   /// 恢复单项内容，返回该目录里是否有对应备份并已恢复。
-  Future<bool> _restoreItem(LocalBackupItem item, String target) async {
+  Future<bool> _restoreItem(
+    LocalBackupItem item,
+    String target,
+    List<String> missing,
+  ) async {
     switch (item.section) {
       case LocalBackupSection.history:
         final file = path.join(target, item.fileNames.first);
@@ -617,7 +616,9 @@ class LocalBackupService {
         final remoteCollectibles = await GStorage.getCollectiblesFromFile(
           collectiblesFile,
         );
-        final remoteChanges = await File(changesFile).exists()
+        final hasChanges = await File(changesFile).exists();
+        if (!hasChanges) missing.add('收藏变更记录');
+        final remoteChanges = hasChanges
             ? await GStorage.getCollectChangesFromFile(changesFile)
             : <CollectedBangumiChange>[];
         await GStorage.patchCollectibles(remoteCollectibles, remoteChanges);

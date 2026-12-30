@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_mobx/flutter_mobx.dart';
 import 'package:flutter_modular/flutter_modular.dart';
@@ -11,8 +13,10 @@ import 'package:kazumi/bean/widget/split_list_row.dart';
 import 'package:kazumi/modules/bangumi/sync_priority.dart';
 import 'package:kazumi/pages/settings/sync/bangumi_web_login_card.dart';
 import 'package:kazumi/pages/settings/sync/sync_settings_widgets.dart';
+import 'package:kazumi/services/backup/local_backup_service.dart';
 import 'package:kazumi/services/storage/storage.dart';
 import 'package:kazumi/services/sync/bangumi_sync_service.dart';
+import 'package:kazumi/services/sync/webdav.dart';
 
 class BangumiSyncPage extends StatefulWidget {
   const BangumiSyncPage({super.key});
@@ -59,6 +63,8 @@ class _BangumiSyncPageState extends State<BangumiSyncPage> {
     });
     try {
       await _bangumi.saveToken(_token.text);
+      unawaited(WebDav().autoBackupCredentialsAfterSave());
+      unawaited(inject<LocalBackupService>().autoBackupCredentialsAfterSave());
     } catch (e) {
       _error = '${BangumiSyncService.describeError(e)}。修改未保存';
     }

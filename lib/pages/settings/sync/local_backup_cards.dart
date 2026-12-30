@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_modular/flutter_modular.dart';
 
+import 'package:kazumi/bean/dialog/destructive_confirm_dialog.dart';
 import 'package:kazumi/bean/dialog/dialog.dart';
 import 'package:kazumi/bean/settings/settings_list.dart';
 import 'package:kazumi/bean/widget/state_presentation.dart';
@@ -398,13 +399,35 @@ class _LocalBackupSettingsCardState extends State<LocalBackupSettingsCard> {
   /// those toggles are hidden. A one-off directory pick is not persisted.
   Future<void> _restore() async {
     if (_busy) return;
-    final ignoreSelection = !_service.enabled || !_service.hasSelection;
     var source = _service.directory;
     if (source.isEmpty) {
       final selected = await _service.pickDirectoryOnce();
       if (!mounted || selected == null || selected.isEmpty) return;
       source = selected;
     }
+    final restoreAll = !_service.enabled || !_service.hasSelection;
+    final items = [
+      for (final item in localBackupItems)
+        if (restoreAll || _service.isSelected(item)) item,
+    ];
+    final sections = items.map((item) => item.section).toSet();
+    final confirm = await showDestructiveConfirmDialog(
+      context,
+      icon: Icons.settings_backup_restore_rounded,
+      title: restoreAll ? '恢复全部内容？' : '恢复已选内容？',
+      message: [
+        '备份目录：$source',
+        '恢复范围：${items.map((item) => item.title).join('、')}',
+        if (sections.contains(LocalBackupSection.collect))
+          '收藏以备份列表为基础合并，本机未记录变更的收藏可能被替换。',
+        if (sections.contains(LocalBackupSection.credentials))
+          '备份中的账号凭据将覆盖本机对应内容。',
+        if (sections.contains(LocalBackupSection.settings))
+          '应用设置将按备份替换，备份中没有的设置将恢复为默认值。',
+      ].join('\n\n'),
+      confirmLabel: '确认恢复',
+    );
+    if (!confirm || !mounted) return;
     await _run(
       busyKey: 'restore',
       startMessage: '正在从本地恢复…',
@@ -412,7 +435,7 @@ class _LocalBackupSettingsCardState extends State<LocalBackupSettingsCard> {
       action: () async {
         final result = await _service.restore(
           sourceDirectory: source,
-          ignoreSelection: ignoreSelection,
+          sections: sections,
         );
         // Only this card rebuilds here; server address and account come from storage, so reload the page.
         widget.onRestored?.call();

@@ -55,7 +55,7 @@ void main() {
   });
 
   test(
-    'restore details distinguish missing files and immediately applied settings',
+    'restore details distinguish missing files and settings that may need a restart',
     () {
       const result = LocalBackupRestoreResult(
         done: ['应用设置'],
@@ -63,8 +63,8 @@ void main() {
         requiresRestart: true,
       );
       expect(result.detail, contains('未找到：收藏列表'));
-      expect(result.detail, contains('立即生效'));
-      expect(result.detail, isNot(contains('重启')));
+      expect(result.detail, contains('部分设置需重启应用后生效'));
+      expect(result.detail, isNot(contains('立即生效')));
       const history = LocalBackupRestoreResult(done: ['观看记录'], missing: []);
       expect(history.detail, '观看记录');
     },

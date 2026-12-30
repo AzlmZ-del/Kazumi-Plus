@@ -417,6 +417,9 @@ class GStorage {
     'historySyncDeviceId',
     'historySyncSequence',
     'historySyncSnapshotInitialized',
+    'danmakuShieldSyncDeviceId',
+    'danmakuShieldSyncState',
+    'danmakuShieldSyncCorruptState',
   };
 
   /// Hive uses lowercase box names for .hive files; see [_boxFilePath].
